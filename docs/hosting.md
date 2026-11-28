@@ -113,3 +113,21 @@ building a second OAuth server for a self-hosted tool is the wrong default.
   `artifact_list`. `artifact_get` by id is immediate.
 - **Backups**: the store is the source of truth. For KV, `wrangler kv key list` → export; for fs, copy
   the data directory; for Postgres, `pg_dump`.
+
+## 5. What each adapter gives you
+
+| | memory | filesystem | Cloudflare KV | Postgres |
+|---|---|---|---|---|
+| artifacts, bodies, shares | yes | yes | yes | yes |
+| artifact state | yes | yes | yes | yes |
+| state compare-and-set | yes | yes (single process) | **no** — throws `unsupported` | yes |
+| event log (activity cursor) | yes | yes (single process) | **no** | yes |
+| webhook subscriptions | yes | — | — | yes |
+| concurrent processes | no | no | yes | yes |
+
+Two gaps are deliberate. KV cannot compare-and-set and has no monotonic sequence, so a KV-only
+deployment has state but no activity cursor and no webhooks: **put the event log and subscriptions in
+Postgres** (Hyperdrive on Workers, or any managed Postgres) if you want them. The filesystem adapter
+is single-process for the same reason it always was, and its event cursor comes from a counter file.
+
+Everything is a port, so the missing cells are an adapter away rather than a redesign.
