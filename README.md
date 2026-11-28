@@ -10,7 +10,7 @@ without touching the domain.
 
 ```
 npm install
-npm test          # 47 tests, including a conformance suite every adapter must pass
+npm test          # 65 tests: domain, policies, MCP surface, http, and a conformance suite
 npm run demo      # http://localhost:8788 — publish, share, serve, no cloud account
 ```
 
@@ -88,12 +88,40 @@ suite; both are honest about what changes. See `docs/adr/0002-store-capabilities
 An adapter is ~100 lines. The Postgres one is the next thing on the list; the schema is in
 `docs/architecture.md`.
 
+## Deploy
+
+Canonical host: **artifactkit.dev**; artifactkit.io 301s to it. The reference deployment is a
+Cloudflare Worker on KV — `wrangler.jsonc`, `examples/worker.ts`, `examples/redirect-worker.ts`.
+
+```bash
+npx wrangler kv namespace create ARTIFACTS   # id → wrangler.jsonc
+npx wrangler secret put VIEW_SECRET
+npx wrangler deploy && npx wrangler deploy -c wrangler.redirect.jsonc
+```
+
+KV has no compare-and-set and eventually consistent listings; the adapter says so, and
+`docs/hosting.md` says what that means (one writer: fine; concurrent agents: use Postgres).
+
+## MCP
+
+Seven tools over the same use cases: `artifact_publish`, `artifact_update`, `artifact_get`,
+`artifact_list`, `artifact_share`, `artifact_unshare`, `artifact_delete`. Mount them on the official
+SDK or roll them into an MCP server you already run:
+
+```ts
+registerArtifactTools(server, deps, { auth: delegatedAuth(), baseUrl: 'https://artifactkit.dev' });
+```
+
+Auth is optional and is a policy: `anonymous` (local), `bearer` (token → owner), `delegated` (the
+host server already authenticated). Ownership is always the authenticated principal, never a
+model-supplied argument. Details in `docs/hosting.md`.
+
 ## Status
 
-Working: domain, policies, use cases, memory + fs adapters, HTTP serving, comment threads with
-anchor binding and drift resolution.
+Working: domain, policies, use cases, memory + fs + Cloudflare KV adapters, HTTP serving, MCP tool
+surface with optional auth, comment threads with anchor binding and drift resolution.
 
-Not yet: MCP tool surface (`artifact_publish` and friends), the React viewer chrome, a Postgres
-adapter, Realtime fan-out, notifications. Those are the next four commits, in that order.
+Not yet: the React viewer chrome (prototype exists outside this repo), a Postgres adapter, realtime
+fan-out for comments, notifications. Drafted and next, in that order.
 
-MIT.
+MIT · © Left Hook

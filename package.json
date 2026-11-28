@@ -12,6 +12,8 @@
     "./ports": "./src/ports/index.ts",
     "./adapters/memory": "./src/adapters/memory/index.ts",
     "./adapters/fs": "./src/adapters/fs/index.ts",
+    "./adapters/cloudflare": "./src/adapters/cloudflare/kv.ts",
+    "./mcp": "./src/mcp/index.ts",
     "./http": "./src/http/handler.ts"
   },
   "scripts": {

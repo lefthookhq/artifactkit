@@ -1,0 +1,7 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "artifactkit-redirect",
+  "main": "examples/redirect-worker.ts",
+  "compatibility_date": "2026-11-01",
+  "routes": [{ "pattern": "artifactkit.io", "custom_domain": true }]
+}

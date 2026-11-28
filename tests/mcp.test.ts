@@ -1,0 +1,137 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createArtifactTools, registerArtifactTools } from '../src/mcp/tools.ts';
+import { anonymousAuth, bearerAuth, delegatedAuth, tokensFromEnv, authFromEnv } from '../src/mcp/auth.ts';
+import { memoryHarness, PAGE } from './helpers.ts';
+
+const tools = async (auth = anonymousAuth('sean')) => {
+  const harness = await memoryHarness();
+  return { ...harness, tools: createArtifactTools(harness.deps, { auth, baseUrl: 'https://artifactkit.dev' }) };
+};
+
+const payload = (result: { content: { text: string }[] }) => JSON.parse(result.content[0]!.text);
+
+test('artifact_publish returns an id, a version and a view url', async () => {
+  const { tools: t } = await tools();
+  const result = await t.call('artifact_publish', { title: 'Q1 plan', html: PAGE });
+  assert.equal(result.isError, undefined);
+  const body = payload(result);
+  assert.match(body.id, /^art_[a-z0-9]{16}$/);
+  assert.equal(body.version, 1);
+  assert.equal(body.url, `https://artifactkit.dev/v/${body.id}`);
+  assert.equal(body.shareUrl, null);
+});
+
+test('the tool surface is exactly the documented seven', async () => {
+  const { tools: t } = await tools();
+  assert.deepEqual(t.specs.map((s) => s.name).sort(), [
+    'artifact_delete',
+    'artifact_get',
+    'artifact_list',
+    'artifact_publish',
+    'artifact_share',
+    'artifact_unshare',
+    'artifact_update',
+  ]);
+  for (const spec of t.specs) {
+    assert.equal((spec.inputSchema as { type: string }).type, 'object');
+    assert.ok(spec.description.length > 20);
+  }
+});
+
+test('ownership comes from the principal, and one owner cannot read another’s artifact', async () => {
+  const harness = await memoryHarness();
+  const auth = bearerAuth({ 'tok-sean': 'sean', 'tok-priya': 'priya' });
+  const t = createArtifactTools(harness.deps, { auth });
+
+  const created = payload(await t.call('artifact_publish', { title: 'Sean', html: PAGE }, { authorization: 'Bearer tok-sean' }));
+  const denied = await t.call('artifact_get', { id: created.id }, { authorization: 'Bearer tok-priya' });
+  assert.equal(denied.isError, true);
+  assert.equal(payload(denied).error, 'forbidden');
+
+  const listed = payload(await t.call('artifact_list', {}, { authorization: 'Bearer tok-priya' }));
+  assert.deepEqual(listed.artifacts, []);
+
+  const mine = payload(await t.call('artifact_list', {}, { authorization: 'Bearer tok-sean' }));
+  assert.equal(mine.artifacts.length, 1);
+});
+
+test('a missing or wrong bearer token is refused', async () => {
+  const { tools: t } = await tools(bearerAuth({ 'tok-a': 'sean' }));
+  const none = await t.call('artifact_list', {});
+  assert.equal(none.isError, true);
+  assert.equal(payload(none).error, 'forbidden');
+  const wrong = await t.call('artifact_list', {}, { authorization: 'Bearer nope' });
+  assert.equal(payload(wrong).error, 'forbidden');
+});
+
+test('updates go through the version guard and report the conflict', async () => {
+  const { tools: t } = await tools();
+  const created = payload(await t.call('artifact_publish', { title: 'T', html: PAGE }));
+  const ok = payload(await t.call('artifact_update', {
+    id: created.id,
+    expectedVersion: 1,
+    edits: [{ oldStr: '<h1>Hello</h1>', newStr: '<h1>Hi</h1>' }],
+  }));
+  assert.equal(ok.version, 2);
+
+  const stale = await t.call('artifact_update', { id: created.id, expectedVersion: 1, html: PAGE });
+  assert.equal(stale.isError, true);
+  assert.equal(payload(stale).error, 'conflict');
+  assert.equal(payload(stale).currentVersion, 2);
+});
+
+test('sharing returns a link and unsharing kills it', async () => {
+  const { tools: t } = await tools();
+  const created = payload(await t.call('artifact_publish', { title: 'T', html: PAGE }));
+  const shared = payload(await t.call('artifact_share', { id: created.id }));
+  assert.match(shared.shareUrl, /^https:\/\/artifactkit\.dev\/s\/[A-Za-z0-9_-]{43}$/);
+
+  const again = payload(await t.call('artifact_share', { id: created.id }));
+  assert.equal(again.shareUrl, shared.shareUrl, 'sharing twice keeps the link');
+
+  const unshared = payload(await t.call('artifact_unshare', { id: created.id }));
+  assert.equal(unshared.shareUrl, null);
+});
+
+test('unknown tools and malformed arguments are errors, not throws', async () => {
+  const { tools: t } = await tools();
+  const unknown = await t.call('artifact_nope', {});
+  assert.equal(unknown.isError, true);
+  assert.equal(payload(unknown).error, 'invalid');
+
+  const missing = await t.call('artifact_publish', { title: 'no html' });
+  assert.equal(payload(missing).error, 'invalid');
+});
+
+test('registerArtifactTools mounts on both SDK generations', async () => {
+  const { deps } = await memoryHarness();
+  const modern: string[] = [];
+  const legacy: string[] = [];
+  registerArtifactTools(
+    { registerTool: (name: string) => void modern.push(name) },
+    deps,
+    { auth: anonymousAuth('sean') },
+  );
+  registerArtifactTools(
+    { tool: (name: string) => void legacy.push(name) },
+    deps,
+    { auth: anonymousAuth('sean') },
+  );
+  assert.equal(modern.length, 7);
+  assert.deepEqual(modern, legacy);
+});
+
+test('delegated auth bends to the host principal; env parsing is explicit', async () => {
+  const harness = await memoryHarness();
+  const t = createArtifactTools(harness.deps, { auth: delegatedAuth() });
+  const created = payload(await t.call('artifact_publish', { title: 'T', html: PAGE }, { principal: { id: 'u42' } }));
+  const meta = await harness.deps.store.get(created.id as never);
+  assert.equal(meta?.owner, 'u42');
+
+  assert.deepEqual(tokensFromEnv('tok_a=sean, tok_b=priya ,bad'), { tok_a: 'sean', tok_b: 'priya' });
+  assert.equal(authFromEnv({}).name, 'anonymous');
+  assert.equal(authFromEnv({ ARTIFACTKIT_AUTH: 'delegated' }).name, 'delegated');
+  assert.throws(() => authFromEnv({ ARTIFACTKIT_AUTH: 'bearer' }), /ARTIFACTKIT_TOKENS/);
+  assert.equal(authFromEnv({ ARTIFACTKIT_AUTH: 'bearer', ARTIFACTKIT_TOKENS: 'a=b' }).name, 'bearer');
+});
