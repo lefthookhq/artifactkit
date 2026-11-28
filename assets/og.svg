@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 630" width="1280" height="630" role="img" aria-label="artifactkit — self-hosted HTML artifacts for agents">
-  <title>artifactkit</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 630" width="1280" height="630" role="img" aria-label="Artifact Kit — self-hosted HTML artifacts for agents">
+  <title>Artifact Kit</title>
   <rect width="1280" height="630" fill="#FAF9F5"/>
   <!-- a quiet stack of versions in the background, right side -->
   <g opacity="0.06" fill="#141413">
@@ -20,7 +20,7 @@
 
   <text x="96" y="330"
         font-family="ui-sans-serif, -apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif"
-        font-size="84" font-weight="650" letter-spacing="-2.6" fill="#141413">artifactkit</text>
+        font-size="84" font-weight="650" letter-spacing="-2.4" fill="#141413">Artifact<tspan dx="18">Kit</tspan></text>
 
   <text x="96" y="400"
         font-family="ui-sans-serif, -apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif"

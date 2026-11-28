@@ -9,13 +9,16 @@
 
 import { createServer } from 'node:http';
 import { createMemoryAdapter } from '../src/adapters/memory/index.ts';
-import { nodeRuntime, randomIds } from '../src/adapters/runtime/node.ts';
-import { mintViewToken, publishArtifact, shareArtifact, type Deps } from '../src/application/artifacts.ts';
+import { nodeRuntime } from '../src/adapters/runtime/node.ts';
+import { publishArtifact, shareArtifact, type Deps } from '../src/application/artifacts.ts';
 import { openThread } from '../src/application/comments.ts';
-import { createArtifactHandler } from '../src/http/handler.ts';
+import { createApp } from '../src/http/app.ts';
+import { anonymousAuth } from '../src/mcp/auth.ts';
+import { createInterest, memoryInterest } from '../src/interest/index.ts';
 
 const PORT = Number(process.env.PORT ?? 8788);
 const HOST = process.env.ARTIFACTS_HOST ?? 'localhost';
+const BASE = `http://${HOST}:${PORT}`;
 
 const adapter = createMemoryAdapter();
 const deps: Deps = {
@@ -54,16 +57,26 @@ await openThread(deps, {
   body: 'Lead with this — the renewal date is the whole argument.',
 });
 
-const viewToken = await mintViewToken(deps, { id, exp: Math.floor(Date.now() / 1000) + 900 });
-const handler = createArtifactHandler({ deps, artifactsHost: HOST, frameAncestors: [] });
+const app = createApp({
+  deps,
+  auth: anonymousAuth('demo'),
+  artifactsHost: HOST,
+  frameAncestors: [],
+  baseUrl: BASE,
+  interest: createInterest(memoryInterest()),
+});
 
 const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? `localhost:${PORT}`}`);
+  // Node gives us a stream; Request wants a body it can read once, so buffer it first.
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(chunk as Buffer);
   const request = new Request(url, {
     method: req.method ?? 'GET',
     headers: req.headers as Record<string, string>,
+    ...(chunks.length ? { body: Buffer.concat(chunks) } : {}),
   });
-  const response = await handler(request);
+  const response = await app(request);
   const headers: Record<string, string> = {};
   response.headers.forEach((value, key) => {
     headers[key] = value;
@@ -73,8 +86,9 @@ const server = createServer(async (req, res) => {
 });
 
 server.listen(PORT, () => {
-  console.log(`artifact     ${id}`);
-  console.log(`staff view   http://${HOST}:${PORT}/v/${id}?t=${viewToken}`);
-  console.log(`share link   http://${HOST}:${PORT}/s/${shareToken}`);
-  console.log(`unknown id   ${randomIds.artifactId()} (for comparison)`);
+  console.log(`api          ${BASE}/api/artifacts`);
+  console.log(`docs         ${BASE}/docs`);
+  console.log(`openapi      ${BASE}/openapi.json`);
+  console.log(`artifact     ${BASE}/v/${id}`);
+  console.log(`share link   ${BASE}/s/${shareToken}`);
 });

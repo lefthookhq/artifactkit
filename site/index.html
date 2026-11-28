@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Artifact Kit — HTML artifacts for agents, served by you</title>
+<link rel="icon" href="/assets/favicon.svg">
+<meta name="description" content="Publish one self-contained HTML page from any agent, get a versioned link back. Sandboxed, commented, shareable — behind your own domain and your own storage.">
+<meta property="og:title" content="Artifact Kit">
+<meta property="og:description" content="HTML artifacts for agents, served by you.">
+<meta property="og:image" content="/assets/og.png">
+<style>
+  :root{
+    --ink:#141413; --paper:#FAF9F5; --surface:#FFFFFF; --orange:#FF5E00; --grey:#6B6862;
+    --faint:#97938B; --hair:#E7E4DC; --hair-strong:#D9D5CB; --code:#F1EFE8;
+    --sans:ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif;
+    --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,monospace;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.6 var(--sans);-webkit-font-smoothing:antialiased}
+  a{color:inherit}
+  .wrap{max-width:1080px;margin:0 auto;padding:0 28px}
+
+  nav{position:sticky;top:0;z-index:10;background:color-mix(in srgb,var(--paper) 88%,white);
+      border-bottom:1px solid var(--hair);backdrop-filter:blur(8px)}
+  nav .wrap{display:flex;align-items:center;gap:22px;height:62px}
+  nav img{height:26px;width:auto;display:block}
+  nav .links{margin-left:auto;display:flex;align-items:center;gap:20px;font-size:14px;color:var(--grey)}
+  nav .links a{text-decoration:none}
+  nav .links a:hover{color:var(--ink)}
+  .nav-cta{border:1px solid var(--hair-strong);border-radius:8px;padding:7px 13px;color:var(--ink);font-weight:550;
+           background:var(--surface)}
+
+  header.hero{padding:88px 0 64px;border-bottom:1px solid var(--hair)}
+  .eyebrow{display:inline-flex;align-items:center;gap:8px;font:500 12px/1 var(--mono);letter-spacing:.06em;
+           text-transform:uppercase;color:var(--grey);border:1px solid var(--hair-strong);border-radius:999px;
+           padding:7px 12px;background:var(--surface)}
+  .eyebrow b{width:6px;height:6px;border-radius:50%;background:var(--orange)}
+  h1{font-size:clamp(38px,5.4vw,62px);line-height:1.04;letter-spacing:-0.035em;font-weight:650;margin:22px 0 18px;max-width:20ch}
+  h1 em{font-style:normal;color:var(--orange)}
+  .lede{font-size:19px;line-height:1.55;color:var(--grey);max-width:56ch;margin:0 0 30px}
+  .cta{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+  .btn{display:inline-flex;align-items:center;gap:8px;padding:11px 18px;border-radius:9px;font-size:15px;
+       font-weight:560;text-decoration:none;border:1px solid transparent;transition:transform .12s,background .15s}
+  .btn:hover{transform:translateY(-1px)}
+  .btn-primary{background:var(--ink);color:var(--paper)}
+  .btn-ghost{border-color:var(--hair-strong);background:var(--surface);color:var(--ink)}
+  .btn-ghost:hover{background:#fff}
+  .install{font:13px var(--mono);color:var(--grey);background:var(--code);border-radius:8px;padding:10px 14px;
+           border:1px solid var(--hair)}
+
+  section{padding:72px 0;border-bottom:1px solid var(--hair)}
+  .section-label{font:500 12px/1 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--faint);margin-bottom:14px}
+  h2{font-size:clamp(26px,3vw,34px);letter-spacing:-0.025em;font-weight:640;margin:0 0 12px;max-width:24ch}
+  .section-lede{color:var(--grey);max-width:62ch;margin:0 0 34px;font-size:16.5px}
+
+  .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+  .card{background:var(--surface);border:1px solid var(--hair);border-radius:14px;padding:22px}
+  .card h3{margin:0 0 6px;font-size:16px;font-weight:600;letter-spacing:-0.01em}
+  .card p{margin:0;color:var(--grey);font-size:14.5px;line-height:1.55}
+  .card .tag{font:500 11px/1 var(--mono);letter-spacing:.05em;text-transform:uppercase;color:var(--orange);
+             display:block;margin-bottom:12px}
+  .card code{font:12.5px var(--mono);background:var(--code);padding:2px 6px;border-radius:5px;color:#2B2A28}
+
+  .steps{display:grid;gap:1px;background:var(--hair);border:1px solid var(--hair);border-radius:14px;overflow:hidden}
+  .step{background:var(--surface);padding:24px 26px;display:grid;grid-template-columns:44px 1fr;gap:18px;align-items:start}
+  .step .num{font:600 13px/1 var(--mono);color:var(--orange);padding-top:4px}
+  .step h3{margin:0 0 4px;font-size:16.5px;font-weight:600}
+  .step p{margin:0;color:var(--grey);font-size:14.5px;max-width:70ch}
+
+  pre{overflow:auto;background:#141413;color:#EDEBE4;border-radius:12px;padding:18px 20px;font:13px/1.7 var(--mono);margin:0}
+  pre .c{color:#8E8A80}
+  pre .k{color:#FF9E66}
+  .split{display:grid;grid-template-columns:1.1fr .9fr;gap:28px;align-items:start}
+
+  .guarantees{display:grid;grid-template-columns:repeat(2,1fr);gap:14px}
+  .g{display:flex;gap:12px;align-items:flex-start;background:var(--surface);border:1px solid var(--hair);
+     border-radius:12px;padding:16px 18px}
+  .g b{font-size:14.5px;font-weight:600;display:block;margin-bottom:2px}
+  .g span{color:var(--grey);font-size:13.5px;line-height:1.5}
+  .g .dot{width:7px;height:7px;border-radius:50%;background:var(--orange);margin-top:7px;flex:none}
+
+  .ask{background:var(--ink);color:var(--paper);border-radius:18px;padding:38px 36px;display:grid;
+       grid-template-columns:1.15fr .85fr;gap:34px}
+  .ask h2{color:var(--paper);margin:0 0 10px}
+  .ask p{color:#B9B4A9;margin:0;font-size:15px;max-width:44ch}
+  .vote{background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.12);border-radius:12px;padding:18px}
+  .vote .row{display:flex;gap:8px;margin-bottom:12px}
+  .vote button{flex:1;padding:10px 8px;border-radius:9px;border:1px solid rgba(255,255,255,.16);
+               background:transparent;color:var(--paper);font:560 14px var(--sans);cursor:pointer;transition:.14s}
+  .vote button:hover{background:rgba(255,255,255,.08)}
+  .vote button[aria-pressed=true]{background:var(--orange);border-color:var(--orange);color:#fff}
+  .vote input{width:100%;padding:10px 12px;border-radius:9px;border:1px solid rgba(255,255,255,.16);
+              background:rgba(255,255,255,.04);color:var(--paper);font:14px var(--sans)}
+  .vote input::placeholder{color:#8E8A80}
+  .vote .send{margin-top:12px;width:100%;padding:11px;border-radius:9px;border:0;background:var(--paper);
+              color:var(--ink);font:600 14px var(--sans);cursor:pointer}
+  .vote .send:disabled{opacity:.5;cursor:default}
+  .vote .counts{font:12.5px var(--mono);color:#8E8A80;margin-top:12px}
+
+  footer{padding:44px 0 60px;color:var(--faint);font-size:13.5px}
+  footer .wrap{display:flex;flex-wrap:wrap;gap:18px;align-items:center}
+  footer a{color:var(--grey);text-decoration:none}
+  footer a:hover{color:var(--ink)}
+  footer .spacer{margin-left:auto}
+
+  @media (max-width:900px){
+    .grid3{grid-template-columns:1fr}
+    .split{grid-template-columns:1fr}
+    .guarantees{grid-template-columns:1fr}
+    .ask{grid-template-columns:1fr;padding:28px 24px}
+    nav .links a:not(.nav-cta){display:none}
+    header.hero{padding:56px 0 44px}
+  }
+</style>
+</head>
+<body>
+
+<nav>
+  <div class="wrap">
+    <a href="/"><img src="/assets/wordmark.svg" alt="Artifact Kit"></a>
+    <div class="links">
+      <a href="/docs">API</a>
+      <a href="https://github.com/lefthookhq/artifactkit">GitHub</a>
+      <a href="https://www.npmjs.com/package/artifactkit">npm</a>
+      <a class="nav-cta" href="#hosted">Would you pay for hosting?</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="wrap">
+    <span class="eyebrow"><b></b> Open source · MIT · self-hosted</span>
+    <h1>HTML artifacts for agents. <em>Served by you.</em></h1>
+    <p class="lede">
+      An agent publishes one self-contained page and gets a versioned link back. Sandboxed so it cannot
+      phone home, versioned so nothing is overwritten, shareable without a login, commentable by the
+      people who read it. Your storage, your domain, your policy.
+    </p>
+    <div class="cta">
+      <a class="btn btn-primary" href="#quickstart">Get started</a>
+      <a class="btn btn-ghost" href="/docs">Read the API</a>
+      <span class="install">$ npm i artifactkit</span>
+    </div>
+  </div>
+</header>
+
+<section id="how">
+  <div class="wrap">
+    <div class="section-label">How it works</div>
+    <h2>Three moving parts, none of them yours to babysit</h2>
+    <p class="section-lede">
+      The core is hexagonal: a domain that owns the rules, ports for the infrastructure, adapters for
+      whatever you already run. Swap the store, the signer, the tracker — the guarantees do not move.
+    </p>
+    <div class="steps">
+      <div class="step">
+        <div class="num">01</div>
+        <div>
+          <h3>An agent publishes a page</h3>
+          <p>Through MCP, the REST API, or the CLI. One file, inline CSS/JS/assets, libraries from a CDN allowlist. The validator refuses what the browser would block and says why.</p>
+        </div>
+      </div>
+      <div class="step">
+        <div class="num">02</div>
+        <div>
+          <h3>The policy is attached at serve time</h3>
+          <p><code>sandbox</code> without <code>allow-same-origin</code>, opaque origin, <code>connect-src 'none'</code>, <code>form-action 'none'</code>. The page can run its own scripts and reach nothing. Same limits the validator used, so publish-time and view-time never disagree.</p>
+        </div>
+      </div>
+      <div class="step">
+        <div class="num">03</div>
+        <div>
+          <h3>People read, comment, and share</h3>
+          <p>Staff views use short-lived signed tokens; public links are 43 random characters you can revoke. Comments are anchored to a block by content, not by pixels, so they survive a re-publish.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="surfaces">
+  <div class="wrap">
+    <div class="section-label">Surfaces</div>
+    <h2>Whatever your agent already speaks</h2>
+    <p class="section-lede">One set of use cases, three driving adapters. Nothing is a wrapper around a wrapper.</p>
+    <div class="grid3">
+      <div class="card">
+        <span class="tag">MCP</span>
+        <h3>Seven tools, mountable anywhere</h3>
+        <p><code>artifact_publish</code>, <code>update</code>, <code>get</code>, <code>list</code>, <code>share</code>, <code>unshare</code>, <code>delete</code>. Drop them into an MCP server you already run — optional auth, delegated principal.</p>
+      </div>
+      <div class="card">
+        <span class="tag">REST</span>
+        <h3>OpenAPI 3.1 + Scalar docs</h3>
+        <p>Every tool has an endpoint. <code>GET /openapi.json</code> for generators, <code>/docs</code> for humans, bearer tokens that map to an owner. Ownership is never an argument you pass.</p>
+      </div>
+      <div class="card">
+        <span class="tag">CLI</span>
+        <h3>One command to ship a page</h3>
+        <p><code>npx artifactkit publish ./q1.html --title "Q1 plan"</code>. Edit in place with literal replacements, share, revoke, list. Built for the terminal and for CI.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="quickstart">
+  <div class="wrap split">
+    <div>
+      <div class="section-label">Quickstart</div>
+      <h2>Running in a minute, hosted in ten</h2>
+      <p class="section-lede">No account, no database, no build step. The demo server is the production handler with an in-memory store.</p>
+      <div class="cta">
+        <a class="btn btn-ghost" href="https://github.com/lefthookhq/artifactkit#deploy">Deploy guide</a>
+        <a class="btn btn-ghost" href="https://github.com/lefthookhq/artifactkit/tree/main/docs">Docs</a>
+      </div>
+    </div>
+    <pre><span class="c"># run it locally</span>
+npm i artifactkit
+npm run demo          <span class="c"># :8788, API + docs + artifacts</span>
+
+<span class="c"># publish from the CLI</span>
+npx artifactkit publish ./report.html \
+  --title <span class="k">"Q1 plan"</span>
+
+<span class="c"># or mount the tools in your own MCP server</span>
+registerArtifactTools(server, deps, {
+  auth: delegatedAuth(),
+  baseUrl: <span class="k">'https://artifacts.you.dev'</span>,
+})</pre>
+  </div>
+</section>
+
+<section id="security">
+  <div class="wrap">
+    <div class="section-label">Why this is safe to run</div>
+    <h2>An agent wrote this HTML. That is the threat model.</h2>
+    <p class="section-lede">Content is untrusted by definition, so the boundary is the browser, not a review process.</p>
+    <div class="guarantees">
+      <div class="g"><span class="dot"></span><div><b>No network from the page</b><span>No fetch, no WebSocket, no beacon. Images are inline only, so there is no query-string exfiltration channel either.</span></div></div>
+      <div class="g"><span class="dot"></span><div><b>No cookies, no storage</b><span>Opaque origin in a sandbox. There is nothing to steal, and a fake login form has nowhere to post.</span></div></div>
+      <div class="g"><span class="dot"></span><div><b>Versions are append-only</b><span>An update names the version it read. A stale write is refused with the current version — never a silent overwrite.</span></div></div>
+      <div class="g"><span class="dot"></span><div><b>Share links are capabilities</b><span>Random, revocable, rotatable, no login. Staff views are short-lived signed tokens scoped to one artifact.</span></div></div>
+    </div>
+  </div>
+</section>
+
+<section id="hosted">
+  <div class="wrap">
+    <div class="ask">
+      <div>
+        <div class="section-label" style="color:#8E8A80">Hosting</div>
+        <h2>Should we host this for you?</h2>
+        <p>
+          The kit is free and self-hosted forever. If a hosted version with your own domain and DNS
+          would be easier — no Cloudflare account, no KV namespace, no deploy — say so. One click,
+          no email required, and it is the only signal we will use to decide.
+        </p>
+      </div>
+      <form class="vote" id="vote">
+        <div class="row" role="group" aria-label="Would you pay for hosted Artifact Kit?">
+          <button type="button" data-verdict="yes" aria-pressed="false">Yes, I'd pay</button>
+          <button type="button" data-verdict="maybe" aria-pressed="false">Maybe</button>
+          <button type="button" data-verdict="no" aria-pressed="false">Self-host is fine</button>
+        </div>
+        <input id="note" maxlength="200" placeholder="Anything I'd want to point at it? (optional)">
+        <button class="send" id="send" disabled>Send</button>
+        <div class="counts" id="counts">Loading…</div>
+      </form>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <img src="/assets/logo.svg" alt="" width="22" style="border-radius:6px">
+    <span>MIT · built by Left Hook</span>
+    <a href="https://github.com/lefthookhq/artifactkit">GitHub</a>
+    <a href="/docs">API</a>
+    <a href="https://www.npmjs.com/package/artifactkit">npm</a>
+    <span class="spacer">artifactkit.dev</span>
+  </div>
+</footer>
+
+<script>
+(() => {
+  const form = document.getElementById('vote');
+  const send = document.getElementById('send');
+  const note = document.getElementById('note');
+  const counts = document.getElementById('counts');
+  let verdict = null;
+
+  form.querySelectorAll('[data-verdict]').forEach((button) => {
+    button.addEventListener('click', () => {
+      verdict = button.dataset.verdict;
+      form.querySelectorAll('[data-verdict]').forEach((b) => b.setAttribute('aria-pressed', String(b === button)));
+      send.disabled = false;
+    });
+  });
+
+  const render = (c) => {
+    counts.textContent = `${c.yes} would pay · ${c.maybe} maybe · ${c.no} self-host`;
+  };
+
+  fetch('/api/interest')
+    .then((r) => (r.ok ? r.json() : null))
+    .then((data) => (data ? render(data.counts) : (counts.textContent = '')))
+    .catch(() => (counts.textContent = ''));
+
+  send.addEventListener('click', async () => {
+    if (!verdict) return;
+    send.disabled = true;
+    try {
+      const response = await fetch('/api/interest', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ verdict, note: note.value.trim() || undefined, source: 'landing' }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || 'failed');
+      render(data.counts);
+      send.textContent = 'Thank you';
+    } catch (error) {
+      counts.textContent = 'Could not record that — try again later.';
+      send.disabled = false;
+    }
+  });
+})();
+</script>
+</body>
+</html>

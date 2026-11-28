@@ -1,0 +1,263 @@
+/**
+ * Driving adapter: the REST API. The MCP tools and this share every use case — the API exists so a
+ * CLI, a browser, a CI job and a curl one-liner do not have to speak MCP.
+ *
+ *   POST   /api/artifacts                     publish
+ *   GET    /api/artifacts                     list (owner-scoped)
+ *   GET    /api/artifacts/:id[?version]       read
+ *   PATCH  /api/artifacts/:id                 update (expectedVersion required)
+ *   DELETE /api/artifacts/:id                 delete
+ *   POST   /api/artifacts/:id/share           share (rotate: true to replace)
+ *   DELETE /api/artifacts/:id/share           unshare
+ *   GET    /api/artifacts/:id/comments        threads, bound against supplied anchors
+ *   POST   /api/artifacts/:id/comments        open a thread
+ *   POST   /api/comments/:threadId/replies    reply
+ *   PATCH  /api/comments/:threadId            resolve / reopen
+ */
+
+import {
+  deleteArtifact,
+  getArtifact,
+  listArtifacts,
+  publishArtifact,
+  shareArtifact,
+  toCode,
+  unshareArtifact,
+  updateArtifact,
+  type Deps,
+} from '../application/artifacts.ts';
+import { listThreads, openThread, replyToThread, setThreadStatus } from '../application/comments.ts';
+import { DomainError } from '../domain/errors.ts';
+import type { AuthPolicy, AuthContext, Principal } from '../mcp/auth.ts';
+import { buildDocument } from './openapi.ts';
+
+export interface ApiOptions {
+  readonly deps: Deps;
+  readonly auth: AuthPolicy;
+  readonly baseUrl?: string;
+}
+
+export interface ApiHandler {
+  (request: Request): Promise<Response>;
+  /** Route table, for the OpenAPI document and for the docs page. */
+  readonly routes: readonly { method: string; path: string; summary: string }[];
+}
+
+const ROUTES = [
+  { method: 'POST', path: '/api/artifacts', summary: 'Publish an artifact' },
+  { method: 'GET', path: '/api/artifacts', summary: 'List your artifacts' },
+  { method: 'GET', path: '/api/artifacts/{id}', summary: 'Read an artifact' },
+  { method: 'PATCH', path: '/api/artifacts/{id}', summary: 'Add a version' },
+  { method: 'DELETE', path: '/api/artifacts/{id}', summary: 'Delete an artifact' },
+  { method: 'POST', path: '/api/artifacts/{id}/share', summary: 'Create or rotate a share link' },
+  { method: 'DELETE', path: '/api/artifacts/{id}/share', summary: 'Revoke the share link' },
+  { method: 'GET', path: '/api/artifacts/{id}/comments', summary: 'Threads for an artifact' },
+  { method: 'POST', path: '/api/artifacts/{id}/comments', summary: 'Open a comment thread' },
+  { method: 'POST', path: '/api/comments/{threadId}/replies', summary: 'Reply to a thread' },
+  { method: 'PATCH', path: '/api/comments/{threadId}', summary: 'Resolve or reopen a thread' },
+] as const;
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body, null, 2), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+  });
+
+const fail = (status: number, error: string, message: string, extra: Record<string, unknown> = {}) =>
+  json({ error, message, ...extra }, status);
+
+export function createApiHandler(options: ApiOptions): ApiHandler {
+  const { deps, auth } = options;
+  const base = (options.baseUrl ?? '').replace(/\/$/, '');
+
+  const handler = async (request: Request): Promise<Response> => {
+    const url = new URL(request.url);
+    const path = url.pathname.replace(/\/$/, '') || '/';
+    const method = request.method.toUpperCase();
+
+    if (path === '/openapi.json') return json(buildDocument(base || url.origin));
+    if (path === '/docs' && (method === 'GET' || method === 'HEAD')) return scalarDocs();
+
+    const authorization = request.headers.get('authorization');
+    const context: AuthContext = authorization ? { authorization } : {};
+
+    let principal: Principal;
+    try {
+      principal = await auth.authenticate(context);
+    } catch (error) {
+      return fail(401, 'unauthorized', error instanceof Error ? error.message : 'Unauthorized');
+    }
+
+    try {
+      const published = /^\/api\/artifacts$/.exec(path);
+      if (published) {
+        if (method === 'POST') {
+          const body = await readJson(request);
+          const result = await publishArtifact(deps, {
+            title: text(body, 'title'),
+            html: text(body, 'html'),
+            ...(typeof body.description === 'string' ? { description: body.description } : {}),
+            owner: principal.id,
+          });
+          return json(view(result.meta, base), 201);
+        }
+        if (method === 'GET') {
+          const limit = Math.min(Math.max(Number(url.searchParams.get('limit') ?? 20) || 20, 1), 100);
+          const metas = await listArtifacts(deps, principal.id, limit);
+          return json({ artifacts: metas.map((m) => view(m, base)) });
+        }
+      }
+
+      const artifact = /^\/api\/artifacts\/([^/]+)(?:\/(share|comments))?$/.exec(path);
+
+      if (artifact?.[1]) {
+        const id = artifact[1];
+        const sub = artifact[2];
+
+        if (sub === 'share') {
+          if (method === 'POST') {
+            const body = await readJson(request).catch(() => ({}) as Record<string, unknown>);
+            const { token } = await shareArtifact(deps, { id, by: principal.id, ...(body.rotate === true ? { rotate: true } : {}) });
+            return json({ id, shareUrl: `${base}/s/${token}` });
+          }
+          if (method === 'DELETE') {
+            const meta = await unshareArtifact(deps, { id, by: principal.id });
+            return json(view(meta, base));
+          }
+        }
+
+        if (sub === 'comments') {
+          if (method === 'GET') {
+            const anchors = url.searchParams.get('anchors');
+            const threads = await listThreads(deps, {
+              artifactId: id,
+              anchors: anchors ? (JSON.parse(anchors) as { id: string; kind: string; text: string }[]) : null,
+            });
+            return json({ threads });
+          }
+          if (method === 'POST') {
+            const body = await readJson(request);
+            const meta = await getArtifact(deps, id);
+            const thread = await openThread(deps, {
+              artifactId: id,
+              anchorId: typeof body.anchorId === 'string' ? body.anchorId : null,
+              anchorText: typeof body.anchorText === 'string' ? body.anchorText : null,
+              version: typeof body.version === 'number' ? body.version : meta.meta.version,
+              authorId: principal.id,
+              authorName: principal.id,
+              body: text(body, 'body'),
+            });
+            return json(thread, 201);
+          }
+        }
+
+        if (!sub) {
+          if (method === 'GET') {
+            const version = url.searchParams.get('version');
+            const read = await getArtifact(deps, id, version ? Number(version) : undefined);
+            if (read.meta.owner !== principal.id) return fail(403, 'forbidden', 'That artifact belongs to someone else');
+            return json({ ...view(read.meta, base), html: read.html });
+          }
+          if (method === 'PATCH') {
+            const body = await readJson(request);
+            const meta = await updateArtifact(deps, {
+              id,
+              by: principal.id,
+              expectedVersion: Number(body.expectedVersion),
+              ...(typeof body.html === 'string' ? { html: body.html } : {}),
+              ...(Array.isArray(body.edits) ? { edits: body.edits as { oldStr: string; newStr: string }[] } : {}),
+              ...(typeof body.title === 'string' ? { title: body.title } : {}),
+              ...(typeof body.description === 'string' ? { description: body.description } : {}),
+            });
+            return json(view(meta, base));
+          }
+          if (method === 'DELETE') {
+            const result = await deleteArtifact(deps, { id, by: principal.id });
+            return json({ id, deleted: true, ...result });
+          }
+        }
+      }
+
+      const comment = /^\/api\/comments\/([^/]+)(\/replies)?$/.exec(path);
+      if (comment?.[1]) {
+        if (comment[2] === '/replies' && method === 'POST') {
+          const body = await readJson(request);
+          const thread = await replyToThread(deps, {
+            threadId: comment[1],
+            authorId: principal.id,
+            authorName: principal.id,
+            body: text(body, 'body'),
+          });
+          return json(thread, 201);
+        }
+        if (!comment[2] && method === 'PATCH') {
+          const body = await readJson(request);
+          const status = body.status === 'resolved' ? 'resolved' : 'open';
+          return json(await setThreadStatus(deps, { threadId: comment[1], status }));
+        }
+      }
+
+      return fail(404, 'not_found', `No route for ${method} ${path}`, { routes: ROUTES });
+    } catch (error) {
+      const code = toCode(error);
+      const detail = error instanceof DomainError ? error.detail : {};
+      if (code === 'not_found') return fail(404, 'not_found', messageOf(error), detail);
+      if (code === 'forbidden') return fail(403, 'forbidden', messageOf(error), detail);
+      if (code === 'conflict') return fail(409, 'conflict', messageOf(error), detail);
+      if (code === 'invalid') return fail(400, 'invalid', messageOf(error), detail);
+      console.error('[artifactkit api]', error);
+      return fail(500, 'internal', 'Unexpected error');
+    }
+  };
+
+  return Object.assign(handler, { routes: ROUTES });
+}
+
+export function view(meta: { id: string; title: string; description: string; version: number; versions: readonly { version: number; bytes: number; createdAt: string }[]; shareToken: string | null }, base: string) {
+  return {
+    id: meta.id,
+    title: meta.title,
+    description: meta.description,
+    version: meta.version,
+    versions: meta.versions.map((v) => ({ version: v.version, bytes: v.bytes, createdAt: v.createdAt })),
+    url: `${base}/v/${meta.id}`,
+    shareUrl: meta.shareToken ? `${base}/s/${meta.shareToken}` : null,
+  };
+}
+
+async function readJson(request: Request): Promise<Record<string, unknown>> {
+  const body = (await request.json().catch(() => null)) as unknown;
+  if (!body || typeof body !== 'object') throw new DomainError('invalid', 'Expected a JSON object body');
+  return body as Record<string, unknown>;
+}
+
+function text(body: Record<string, unknown>, key: string): string {
+  const value = body[key];
+  if (typeof value !== 'string' || value.trim().length === 0) throw new DomainError('invalid', `${key} is required`);
+  return value;
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Scalar's CDN renderer over our OpenAPI document — the docs page is a 40-line HTML file. */
+function scalarDocs(): Response {
+  return new Response(
+    `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Artifact Kit API</title>
+  <style>body{margin:0;font:14px/1.5 ui-sans-serif,system-ui,sans-serif}</style>
+</head>
+<body>
+  <script id="api-reference" data-url="/openapi.json"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script>
+</body>
+</html>`,
+    { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'private, no-store' } },
+  );
+}
+

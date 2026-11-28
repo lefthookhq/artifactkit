@@ -29,9 +29,13 @@
   "files": [
     "dist",
     "assets",
+    "site",
     "README.md",
     "LICENSE"
   ],
+  "bin": {
+    "artifactkit": "./dist/cli/index.js"
+  },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
@@ -66,6 +70,22 @@
     "./http": {
       "types": "./dist/http/handler.d.ts",
       "default": "./dist/http/handler.js"
+    },
+    "./http/app": {
+      "types": "./dist/http/app.d.ts",
+      "default": "./dist/http/app.js"
+    },
+    "./http/api": {
+      "types": "./dist/http/api.d.ts",
+      "default": "./dist/http/api.js"
+    },
+    "./interest": {
+      "types": "./dist/interest/index.d.ts",
+      "default": "./dist/interest/index.js"
+    },
+    "./adapters/telemetry": {
+      "types": "./dist/adapters/telemetry/index.d.ts",
+      "default": "./dist/adapters/telemetry/index.js"
     }
   },
   "publishConfig": {
@@ -77,6 +97,7 @@
     "prepublishOnly": "npm run build && npm test",
     "release": "npm run build && changeset publish",
     "changeset": "changeset",
+    "openapi": "node --import tsx scripts/openapi.ts",
     "test": "node --import tsx --test tests/*.test.ts",
     "test:watch": "node --import tsx --test --watch tests/*.test.ts",
     "typecheck": "tsc --noEmit",

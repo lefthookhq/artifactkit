@@ -125,6 +125,14 @@ npx wrangler dev --local                     # or: try it with no account (needs
 KV has no compare-and-set and eventually consistent listings; the adapter says so, and
 `docs/hosting.md` says what that means (one writer: fine; concurrent agents: use Postgres).
 
+## Three surfaces
+
+- **MCP** — seven tools, mountable in any MCP server (below).
+- **REST** — the same use cases behind `/api/artifacts`, documented by an OpenAPI 3.1 document at
+  `/openapi.json` and rendered with Scalar at `/docs`. `npm run openapi` writes `docs/openapi.json`.
+- **CLI** — `npx artifactkit publish ./q1.html --title "Q1 plan"`, plus `list`, `get`, `edit`,
+  `share`, `unshare`, `rm`. Point it anywhere with `ARTIFACTKIT_URL` + `ARTIFACTKIT_TOKEN`.
+
 ## MCP
 
 Seven tools over the same use cases: `artifact_publish`, `artifact_update`, `artifact_get`,
@@ -138,6 +146,19 @@ registerArtifactTools(server, deps, { auth: delegatedAuth(), baseUrl: 'https://a
 Auth is optional and is a policy: `anonymous` (local), `bearer` (token → owner), `delegated` (the
 host server already authenticated). Ownership is always the authenticated principal, never a
 model-supplied argument. Details in `docs/hosting.md`.
+
+## Tracking
+
+Events are already a port (`EventSink`), so analytics is an adapter, not an instrumentation pass:
+`posthogTelemetry`, `otelTelemetry` (OTLP/HTTP logs) and `fanout` live in `adapters/telemetry`, with
+`telemetryEventSink` mapping `artifact.published` and friends onto them. It sends the event name, the
+actor, the artifact id and the version — never the HTML, the title or anything a reader typed.
+
+## The public demo and the demand signal
+
+`docs/demo.md` is the abuse model for a public instance: Turnstile at signup, one artifact per token,
+five versions, 256 KB, seven-day TTL, a separate demo host, and a report queue. `POST /api/interest`
+records "would you pay for hosted" votes from the landing page in `site/index.html`.
 
 ## Releasing
 
@@ -154,8 +175,10 @@ npm test               # 72 tests
 
 ## Status
 
-Working: domain, policies, use cases, memory + fs + Cloudflare KV adapters, HTTP serving, MCP tool
-surface with optional auth, comment threads with anchor binding and drift resolution.
+Working: domain, policies, use cases, memory + fs + Cloudflare KV adapters, HTTP serving, REST API
+with OpenAPI + Scalar docs, CLI, MCP tools with optional auth, PostHog/OTel telemetry adapters,
+comment threads with anchor binding and drift resolution, interest votes, landing page and an
+explainer artifact (`site/`).
 
 Not yet: the React viewer chrome (prototype exists outside this repo), a Postgres adapter, realtime
 fan-out for comments, notifications. Drafted and next, in that order.

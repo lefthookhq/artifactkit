@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>How Artifact Kit works</title>
+<style>
+  :root{--ink:#141413;--paper:#FAF9F5;--surface:#fff;--orange:#FF5E00;--grey:#6B6862;--faint:#97938B;
+        --hair:#E7E4DC;--hair-strong:#D9D5CB;--code:#F1EFE8;
+        --sans:ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif;
+        --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,monospace}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.62 var(--sans);-webkit-font-smoothing:antialiased}
+  .wrap{max-width:880px;margin:0 auto;padding:0 28px}
+  .top{display:flex;align-items:center;gap:12px;padding:34px 0 0;font-size:13px;color:var(--faint)}
+  .top img{width:22px;height:22px;border-radius:6px}
+  h1{font-size:clamp(32px,4.4vw,46px);line-height:1.08;letter-spacing:-.03em;font-weight:650;margin:26px 0 14px;max-width:22ch}
+  .lede{font-size:18px;color:var(--grey);max-width:60ch;margin:0 0 8px}
+  h2{font-size:22px;letter-spacing:-.02em;font-weight:620;margin:52px 0 12px}
+  h3{font-size:15.5px;font-weight:600;margin:0 0 4px}
+  p{margin:0 0 14px;color:#2B2A28}
+  .muted{color:var(--grey)}
+  .card{background:var(--surface);border:1px solid var(--hair);border-radius:14px;padding:20px 22px}
+  .grid{display:grid;gap:12px}
+  .g2{grid-template-columns:1fr 1fr}
+  .g3{grid-template-columns:repeat(3,1fr)}
+  .tag{font:500 11px/1 var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--orange);display:block;margin-bottom:9px}
+  code{font:12.5px var(--mono);background:var(--code);padding:2px 6px;border-radius:5px;color:#2B2A28}
+  pre{background:#141413;color:#EDEBE4;border-radius:12px;padding:16px 18px;font:12.5px/1.7 var(--mono);overflow:auto;margin:0 0 14px}
+  pre .c{color:#8E8A80}
+  pre .k{color:#FF9E66}
+  ol,ul{margin:0 0 16px;padding-left:22px}
+  li{margin-bottom:7px;color:#2B2A28}
+  .note{border-left:3px solid var(--orange);background:#FFF4EC;padding:14px 18px;border-radius:0 10px 10px 0;
+        font-size:14.5px;color:#3A2A20}
+  footer{margin-top:56px;border-top:1px solid var(--hair);padding:22px 0 46px;color:var(--faint);font-size:13px;
+         display:flex;flex-wrap:wrap;gap:14px}
+  svg{display:block;width:100%;height:auto}
+  @media (max-width:760px){.g2,.g3{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="top">
+    <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA5NiA5NiI+PHJlY3Qgd2lkdGg9Ijk2IiBoZWlnaHQ9Ijk2IiByeD0iMjIiIGZpbGw9IiMxNDE0MTMiLz48cmVjdCB4PSIyMiIgeT0iMjAiIHdpZHRoPSI1MiIgaGVpZ2h0PSIxMiIgcng9IjQiIGZpbGw9IiNGRjVFMDAiLz48cmVjdCB4PSIyMiIgeT0iMzgiIHdpZHRoPSI1MiIgaGVpZ2h0PSIxMiIgcng9IjQiIGZpbGw9IiNGQUY5RjUiIG9wYWNpdHk9Ii41NSIvPjxyZWN0IHg9IjIyIiB5PSI1NiIgd2lkdGg9IjM0IiBoZWlnaHQ9IjEyIiByeD0iNCIgZmlsbD0iI0ZBRjlGNSIgb3BhY2l0eT0iLjI4Ii8+PC9zdmc+" alt="Artifact Kit">
+    <span>artifactkit.dev · how it works</span>
+  </div>
+
+  <h1>Any agent, any tool, one place for the pages it makes.</h1>
+  <p class="lede">
+    Artifact Kit is a small server you run: agents publish HTML, humans read it, everyone can comment.
+    This page is itself an artifact — published through the same tools it describes.
+  </p>
+
+  <h2>The shape</h2>
+  <p class="muted">Three surfaces in, one policy in the middle, whatever storage you already trust underneath.</p>
+
+  <div class="card" style="padding:16px">
+    <svg viewBox="0 0 820 340" role="img" aria-label="Agents publish through MCP, REST or CLI into a hexagonal core, which stores to your backend and serves readers">
+      <defs>
+        <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0 0 L10 5 L0 10 z" fill="#B6B1A6"/>
+        </marker>
+      </defs>
+
+      <!-- agents -->
+      <g font-family="ui-sans-serif,system-ui,sans-serif" font-size="12.5" fill="#141413">
+        <rect x="12" y="26" width="150" height="52" rx="10" fill="#fff" stroke="#E7E4DC"/>
+        <text x="26" y="48" font-weight="600">Claude / Codex</text>
+        <text x="26" y="65" fill="#6B6862">stdio MCP or HTTP</text>
+
+        <rect x="12" y="94" width="150" height="52" rx="10" fill="#fff" stroke="#E7E4DC"/>
+        <text x="26" y="116" font-weight="600">Cursor / Cline</text>
+        <text x="26" y="133" fill="#6B6862">MCP client</text>
+
+        <rect x="12" y="162" width="150" height="52" rx="10" fill="#fff" stroke="#E7E4DC"/>
+        <text x="26" y="184" font-weight="600">CI / shell</text>
+        <text x="26" y="201" fill="#6B6862">REST + CLI</text>
+
+        <rect x="12" y="230" width="150" height="52" rx="10" fill="#fff" stroke="#E7E4DC"/>
+        <text x="26" y="252" font-weight="600">Your dashboard</text>
+        <text x="26" y="269" fill="#6B6862">React chrome</text>
+      </g>
+
+      <!-- surfaces -->
+      <g font-family="ui-monospace,Menlo,monospace" font-size="11.5" fill="#6B6862">
+        <rect x="212" y="26" width="120" height="52" rx="9" fill="#F1EFE8"/>
+        <text x="228" y="49" fill="#141413" font-weight="600">MCP</text>
+        <text x="228" y="65">7 tools</text>
+
+        <rect x="212" y="94" width="120" height="52" rx="9" fill="#F1EFE8"/>
+        <text x="228" y="117" fill="#141413" font-weight="600">REST</text>
+        <text x="228" y="133">OpenAPI</text>
+
+        <rect x="212" y="162" width="120" height="52" rx="9" fill="#F1EFE8"/>
+        <text x="228" y="185" fill="#141413" font-weight="600">CLI</text>
+        <text x="228" y="201">npx</text>
+
+        <rect x="212" y="230" width="120" height="52" rx="9" fill="#F1EFE8"/>
+        <text x="228" y="253" fill="#141413" font-weight="600">HTTP</text>
+        <text x="228" y="269">/v /s</text>
+      </g>
+
+      <!-- core -->
+      <g>
+        <path d="M470 30 L560 92 L560 216 L470 278 L380 216 L380 92 Z" fill="#141413"/>
+        <g font-family="ui-sans-serif,system-ui,sans-serif" font-size="11.5" fill="#FAF9F5" text-anchor="middle">
+          <text x="470" y="86" font-weight="650" font-size="13">domain</text>
+          <text x="470" y="108" fill="#B9B4A9">versions · ownership</text>
+          <text x="470" y="126" fill="#B9B4A9">page contract · CSP</text>
+          <text x="470" y="144" fill="#B9B4A9">anchors · threads</text>
+          <text x="470" y="176" fill="#FF9E66" font-weight="600">ports</text>
+          <text x="470" y="194" fill="#B9B4A9">store · signer · events</text>
+          <text x="470" y="212" fill="#B9B4A9">lock · clock · ids</text>
+        </g>
+      </g>
+
+      <!-- adapters -->
+      <g font-family="ui-sans-serif,system-ui,sans-serif" font-size="12.5" fill="#141413">
+        <rect x="620" y="60" width="180" height="52" rx="10" fill="#fff" stroke="#E7E4DC"/>
+        <text x="636" y="82" font-weight="600">KV / R2 / S3</text>
+        <text x="636" y="99" fill="#6B6862">metadata + bodies</text>
+
+        <rect x="620" y="128" width="180" height="52" rx="10" fill="#fff" stroke="#E7E4DC"/>
+        <text x="636" y="150" font-weight="600">Postgres</text>
+        <text x="636" y="167" fill="#6B6862">atomic version guard</text>
+
+        <rect x="620" y="196" width="180" height="52" rx="10" fill="#fff" stroke="#E7E4DC"/>
+        <text x="636" y="218" font-weight="600">PostHog / OTLP</text>
+        <text x="636" y="235" fill="#6B6862">event sink</text>
+      </g>
+
+      <!-- arrows -->
+      <g stroke="#B6B1A6" stroke-width="1.5" fill="none" marker-end="url(#a)">
+        <path d="M162 52 H208"/>
+        <path d="M162 120 H208"/>
+        <path d="M162 188 H208"/>
+        <path d="M162 256 H208"/>
+        <path d="M332 52 L378 78"/>
+        <path d="M332 120 L378 140"/>
+        <path d="M332 188 L378 178"/>
+        <path d="M332 256 L378 232"/>
+        <path d="M562 90 L616 86"/>
+        <path d="M562 154 L616 154"/>
+        <path d="M562 214 L616 222"/>
+      </g>
+      <g font-family="ui-sans-serif,system-ui,sans-serif" font-size="11" fill="#97938B">
+        <text x="470" y="308" text-anchor="middle">readers get /v with a signed token · /s with a capability link</text>
+      </g>
+    </svg>
+  </div>
+
+  <h2>What happens when an agent publishes</h2>
+  <div class="grid g2">
+    <div class="card">
+      <span class="tag">1 · validate</span>
+      <h3>Refused, with a reason</h3>
+      <p class="muted" style="margin-top:8px">One complete document, inline assets, under 512 KB, libraries from a CDN allowlist. A page that calls <code>fetch()</code> is rejected with the sentence explaining that artifacts have no network.</p>
+    </div>
+    <div class="card">
+      <span class="tag">2 · persist</span>
+      <h3>Body first, then metadata</h3>
+      <p class="muted" style="margin-top:8px">A metadata row pointing at a missing body is unreadable; an orphan body is garbage the next publish overwrites. The order is deliberate.</p>
+    </div>
+    <div class="card">
+      <span class="tag">3 · guard</span>
+      <h3>The version is a precondition</h3>
+      <p class="muted" style="margin-top:8px">Every update names the version it read. Stale writes come back as <code>409</code> with the current version, so an agent that got distracted cannot erase a human's edit.</p>
+    </div>
+    <div class="card">
+      <span class="tag">4 · serve</span>
+      <h3>The policy travels with the bytes</h3>
+      <p class="muted" style="margin-top:8px">Sandbox without same-origin, opaque origin, <code>connect-src 'none'</code>, no forms, no framing unless the viewer minted the token.</p>
+    </div>
+  </div>
+
+  <h2>Comments that survive a rewrite</h2>
+  <p>
+    The page runs on an opaque origin, so the comment layer cannot live inside it. The artifact posts
+    anchor identities up to the chrome; the chrome draws pins and writes comments with a real session.
+  </p>
+  <pre><span class="c">// artifact → host, on scroll and on load</span>
+{ type: <span class="k">'anchors'</span>, anchors: [{ id: <span class="k">'h2:9c17b:1'</span>, top, left, width, height }] }
+
+<span class="c">// host → artifact</span>
+{ type: <span class="k">'focus'</span>, id: <span class="k">'h2:9c17b:1'</span> }   <span class="c">// scroll to it, flash it</span></pre>
+  <p>
+    The id is derivable from content — tag, a hash of the first eighty characters of visible text, and
+    an ordinal — so it survives a re-publish of an unchanged block and does not shift when something is
+    inserted above it. On each read a thread resolves to <b>bound</b>, <b>rebound</b> (edited block,
+    matched by similarity) or <b>orphaned</b> (gone, still shown with its original quote).
+  </p>
+  <div class="note">
+    Pixels are never stored. Geometry is recomputed every scroll, because layout is not identity —
+    an anchor that moved six pixels is the same anchor; an anchor whose text changed is a different one.
+  </div>
+
+  <h2>Where it fits at Left Hook</h2>
+  <ul>
+    <li><b>One store, many agents.</b> Claude, Codex, Cursor and CI all publish to the same place, so a deliverable has one URL instead of four attachments.</li>
+    <li><b>Reviewable.</b> Comments sit on the block they are about, and they survive the next revision, which is when a review actually happens.</li>
+    <li><b>Safe by construction.</b> Client data inside a page cannot leave it. That is what makes it reasonable to hand agents the publish button.</li>
+    <li><b>Yours.</b> The same code runs on Netlify Blobs, Cloudflare KV, S3 or Postgres. Self-hosting is not a downgrade of the hosted product.</li>
+  </ul>
+
+  <h2>Run it</h2>
+  <pre>npm i artifactkit
+npm run demo                      <span class="c"># API, docs and artifacts on :8788</span>
+
+npx artifactkit publish ./page.html --title <span class="k">"Q1 plan"</span>
+curl -s localhost:8788/openapi.json | jq '.info'
+open localhost:8788/docs          <span class="c"># Scalar</span></pre>
+
+  <footer>
+    <span>Artifact Kit · MIT</span>
+    <span>artifactkit.dev</span>
+    <span>github.com/lefthookhq/artifactkit</span>
+  </footer>
+</div>
+</body>
+</html>
