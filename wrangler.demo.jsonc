@@ -1,0 +1,20 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "artifactkit-demo",
+  "main": "examples/demo-worker.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+  "routes": [
+    { "pattern": "demo.artifactkit.dev", "custom_domain": true },
+    { "pattern": "demo-artifacts.artifactkit.dev", "custom_domain": true }
+  ],
+  "kv_namespaces": [
+    { "binding": "ARTIFACTS", "id": "REPLACE_WITH_DEMO_ARTIFACTS_KV_ID" },
+    { "binding": "DEMO", "id": "REPLACE_WITH_DEMO_TOKENS_KV_ID" }
+  ],
+  "vars": {
+    "DEMO_HOST": "demo-artifacts.artifactkit.dev",
+    "DEMO_SALT": "change-me-per-deployment"
+  }
+}

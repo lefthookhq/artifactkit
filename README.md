@@ -1,4 +1,12 @@
-# artifactkit
+<p align="center">
+  <img src="assets/wordmark.svg" alt="artifactkit" width="300">
+</p>
+
+<p align="center">
+  <a href="https://www.npmjs.com/package/artifactkit"><img alt="npm" src="https://img.shields.io/npm/v/artifactkit?color=FF5E00&labelColor=141413"></a>
+  <a href="https://github.com/lefthookhq/artifactkit/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/lefthookhq/artifactkit/actions/workflows/ci.yml/badge.svg"></a>
+  <img alt="license" src="https://img.shields.io/badge/license-MIT-6B6862?labelColor=141413">
+</p>
 
 Self-hosted HTML artifacts for agents. An agent publishes one self-contained HTML page, gets a
 versioned URL back, can update it in place, and can share it — and the page is served under a
@@ -88,6 +96,19 @@ suite; both are honest about what changes. See `docs/adr/0002-store-capabilities
 An adapter is ~100 lines. The Postgres one is the next thing on the list; the schema is in
 `docs/architecture.md`.
 
+## Try it
+
+`demo.artifactkit.dev` issues a token for one artifact, seven days, no account:
+
+```bash
+curl -X POST https://demo.artifactkit.dev/api/demo/token -H 'content-type: application/json' -d '{}'
+curl -X POST https://demo.artifactkit.dev/api/demo/publish \
+  -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"title":"Hello","html":"<!doctype html><html><body><h1>Hi</h1></body></html>"}'
+```
+
+`docs/demo.md` is the abuse model behind those numbers, and how to attach MCP to the same worker.
+
 ## Deploy
 
 Canonical host: **artifactkit.dev**; artifactkit.io 301s to it. The reference deployment is a
@@ -117,6 +138,19 @@ registerArtifactTools(server, deps, { auth: delegatedAuth(), baseUrl: 'https://a
 Auth is optional and is a policy: `anonymous` (local), `bearer` (token → owner), `delegated` (the
 host server already authenticated). Ownership is always the authenticated principal, never a
 model-supplied argument. Details in `docs/hosting.md`.
+
+## Releasing
+
+Changesets on `main`: add one with `npm run changeset`, merge, and the Release workflow opens a
+"Version Packages" PR; merging it publishes to npm with provenance signed by the workflow identity
+(configure trusted publishing for the package, or set `NPM_TOKEN`). No long-lived token in the repo,
+no manual `npm version`.
+
+```bash
+npm run changeset      # pick the bump, write one line for the changelog
+npm run build          # dist/ + .d.ts, imports rewritten to .js
+npm test               # 72 tests
+```
 
 ## Status
 

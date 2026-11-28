@@ -4,31 +4,86 @@
   "description": "Self-hosted HTML artifacts for agents: publish, version, share — with a hexagonal core you can extend.",
   "type": "module",
   "license": "MIT",
+  "author": "Left Hook (https://lefthook.com)",
+  "homepage": "https://artifactkit.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lefthookhq/artifactkit.git"
+  },
+  "bugs": {
+    "url": "https://github.com/lefthookhq/artifactkit/issues"
+  },
+  "keywords": [
+    "artifacts",
+    "mcp",
+    "model-context-protocol",
+    "html",
+    "agent",
+    "self-hosted",
+    "cloudflare-workers",
+    "hexagonal"
+  ],
   "engines": {
     "node": ">=22"
   },
   "files": [
     "dist",
+    "assets",
     "README.md",
     "LICENSE"
   ],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
-    ".": "./src/index.ts",
-    "./domain": "./src/domain/index.ts",
-    "./ports": "./src/ports/index.ts",
-    "./adapters/memory": "./src/adapters/memory/index.ts",
-    "./adapters/fs": "./src/adapters/fs/index.ts",
-    "./adapters/cloudflare": "./src/adapters/cloudflare/kv.ts",
-    "./mcp": "./src/mcp/index.ts",
-    "./http": "./src/http/handler.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./domain": {
+      "types": "./dist/domain/index.d.ts",
+      "default": "./dist/domain/index.js"
+    },
+    "./ports": {
+      "types": "./dist/ports/index.d.ts",
+      "default": "./dist/ports/index.js"
+    },
+    "./adapters/memory": {
+      "types": "./dist/adapters/memory/index.d.ts",
+      "default": "./dist/adapters/memory/index.js"
+    },
+    "./adapters/fs": {
+      "types": "./dist/adapters/fs/index.d.ts",
+      "default": "./dist/adapters/fs/index.js"
+    },
+    "./adapters/cloudflare": {
+      "types": "./dist/adapters/cloudflare/kv.d.ts",
+      "default": "./dist/adapters/cloudflare/kv.js"
+    },
+    "./mcp": {
+      "types": "./dist/mcp/index.d.ts",
+      "default": "./dist/mcp/index.js"
+    },
+    "./http": {
+      "types": "./dist/http/handler.d.ts",
+      "default": "./dist/http/handler.js"
+    }
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   },
   "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepublishOnly": "npm run build && npm test",
+    "release": "npm run build && changeset publish",
+    "changeset": "changeset",
     "test": "node --import tsx --test tests/*.test.ts",
     "test:watch": "node --import tsx --test --watch tests/*.test.ts",
     "typecheck": "tsc --noEmit",
     "demo": "node --import tsx examples/memory-server.ts"
   },
   "devDependencies": {
+    "@changesets/cli": "^3.1.0",
     "@types/node": "^22.10.0",
     "tsx": "^4.19.0",
     "typescript": "^5.7.0",
