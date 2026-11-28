@@ -2,6 +2,9 @@ import { createMemoryAdapter } from '../src/adapters/memory/index.ts';
 import { createFsAdapter } from '../src/adapters/fs/index.ts';
 import { collectingEvents, hmacSigner, nodeRuntime, randomIds } from '../src/adapters/runtime/node.ts';
 import { createEventService } from '../src/application/events.ts';
+import { createWebhookService } from '../src/application/webhooks.ts';
+import { createMemorySubscriptionStore } from '../src/adapters/memory/subscriptions.ts';
+import { createInProcessSender } from '../src/adapters/webhook/in-process.ts';
 import type { Deps } from '../src/application/artifacts.ts';
 import { createKvAdapter, type KVNamespaceLike } from '../src/adapters/cloudflare/kv.ts';
 import { createPostgresAdapter, type PgLike } from '../src/adapters/postgres/index.ts';
@@ -14,7 +17,28 @@ export const PAGE = '<!doctype html><html><head><title>T</title></head><body><h1
 export interface Harness {
   readonly deps: Deps;
   readonly events: ReturnType<typeof collectingEvents>;
+  /** Webhook deliveries this harness sent, for assertions. */
+  readonly deliveries: { url: string; body: string; kind: string }[];
   readonly root?: string;
+}
+
+/** Every harness gets webhooks pointed at a recorder instead of the network. */
+function webhooksFor(log: Parameters<typeof createWebhookService>[0]['log']) {
+  const deliveries: { url: string; body: string; kind: string }[] = [];
+  const subscriptions = createMemorySubscriptionStore();
+  const sender = createInProcessSender({
+    fetch: (async (url: string, init: { body: string; headers: Record<string, string> }) => {
+      deliveries.push({ url: String(url), body: init.body, kind: init.headers['x-artifactkit-event'] ?? '' });
+      return { ok: true, status: 200 } as Response;
+    }) as unknown as typeof fetch,
+  });
+  const service = createWebhookService({
+    subscriptions,
+    log,
+    sender,
+    runtime: { now: () => new Date(), ids: randomIds },
+  });
+  return { service, deliveries };
 }
 
 export async function memoryHarness(): Promise<Harness> {
@@ -22,15 +46,17 @@ export async function memoryHarness(): Promise<Harness> {
   const events = collectingEvents();
   const clock = { now: () => new Date() };
   const log = createEventService({ log: adapter.events, clock, downstream: events });
+  const { service: webhooks, deliveries } = webhooksFor(adapter.events);
   const deps: Deps = {
     store: adapter.store,
     bodies: adapter.bodies,
     comments: adapter.comments,
     state: adapter.state,
     events: log,
+    webhooks,
     runtime: nodeRuntime({ secret: 'test-secret-value-0123456789', events: log }),
   };
-  return { deps, events };
+  return { deps, events, deliveries };
 }
 
 export async function fsHarness(): Promise<Harness> {
@@ -39,15 +65,17 @@ export async function fsHarness(): Promise<Harness> {
   const events = collectingEvents();
   const clock = { now: () => new Date() };
   const log = createEventService({ log: adapter.events, clock, downstream: events });
+  const { service: webhooks, deliveries } = webhooksFor(adapter.events);
   const deps: Deps = {
     store: adapter.store,
     bodies: adapter.bodies,
     comments: adapter.comments,
     state: adapter.state,
     events: log,
+    webhooks,
     runtime: nodeRuntime({ secret: 'test-secret-value-0123456789', events: log }),
   };
-  return { deps, events, root };
+  return { deps, events, deliveries, root };
 }
 
 export async function kvHarness(): Promise<Harness> {
@@ -60,7 +88,7 @@ export async function kvHarness(): Promise<Harness> {
     state: kv.state,
     runtime: { now: () => new Date(), ids: randomIds, signer: hmacSigner('test-secret-value-0123456789'), events },
   };
-  return { deps, events };
+  return { deps, events, deliveries: [] };
 }
 
 /** A KVNamespace standing in for Workers KV: eventual consistency modelled only where it matters. */
@@ -119,7 +147,7 @@ export async function postgresHarness(): Promise<Harness> {
     state: adapter.state,
     runtime: nodeRuntime({ secret: 'test-secret-value-0123456789', events }),
   };
-  return { deps, events };
+  return { deps, events, deliveries: [] };
 }
 
 /** A clock that returns a fixed instant, so timestamps and token expiry are assertable. */

@@ -167,6 +167,22 @@ GET /api/artifacts/art_…/events?after=812&wait=25
 value), and comments. Memory, filesystem and Postgres adapters; Postgres is the only one safe across
 processes. See [`docs/activity.md`](docs/activity.md).
 
+## Webhooks
+
+Subscribe to events and get a signed POST per delivery — or point the same subscription at Svix and
+let them own retries and replay.
+
+```
+POST /api/webhooks  { "url": "https://example.com/hooks", "kinds": ["artifact.version.published"] }
+POST /api/webhooks/drain      →  { "delivered": 3, "retrying": 0, "deadLettered": 0 }
+```
+
+`artifact.created/updated/deleted`, `version.published`, `share.created/revoked`,
+`state.changed` (never the value), `comment.*`. HMAC over `${timestamp}.${body}` in
+`x-artifactkit-signature`, retries with backoff, dead letters, and auto-disable after repeated
+failures. Delivery is a port: `createInProcessSender()` by default,
+`createSvixSender()` when a hosted sender fits better. See [`docs/webhooks.md`](docs/webhooks.md).
+
 ## Three surfaces
 
 - **MCP** — seven tools, mountable in any MCP server (below).

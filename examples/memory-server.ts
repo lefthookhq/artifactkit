@@ -15,21 +15,49 @@ import { openThread } from '../src/application/comments.ts';
 import { createApp } from '../src/http/app.ts';
 import { anonymousAuth } from '../src/mcp/auth.ts';
 import { createInterest, memoryInterest } from '../src/interest/index.ts';
+import { createEventService } from '../src/application/events.ts';
+import { createWebhookService } from '../src/application/webhooks.ts';
+import { createMemorySubscriptionStore } from '../src/adapters/memory/subscriptions.ts';
+import { createInProcessSender } from '../src/adapters/webhook/in-process.ts';
+import { createStateService } from '../src/application/state.ts';
 
 const PORT = Number(process.env.PORT ?? 8788);
 const HOST = process.env.ARTIFACTS_HOST ?? 'localhost';
 const BASE = `http://${HOST}:${PORT}`;
 
 const adapter = createMemoryAdapter();
+// The event log is what the activity cursor reads and what a webhook drain sends from.
+const events = createEventService({
+  log: adapter.events,
+  clock: { now: () => new Date() },
+  downstream: { publish: async (published) => console.log('[event]', published.map((e) => e.type).join(', ')) },
+});
+const runtime = nodeRuntime({ secret: process.env.VIEW_SECRET ?? 'dev-secret-change-me-0123456789', events });
+
+const webhooks = createWebhookService({
+  subscriptions: createMemorySubscriptionStore(),
+  log: adapter.events,
+  // Deliveries go nowhere in the demo: the URL is real, the fetch is a recorder.
+  sender: createInProcessSender({
+    fetch: (async (url: string) => {
+      console.log('[webhook]', url);
+      return { ok: true, status: 200 } as Response;
+    }) as unknown as typeof fetch,
+  }),
+  runtime,
+});
+
 const deps: Deps = {
   store: adapter.store,
   bodies: adapter.bodies,
   comments: adapter.comments,
-  runtime: nodeRuntime({
-    secret: process.env.VIEW_SECRET ?? 'dev-secret-change-me-0123456789',
-    events: { publish: async (events) => console.log('[event]', events.map((e) => e.type).join(', ')) },
-  }),
+  state: adapter.state,
+  events,
+  webhooks,
+  runtime,
 };
+// The demo screen for state: what a page's storage looks like from the server side.
+void createStateService;
 
 const PAGE = `<!doctype html>
 <html><head><meta charset="utf-8"><title>Q1 plan</title>
@@ -84,6 +112,23 @@ const server = createServer(async (req, res) => {
   res.writeHead(response.status, headers);
   res.end(Buffer.from(await response.arrayBuffer()));
 });
+
+// Subscribe to this demo's own events, write a state key, and drain once — so the console shows the
+// whole loop rather than describing it.
+await webhooks.create({ ownerId: 'demo', url: 'https://example.com/artifactkit-demo-hook' });
+await adapter.state.put(
+  {
+    artifactId: id,
+    scope: `personal:demo`,
+    key: 'zoom',
+    value: '{"k":2.5}',
+    rev: 1,
+    bytes: 12,
+    updatedAt: new Date().toISOString(),
+  },
+);
+const drained = await webhooks.drain({ ownerId: 'demo' });
+console.log(`[webhook] drained ${drained.delivered} delivery(ies)`);
 
 server.listen(PORT, () => {
   console.log(`api          ${BASE}/api/artifacts`);

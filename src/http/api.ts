@@ -62,6 +62,12 @@ const ROUTES = [
   { method: 'PUT', path: '/api/artifacts/{id}/state/{key}', summary: 'Write a state value' },
   { method: 'DELETE', path: '/api/artifacts/{id}/state/{key}', summary: 'Delete a state value' },
   { method: 'GET', path: '/api/artifacts/{id}/events', summary: 'Activity since a cursor (long-poll)' },
+  { method: 'GET', path: '/api/webhooks', summary: 'List your webhook subscriptions' },
+  { method: 'POST', path: '/api/webhooks', summary: 'Subscribe to events' },
+  { method: 'DELETE', path: '/api/webhooks/{id}', summary: 'Remove a subscription' },
+  { method: 'POST', path: '/api/webhooks/{id}/rotate', summary: 'Rotate a signing secret' },
+  { method: 'GET', path: '/api/webhooks/{id}/dead-letters', summary: 'Deliveries that gave up' },
+  { method: 'POST', path: '/api/webhooks/drain', summary: 'Deliver what is due (cron or queue)' },
 ] as const;
 
 const json = (body: unknown, status = 200) =>
@@ -113,6 +119,57 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
           const metas = await listArtifacts(deps, principal.id, limit);
           return json({ artifacts: metas.map((m) => view(m, base)) });
         }
+      }
+
+      /**
+       * Webhooks. A subscription belongs to the caller; a drain is scoped to their own subscriptions
+       * unless it names one, so an ordinary token cannot make the server work on someone else's
+       * queue. A cron calls it with no body and drains everything the deployment has.
+       */
+      if (path === '/api/webhooks' || path.startsWith('/api/webhooks/')) {
+        if (!deps.webhooks) return fail(501, 'unsupported', 'This deployment has no webhook delivery');
+        const webhooks = deps.webhooks;
+
+        if (path === '/api/webhooks') {
+          if (method === 'GET') return json({ subscriptions: await webhooks.list(principal.id) });
+          if (method === 'POST') {
+            const body = await readJson(request);
+            const subscription = await webhooks.create({
+              ownerId: principal.id,
+              url: text(body, 'url'),
+              ...('kinds' in body ? { kinds: body.kinds } : {}),
+              ...('artifactIds' in body ? { artifactIds: body.artifactIds } : {}),
+            });
+            // The secret is returned here and nowhere else: it is shown once.
+            return json({ subscription }, 201);
+          }
+          return fail(405, 'method_not_allowed', 'GET or POST');
+        }
+
+        if (path === '/api/webhooks/drain' && method === 'POST') {
+          const body = (await readJson(request).catch(() => ({}))) as Record<string, unknown>;
+          const result = await webhooks.drain({
+            ownerId: principal.id,
+            ...(typeof body.subscriptionId === 'string' ? { subscriptionId: body.subscriptionId } : {}),
+            ...(body.all === true ? { ownerId: undefined } : {}),
+          } as { ownerId?: string; subscriptionId?: string });
+          return json(result);
+        }
+
+        const match = /^\/api\/webhooks\/([^/]+)(?:\/(rotate|dead-letters))?$/.exec(path);
+        if (match?.[1]) {
+          const id = decodeURIComponent(match[1]);
+          if (match[2] === 'rotate' && method === 'POST') {
+            return json({ subscription: await webhooks.rotate(id, principal.id) }, 201);
+          }
+          if (match[2] === 'dead-letters' && method === 'GET') {
+            return json({ deadLetters: await webhooks.deadLetters(id, principal.id) });
+          }
+          if (!match[2] && method === 'DELETE') {
+            return (await webhooks.remove(id, principal.id)) ? json({ ok: true }) : fail(404, 'not_found', 'No such subscription');
+          }
+        }
+        return fail(404, 'not_found', 'No such route');
       }
 
       /**

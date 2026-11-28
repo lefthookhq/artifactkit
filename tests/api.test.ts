@@ -230,3 +230,29 @@ test('activity: publish shows up, the cursor advances, and waiting picks up a st
   assert.deepEqual(next.events.map((entry) => entry.event.type), ['artifact.state.changed']);
   assert.equal(next.events[0]?.event.key, 'zoom');
 });
+
+test('webhooks: subscribe, publish, drain, rotate, remove', async () => {
+  const { call, deliveries } = await api();
+
+  const created = await call('POST', '/api/webhooks', { url: 'https://example.com/hooks', kinds: ['artifact.version.published'] });
+  assert.equal(created.status, 201);
+  const subscription = ((await created.json()) as { subscription: { id: string; secret: string } }).subscription;
+  assert.match(subscription.secret, /^whsec_/);
+
+  const artifact = (await (await call('POST', '/api/artifacts', { title: 'Q1', html: PAGE })).json()) as { id: string };
+  assert.equal(artifact.id.length > 0, true);
+
+  const drained = (await (await call('POST', '/api/webhooks/drain', {})).json()) as { delivered: number };
+  assert.equal(drained.delivered, 1);
+  assert.deepEqual(deliveries.map((delivery) => delivery.kind), ['artifact.version.published']);
+
+  const rotated = await call('POST', `/api/webhooks/${subscription.id}/rotate`);
+  assert.equal(rotated.status, 201);
+  assert.notEqual(((await rotated.json()) as { subscription: { secret: string } }).subscription.secret, subscription.secret);
+
+  const listed = (await (await call('GET', '/api/webhooks')).json()) as { subscriptions: unknown[] };
+  assert.equal(listed.subscriptions.length, 1);
+
+  assert.equal((await call('DELETE', `/api/webhooks/${subscription.id}`)).status, 200);
+  assert.equal(((await (await call('GET', '/api/webhooks')).json()) as { subscriptions: unknown[] }).subscriptions.length, 0);
+});

@@ -42,6 +42,14 @@ export function createPostgresEventLog(pool: PgLike): EventLog {
       return assigned;
     },
 
+    async sinceAll(after, limit) {
+      const result = await pool.query(
+        'select seq, artifact_id, type, payload, at from artifact_events where seq > $1 order by seq limit $2',
+        [after, limit],
+      );
+      return (result.rows as unknown as Row[]).map(toRecord);
+    },
+
     async since(artifactId, after, limit) {
       const result = await pool.query(
         `select seq, artifact_id, type, payload, at from artifact_events

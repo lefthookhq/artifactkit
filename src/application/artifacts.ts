@@ -15,6 +15,15 @@ export interface Deps {
   readonly comments: CommentStore;
   /** Optional: a deployment without a state store simply has no artifact state routes. */
   readonly state?: StateStore;
+  /** Optional: webhook subscriptions. Absent means the deployment has no webhook routes. */
+  readonly webhooks?: {
+    create(input: { ownerId: string; url: string; kinds?: unknown; artifactIds?: unknown }): Promise<unknown>;
+    list(ownerId: string): Promise<unknown[]>;
+    remove(id: string, ownerId: string): Promise<boolean>;
+    rotate(id: string, ownerId: string): Promise<unknown>;
+    deadLetters(id: string, ownerId: string): Promise<unknown[]>;
+    drain(options?: { subscriptionId?: string; ownerId?: string; limit?: number }): Promise<unknown>;
+  };
   /** Optional: reading the event cursor. Publishing goes through `runtime.events`. */
   readonly events?: { since(input: { artifactId: string; after: unknown; limit?: unknown }): Promise<{ events: unknown[]; cursor: number }> };
   readonly runtime: Runtime;

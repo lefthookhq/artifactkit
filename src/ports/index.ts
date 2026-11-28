@@ -11,6 +11,7 @@
 import type { ArtifactEvent, ArtifactId, ArtifactMeta } from '../domain/artifact/artifact.ts';
 import type { StateEntry, StateSummary } from '../domain/state/state.ts';
 import type { EventRecord, NewEventRecord } from '../domain/events.ts';
+import type { DeadLetter, Subscription } from '../domain/webhook.ts';
 import type { ThreadId, ThreadState } from '../domain/comment/thread.ts';
 
 export interface StoreCapabilities {
@@ -82,6 +83,8 @@ export interface EventSink {
 export interface EventLog {
   append(records: readonly NewEventRecord[]): Promise<number[]>;
   since(artifactId: string, after: number, limit: number): Promise<EventRecord[]>;
+  /** Global read across artifacts, which is what a webhook drain needs: one cursor, many artifacts. */
+  sinceAll(after: number, limit: number): Promise<EventRecord[]>;
 }
 
 export interface Clock {
@@ -104,6 +107,48 @@ export interface TokenSigner {
 export type Lock = <T>(key: string, fn: () => Promise<T>) => Promise<T>;
 
 /** Run-time services: the ports that are infrastructure-shaped rather than domain-shaped. */
+/**
+ * Subscriptions and their dead letters. `advance` is the only mutation a delivery makes on a
+ * subscription, and it must not move a cursor backwards.
+ */
+export interface SubscriptionStore {
+  put(subscription: Subscription): Promise<void>;
+  get(id: string): Promise<Subscription | null>;
+  list(ownerId: string): Promise<Subscription[]>;
+  /** Every active subscription, for a drain that is not scoped to one owner. */
+  listAll(): Promise<Subscription[]>;
+  remove(id: string): Promise<boolean>;
+  advance(
+    id: string,
+    patch: {
+      cursor?: number;
+      consecutiveFailures?: number;
+      active?: boolean;
+      pending?: Subscription['pending'] | null;
+    },
+  ): Promise<void>;
+  deadLetter(letter: DeadLetter): Promise<void>;
+  deadLetters(subscriptionId: string): Promise<DeadLetter[]>;
+}
+
+/**
+ * One HTTP delivery attempt. A port so webhooks can be handed to Svix/Hookdeck/Convoy (ADR 0003):
+ * the reference adapter is in-process, with none of their replay UI or delivery log.
+ */
+export interface WebhookSender {
+  /** True when the endpoint accepted it (2xx). Never throws for a 4xx/5xx — that is a failed attempt. */
+  send(input: {
+    /** Stable per subscription: a hosted sender creates one endpoint per subscription, not per URL. */
+    readonly subscriptionId: string;
+    readonly url: string;
+    readonly secret: string;
+    readonly kind: string;
+    readonly deliveryId: string;
+    readonly seq: number;
+    readonly body: string;
+  }): Promise<{ ok: boolean; status: number; error?: string }>;
+}
+
 export interface Runtime extends Clock {
   readonly ids: IdSource;
   readonly signer: TokenSigner;

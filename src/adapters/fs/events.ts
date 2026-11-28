@@ -7,7 +7,7 @@
  * are `appendFile`, which the OS serialises per file.
  */
 
-import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { EventRecord, NewEventRecord } from '../../domain/events.ts';
 import type { EventLog } from '../../ports/index.ts';
@@ -44,6 +44,31 @@ export function createFsEventLog(root: string): EventLog {
         await appendFile(fileFor(artifactId), lines, 'utf8');
       }
       return seqs;
+    },
+
+    async sinceAll(after, limit) {
+      // The global read has to open every artifact's file: there is no index on disk. Fine at the
+      // scale a filesystem deployment runs at, and the reason Postgres exists for the rest.
+      let names: string[] = [];
+      try {
+        names = (await readdir(dir)).filter((name) => name.endsWith('.jsonl'));
+      } catch {
+        return [];
+      }
+      const all: EventRecord[] = [];
+      for (const name of names) {
+        try {
+          const raw = await readFile(join(dir, name), 'utf8');
+          for (const line of raw.split('\n')) {
+            if (line.trim() === '') continue;
+            const record = JSON.parse(line) as EventRecord;
+            if (record.seq > after) all.push(record);
+          }
+        } catch {
+          continue;
+        }
+      }
+      return all.sort((a, b) => a.seq - b.seq).slice(0, limit);
     },
 
     async since(artifactId, after, limit) {

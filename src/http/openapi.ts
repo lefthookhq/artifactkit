@@ -220,6 +220,71 @@ export function buildDocument(base: string): Record<string, unknown> {
           responses: { '201': { description: 'Thread opened' }, ...replies() },
         },
       },
+      '/api/webhooks': {
+        get: {
+          tags: ['webhooks'],
+          summary: 'List your webhook subscriptions',
+          responses: { '200': { description: '{ subscriptions }' }, ...replies() },
+        },
+        post: {
+          tags: ['webhooks'],
+          summary: 'Subscribe to events',
+          description:
+            'https only, no private addresses. `kinds` empty means every kind; `artifactIds` empty means every ' +
+            'artifact of yours. The signing secret is returned once, here, and never again.',
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['url'],
+                  properties: {
+                    url: { type: 'string', format: 'uri' },
+                    kinds: { type: 'array', items: { type: 'string' } },
+                    artifactIds: { type: 'array', items: { type: 'string' } },
+                  },
+                },
+              },
+            },
+          },
+          responses: { '201': { description: '{ subscription } — includes the secret' }, ...replies() },
+        },
+      },
+      '/api/webhooks/drain': {
+        post: {
+          tags: ['webhooks'],
+          summary: 'Deliver what is due (cron or queue)',
+          description:
+            'Bounded work per call: read the outbox, send what matches, record retries and dead letters. Scoped to ' +
+            'the caller unless `{ all: true }` is sent by a deployment-level token.',
+          responses: { '200': { description: '{ delivered, retrying, deadLettered, subscriptions }' }, ...replies() },
+        },
+      },
+      '/api/webhooks/{id}': {
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        delete: {
+          tags: ['webhooks'],
+          summary: 'Remove a subscription',
+          responses: { '200': { description: 'Removed' }, '404': { description: 'No such subscription' }, ...replies() },
+        },
+      },
+      '/api/webhooks/{id}/rotate': {
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        post: {
+          tags: ['webhooks'],
+          summary: 'Rotate a signing secret',
+          responses: { '201': { description: '{ subscription } with the new secret' }, ...replies() },
+        },
+      },
+      '/api/webhooks/{id}/dead-letters': {
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        get: {
+          tags: ['webhooks'],
+          summary: 'Deliveries that gave up',
+          responses: { '200': { description: '{ deadLetters }' }, ...replies() },
+        },
+      },
       '/api/artifacts/{id}/events': {
         parameters: [
           { name: 'id', in: 'path', required: true, schema: { type: 'string' } },

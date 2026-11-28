@@ -30,5 +30,9 @@ export function createMemoryEventLog(): MemoryEventLog {
     async since(artifactId, after, limit) {
       return records.filter((record) => record.artifactId === artifactId && record.seq > after).slice(0, limit);
     },
+
+    async sinceAll(after, limit) {
+      return records.filter((record) => record.seq > after).slice(0, limit);
+    },
   };
 }
