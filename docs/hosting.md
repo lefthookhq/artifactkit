@@ -22,6 +22,11 @@ What you get: `/v/<id>?t=<token>` for staff views, `/s/<token>` for public links
 probe. Staff-view tokens are minted by your MCP server (or any caller holding `VIEW_SECRET`), which
 is what keeps the worker stateless.
 
+Local check, no account needed: `printf 'VIEW_SECRET=local-dev-secret-0123456789\n' > .dev.vars` then
+`npx wrangler dev --local` — `/health` answers, a KV-backed `/v/<id>?t=` serves 200 with the policy
+header, a missing token is 403, an unknown share link is 404. That is the exact configuration this
+repo was verified with; `.dev.vars` is gitignored.
+
 **KV capabilities, stated plainly:** no compare-and-set, listings propagate for up to a minute, and
 bodies/metadata are separate writes. That means "last writer wins" between *instances*. For one writer
 — a personal server, a team behind one MCP — it is correct in practice. For concurrent agents, run the

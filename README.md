@@ -97,6 +97,8 @@ Cloudflare Worker on KV — `wrangler.jsonc`, `examples/worker.ts`, `examples/re
 npx wrangler kv namespace create ARTIFACTS   # id → wrangler.jsonc
 npx wrangler secret put VIEW_SECRET
 npx wrangler deploy && npx wrangler deploy -c wrangler.redirect.jsonc
+
+npx wrangler dev --local                     # or: try it with no account (needs .dev.vars)
 ```
 
 KV has no compare-and-set and eventually consistent listings; the adapter says so, and

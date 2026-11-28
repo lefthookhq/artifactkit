@@ -32,6 +32,14 @@ export default {
       );
     }
 
+    // A missing secret used to surface as a 500 on every artifact route; say what is wrong instead.
+    if (!env.VIEW_SECRET || env.VIEW_SECRET.length < 16) {
+      return new Response('VIEW_SECRET is not set (needs 16+ characters): `wrangler secret put VIEW_SECRET`\n', {
+        status: 503,
+        headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+      });
+    }
+
     const kv = createKvAdapter(env.ARTIFACTS);
     const deps: Deps = {
       store: kv.store,
