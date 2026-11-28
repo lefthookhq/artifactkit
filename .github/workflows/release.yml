@@ -29,9 +29,13 @@ jobs:
       - run: npm run typecheck && npm test
 
       # Opens/updates a "Version Packages" PR from the changesets on main; publishes when that PR
-      # merges. Provenance is signed by the workflow identity, so no long-lived npm token is needed
-      # once trusted publishing is configured for the package on npmjs.com.
+      # merges. Provenance is signed by the workflow identity.
+      #
+      # Gated on a repository variable so a fork or a fresh clone never fails the build for lack of
+      # publish credentials: set RELEASE_ENABLED=true and either configure trusted publishing for
+      # the package on npmjs.com (preferred, no token) or add an NPM_TOKEN secret.
       - uses: changesets/action@v1
+        if: ${{ vars.RELEASE_ENABLED == 'true' }}
         with:
           version: npx changeset version
           publish: npm run release
@@ -40,3 +44,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: Release disabled
+        if: ${{ vars.RELEASE_ENABLED != 'true' }}
+        run: |
+          echo "Publishing is off. Set the repository variable RELEASE_ENABLED=true and configure"
+          echo "npm trusted publishing (or an NPM_TOKEN secret) to let this workflow publish."
