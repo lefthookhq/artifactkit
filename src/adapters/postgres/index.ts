@@ -15,6 +15,7 @@ import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
 import { conflict } from '../../domain/errors.ts';
 import type { ArtifactStore, BodyStore, CommentStore, StateStore } from '../../ports/index.ts';
 import { STATE_SCHEMA_SQL, createPostgresStateStore } from './state.ts';
+import { EVENTS_SCHEMA_SQL, createPostgresEventLog } from './events.ts';
 
 export interface PgResult {
   readonly rows: Record<string, unknown>[];
@@ -29,6 +30,7 @@ export interface PgAdapter {
   readonly bodies: BodyStore;
   readonly comments: CommentStore;
   readonly state: StateStore;
+  readonly events: ReturnType<typeof createPostgresEventLog>;
   /** Run once at boot (idempotent). Exported as a string so deployments can paste it into a migration. */
   readonly schema: string;
 }
@@ -275,7 +277,14 @@ export function createPostgresAdapter(pool: PgLike): PgAdapter {
     },
   };
 
-  return { store, bodies, comments, state: createPostgresStateStore(pool), schema: `${SCHEMA_SQL}\n${STATE_SCHEMA_SQL}` };
+  return {
+    store,
+    bodies,
+    comments,
+    state: createPostgresStateStore(pool),
+    events: createPostgresEventLog(pool),
+    schema: `${SCHEMA_SQL}\n${STATE_SCHEMA_SQL}\n${EVENTS_SCHEMA_SQL}`,
+  };
 }
 
 function toMeta(row: Record<string, unknown>, versions: Record<string, unknown>[]): ArtifactMeta {

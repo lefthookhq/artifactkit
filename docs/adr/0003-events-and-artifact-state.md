@@ -1,6 +1,7 @@
 # ADR 0003 — Artifact state, activity, and event-driven subscribers
 
-**Status:** proposed · **Date:** 2026-11-27
+**Status:** accepted in part — A (state) and B (activity cursor) are implemented; C (webhook delivery)
+and D (comment events) are not · **Date:** 2026-11-27
 
 ## Context
 

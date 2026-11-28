@@ -61,6 +61,7 @@ const ROUTES = [
   { method: 'GET', path: '/api/artifacts/{id}/state/{key}', summary: 'Read one state value' },
   { method: 'PUT', path: '/api/artifacts/{id}/state/{key}', summary: 'Write a state value' },
   { method: 'DELETE', path: '/api/artifacts/{id}/state/{key}', summary: 'Delete a state value' },
+  { method: 'GET', path: '/api/artifacts/{id}/events', summary: 'Activity since a cursor (long-poll)' },
 ] as const;
 
 const json = (body: unknown, status = 200) =>
@@ -112,6 +113,31 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
           const metas = await listArtifacts(deps, principal.id, limit);
           return json({ artifacts: metas.map((m) => view(m, base)) });
         }
+      }
+
+      /**
+       * Activity cursor. `after` is the last seq the caller has seen; `wait` holds the request open
+       * until something arrives or the budget runs out, which is all a page or a shelling session
+       * needs — no socket, and it survives proxies and sleep.
+       */
+      const eventsRoute = /^\/api\/artifacts\/([^/]+)\/events$/.exec(path);
+      if (eventsRoute?.[1]) {
+        if (method !== 'GET') return fail(405, 'method_not_allowed', 'GET only');
+        if (!deps.events) return fail(501, 'unsupported', 'This deployment keeps no event log');
+        const id = asArtifactId(eventsRoute[1]);
+        await getArtifact(deps, id);
+        const after = url.searchParams.get('after') ?? '0';
+        const limit = url.searchParams.get('limit') ?? undefined;
+        const waitSeconds = Math.min(Math.max(Number(url.searchParams.get('wait') ?? 0) || 0, 0), 25);
+        const service = deps.events as {
+          since(input: { artifactId: string; after: unknown; limit?: unknown }): Promise<{ events: unknown[]; cursor: number }>;
+          waitFor?(input: { artifactId: string; after: unknown; limit?: unknown; timeoutMs: number }): Promise<{ events: unknown[]; cursor: number }>;
+        };
+        const result =
+          waitSeconds > 0 && service.waitFor
+            ? await service.waitFor({ artifactId: id, after, ...(limit ? { limit } : {}), timeoutMs: waitSeconds * 1000 })
+            : await service.since({ artifactId: id, after, ...(limit ? { limit } : {}) });
+        return json({ events: result.events, cursor: result.cursor });
       }
 
       /**

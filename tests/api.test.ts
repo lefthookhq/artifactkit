@@ -205,3 +205,28 @@ test('artifact state: write, read, compare-and-set, list, delete', async () => {
   assert.equal((await call('DELETE', `/api/artifacts/${id}/state/zoom`)).status, 200);
   assert.equal((await call('GET', `/api/artifacts/${id}/state/zoom`)).status, 404);
 });
+
+test('activity: publish shows up, the cursor advances, and waiting picks up a state change', async () => {
+  const { call } = await api();
+  const created = await call('POST', '/api/artifacts', { title: 'Graph', html: PAGE });
+  const { id } = (await created.json()) as { id: string };
+
+  const first = (await (await call('GET', `/api/artifacts/${id}/events?after=0`)).json()) as {
+    events: { seq: number; event: { type: string } }[];
+    cursor: number;
+  };
+  assert.deepEqual(first.events.map((entry) => entry.event.type), ['artifact.published']);
+  assert.equal(first.cursor, first.events[0]?.seq);
+
+  // Nothing since the cursor, and wait=0 means we are told so immediately.
+  const empty = (await (await call('GET', `/api/artifacts/${id}/events?after=${first.cursor}`)).json()) as { events: unknown[] };
+  assert.deepEqual(empty.events, []);
+
+  // A state write lands in the same stream, so a session watching the cursor sees page activity too.
+  await call('PUT', `/api/artifacts/${id}/state/zoom`, { value: '1' });
+  const next = (await (await call('GET', `/api/artifacts/${id}/events?after=${first.cursor}&wait=1`)).json()) as {
+    events: { event: { type: string; key?: string } }[];
+  };
+  assert.deepEqual(next.events.map((entry) => entry.event.type), ['artifact.state.changed']);
+  assert.equal(next.events[0]?.event.key, 'zoom');
+});

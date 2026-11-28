@@ -10,6 +10,7 @@
 
 import type { ArtifactEvent, ArtifactId, ArtifactMeta } from '../domain/artifact/artifact.ts';
 import type { StateEntry, StateSummary } from '../domain/state/state.ts';
+import type { EventRecord, NewEventRecord } from '../domain/events.ts';
 import type { ThreadId, ThreadState } from '../domain/comment/thread.ts';
 
 export interface StoreCapabilities {
@@ -71,6 +72,16 @@ export interface CommentStore {
 
 export interface EventSink {
   publish(events: readonly ArtifactEvent[]): Promise<void>;
+}
+
+/**
+ * Durable, ordered, cursor-readable events. `append` assigns `seq`; `since` returns records with
+ * `seq > after`, oldest first. Both are per artifact on read because that is what a caller has in
+ * hand; the sequence itself is global so one cursor can span artifacts.
+ */
+export interface EventLog {
+  append(records: readonly NewEventRecord[]): Promise<number[]>;
+  since(artifactId: string, after: number, limit: number): Promise<EventRecord[]>;
 }
 
 export interface Clock {

@@ -15,6 +15,8 @@ export interface Deps {
   readonly comments: CommentStore;
   /** Optional: a deployment without a state store simply has no artifact state routes. */
   readonly state?: StateStore;
+  /** Optional: reading the event cursor. Publishing goes through `runtime.events`. */
+  readonly events?: { since(input: { artifactId: string; after: unknown; limit?: unknown }): Promise<{ events: unknown[]; cursor: number }> };
   readonly runtime: Runtime;
   readonly limits?: Limits;
 }

@@ -152,6 +152,21 @@ artifact. The page learns no URL and no credential: every call is a `postMessage
 holds the session. Memory and Postgres do compare-and-set; Cloudflare KV refuses it rather than
 pretending. See [`docs/state.md`](docs/state.md).
 
+## Activity
+
+Every mutation is recorded with a global `seq`, and `GET /api/artifacts/{id}/events?after=<seq>` reads
+from a cursor — long-polling when you pass `wait`. That is how a page, a session shelling in, or a
+webhook sender follows an artifact without a websocket:
+
+```
+GET /api/artifacts/art_…/events?after=812&wait=25
+→ { "events": [{ "seq": 813, "event": { "type": "artifact.state.changed", … } }], "cursor": 813 }
+```
+
+`artifact.published` / `updated` / `shared` / `unshared`, `artifact.state.changed` (never with the
+value), and comments. Memory, filesystem and Postgres adapters; Postgres is the only one safe across
+processes. See [`docs/activity.md`](docs/activity.md).
+
 ## Three surfaces
 
 - **MCP** — seven tools, mountable in any MCP server (below).

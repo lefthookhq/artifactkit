@@ -220,6 +220,23 @@ export function buildDocument(base: string): Record<string, unknown> {
           responses: { '201': { description: 'Thread opened' }, ...replies() },
         },
       },
+      '/api/artifacts/{id}/events': {
+        parameters: [
+          { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+          { name: 'after', in: 'query', schema: { type: 'integer' }, description: 'Last seq the caller has seen' },
+          { name: 'limit', in: 'query', schema: { type: 'integer', maximum: 500 } },
+          { name: 'wait', in: 'query', schema: { type: 'integer', maximum: 25 }, description: 'Seconds to hold the request open' },
+        ],
+        get: {
+          tags: ['activity'],
+          summary: 'Activity since a cursor (long-poll)',
+          description:
+            'Every mutation is recorded with a global, monotonically increasing seq: artifact CRUD, share changes, ' +
+            'version publishes, state changes and comments. `after` is the cursor; `wait` holds the request until ' +
+            'something arrives or the budget runs out. No websocket — a page or a shelling session polls this.',
+          responses: { '200': { description: '{ events, cursor }' }, ...replies() },
+        },
+      },
       '/api/artifacts/{id}/state': {
         parameters: [
           { name: 'id', in: 'path', required: true, schema: { type: 'string' } },

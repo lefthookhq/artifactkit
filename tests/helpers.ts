@@ -1,6 +1,7 @@
 import { createMemoryAdapter } from '../src/adapters/memory/index.ts';
 import { createFsAdapter } from '../src/adapters/fs/index.ts';
 import { collectingEvents, hmacSigner, nodeRuntime, randomIds } from '../src/adapters/runtime/node.ts';
+import { createEventService } from '../src/application/events.ts';
 import type { Deps } from '../src/application/artifacts.ts';
 import { createKvAdapter, type KVNamespaceLike } from '../src/adapters/cloudflare/kv.ts';
 import { createPostgresAdapter, type PgLike } from '../src/adapters/postgres/index.ts';
@@ -19,12 +20,15 @@ export interface Harness {
 export async function memoryHarness(): Promise<Harness> {
   const adapter = createMemoryAdapter();
   const events = collectingEvents();
+  const clock = { now: () => new Date() };
+  const log = createEventService({ log: adapter.events, clock, downstream: events });
   const deps: Deps = {
     store: adapter.store,
     bodies: adapter.bodies,
     comments: adapter.comments,
     state: adapter.state,
-    runtime: nodeRuntime({ secret: 'test-secret-value-0123456789', events }),
+    events: log,
+    runtime: nodeRuntime({ secret: 'test-secret-value-0123456789', events: log }),
   };
   return { deps, events };
 }
@@ -33,12 +37,15 @@ export async function fsHarness(): Promise<Harness> {
   const root = await mkdtemp(join(tmpdir(), 'artifactkit-'));
   const adapter = createFsAdapter(root);
   const events = collectingEvents();
+  const clock = { now: () => new Date() };
+  const log = createEventService({ log: adapter.events, clock, downstream: events });
   const deps: Deps = {
     store: adapter.store,
     bodies: adapter.bodies,
     comments: adapter.comments,
     state: adapter.state,
-    runtime: nodeRuntime({ secret: 'test-secret-value-0123456789', events }),
+    events: log,
+    runtime: nodeRuntime({ secret: 'test-secret-value-0123456789', events: log }),
   };
   return { deps, events, root };
 }

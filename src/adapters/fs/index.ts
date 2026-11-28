@@ -10,6 +10,7 @@ import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts
 import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
 import type { ArtifactStore, BodyStore, CommentStore, StateStore } from '../../ports/index.ts';
 import { createFsStateStore } from './state.ts';
+import { createFsEventLog } from './events.ts';
 import { conflict } from '../../domain/errors.ts';
 
 export interface FsAdapter {
@@ -17,6 +18,7 @@ export interface FsAdapter {
   readonly bodies: BodyStore;
   readonly comments: CommentStore;
   readonly state: StateStore;
+  readonly events: ReturnType<typeof createFsEventLog>;
 }
 
 const writeAtomic = async (path: string, data: string): Promise<void> => {
@@ -144,5 +146,5 @@ export function createFsAdapter(root: string): FsAdapter {
     },
   };
 
-  return { store, bodies, comments, state: createFsStateStore(root) };
+  return { store, bodies, comments, state: createFsStateStore(root), events: createFsEventLog(root) };
 }
