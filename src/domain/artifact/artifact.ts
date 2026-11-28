@@ -9,8 +9,12 @@ import { validatePage, type Limits } from '../policy/contract.ts';
 
 export type ArtifactId = string & { readonly __brand: 'ArtifactId' };
 
-/** `art_` + 16 lowercase base36 characters. Stable, opaque, safe in a URL. */
-export const ARTIFACT_ID_PATTERN = /^art_[a-z0-9]{16}$/;
+/**
+ * `art_` + 16 lowercase base36 characters, as minted here — plus the legacy 22-character base64url
+ * form, accepted so adopting this core against an existing store does not mean rewriting keys.
+ * Ids are opaque: the domain validates shape, never derives meaning from the prefix.
+ */
+export const ARTIFACT_ID_PATTERN = /^(art_[a-z0-9]{16}|[A-Za-z0-9_-]{22})$/;
 
 export function asArtifactId(value: string): ArtifactId {
   if (!ARTIFACT_ID_PATTERN.test(value)) throw invalid(`Not an artifact id: ${JSON.stringify(value)}`, { value });

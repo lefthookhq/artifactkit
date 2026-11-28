@@ -16,12 +16,13 @@ import {
   unshareArtifact,
   updateArtifact,
 } from '../src/application/artifacts.ts';
-import { fsHarness, kvHarness, memoryHarness, PAGE, type Harness } from './helpers.ts';
+import { fsHarness, kvHarness, memoryHarness, PAGE, postgresHarness, type Harness } from './helpers.ts';
 
 const adapters: [string, () => Promise<Harness>][] = [
   ['memory', memoryHarness],
   ['fs', fsHarness],
   ['cloudflare-kv', kvHarness],
+  ...(process.env.ARTIFACTKIT_PG_URL ? ([['postgres', postgresHarness]] as [string, () => Promise<Harness>][]) : []),
 ];
 
 for (const [name, make] of adapters) {

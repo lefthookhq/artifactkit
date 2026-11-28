@@ -3,6 +3,7 @@ import { createFsAdapter } from '../src/adapters/fs/index.ts';
 import { collectingEvents, hmacSigner, nodeRuntime, randomIds } from '../src/adapters/runtime/node.ts';
 import type { Deps } from '../src/application/artifacts.ts';
 import { createKvAdapter, type KVNamespaceLike } from '../src/adapters/cloudflare/kv.ts';
+import { createPostgresAdapter, type PgLike } from '../src/adapters/postgres/index.ts';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -79,6 +80,35 @@ export function fakeKv(): KVNamespaceLike {
       };
     },
   };
+}
+
+/**
+ * Postgres, against a real server. Skipped unless ARTIFACTKIT_PG_URL is set:
+ *   docker run -d --name artifactkit-pg -e POSTGRES_PASSWORD=artifactkit -p 55444:5432 postgres:16-alpine
+ *   ARTIFACTKIT_PG_URL=postgres://postgres:artifactkit@127.0.0.1:55444/postgres npm test
+ */
+export async function postgresHarness(): Promise<Harness> {
+  const url = process.env.ARTIFACTKIT_PG_URL;
+  if (!url) throw new Error('ARTIFACTKIT_PG_URL is not set');
+  const pg = (await import('pg')) as unknown as {
+    Pool: new (options: { connectionString: string }) => PgLike & {
+      query(text: string): Promise<{ rows: unknown[] }>;
+      end(): Promise<void>;
+    };
+  };
+  const pool = new pg.Pool({ connectionString: url });
+  const adapter = createPostgresAdapter(pool);
+  await pool.query(adapter.schema);
+  await pool.query('truncate artifact_meta, artifact_version, artifact_share, comment_thread, comment');
+
+  const events = collectingEvents();
+  const deps: Deps = {
+    store: adapter.store,
+    bodies: adapter.bodies,
+    comments: adapter.comments,
+    runtime: nodeRuntime({ secret: 'test-secret-value-0123456789', events }),
+  };
+  return { deps, events };
 }
 
 /** A clock that returns a fixed instant, so timestamps and token expiry are assertable. */

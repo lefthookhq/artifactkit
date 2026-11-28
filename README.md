@@ -61,13 +61,23 @@ can see an `import` crossing that boundary the other way, it is a bug.
 
 | Port | What the core needs | Reference implementations |
 |---|---|---|
-| `ArtifactStore` | metadata + share index, with capabilities | memory, fs |
-| `BodyStore` | version bodies, keyed `<id>/<version>` | memory, fs |
-| `CommentStore` | threads and comments | memory, fs |
+| `ArtifactStore` | metadata + share index, with capabilities | memory, fs, Cloudflare KV, Postgres |
+| `BodyStore` | version bodies, keyed `<id>/<version>` | memory, fs, KV, Postgres |
+| `CommentStore` | threads and comments | memory, fs, KV, Postgres |
 | `Clock`, `IdSource` | time and ids, injectable | node runtime |
 | `TokenSigner` | sign/verify a view token | HMAC (swap for KMS) |
 | `EventSink` | `artifact.published` / `updated` / `shared` / `unshared` | console, collecting (tests) |
 | `Lock` | optional per-key serialisation | in-process |
+
+Postgres is the one to reach for when more than one writer exists, or when comments need to join to
+your users: `createPostgresAdapter({ query })` takes any pool-like client, carries its own
+`SCHEMA_SQL`, and answers `atomicConditionalWrite: true, transactionalBodies: true`. The conformance
+suite runs against it when `ARTIFACTKIT_PG_URL` is set:
+
+```bash
+docker run -d --name artifactkit-pg -e POSTGRES_PASSWORD=artifactkit -p 55444:5432 postgres:16-alpine
+ARTIFACTKIT_PG_URL=postgres://postgres:artifactkit@127.0.0.1:55444/postgres npm test
+```
 
 ### Behavioural differences are declared
 
@@ -175,7 +185,7 @@ npm test               # 72 tests
 
 ## Status
 
-Working: domain, policies, use cases, memory + fs + Cloudflare KV adapters, HTTP serving, REST API
+Working: domain, policies, use cases, memory + fs + Cloudflare KV + Postgres adapters, HTTP serving, REST API
 with OpenAPI + Scalar docs, CLI, MCP tools with optional auth, PostHog/OTel telemetry adapters,
 comment threads with anchor binding and drift resolution, interest votes, landing page and an
 explainer artifact (`site/`).

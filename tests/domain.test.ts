@@ -7,6 +7,11 @@ import { PAGE } from './helpers.ts';
 const id = asArtifactId('art_0123456789abcdef');
 const now = new Date('2026-01-01T00:00:00Z');
 
+test('legacy 22-character ids are accepted so a migration does not rewrite keys', () => {
+  assert.equal(asArtifactId('Zm9vYmFyYmF6cXV4MTIzNA'), 'Zm9vYmFyYmF6cXV4MTIzNA');
+  assert.throws(() => asArtifactId('not-an-id'), (error: any) => error.code === 'invalid');
+});
+
 test('publishing starts at version 1 and stores the body', () => {
   const artifact = Artifact.create({ id, title: ' Roadmap ', html: PAGE, owner: 'sean', now, limits: DEFAULT_LIMITS });
   assert.equal(artifact.version, 1);

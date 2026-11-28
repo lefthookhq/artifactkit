@@ -12,7 +12,7 @@
   },
   "servers": [
     {
-      "url": "http://localhost:8801"
+      "url": "https://artifactkit.dev"
     }
   ],
   "security": [
@@ -993,12 +993,12 @@
           },
           "url": {
             "type": "string",
-            "example": "http://localhost:8801/v/art_1kqp2bqzrq3kcpqu"
+            "example": "https://artifactkit.dev/v/art_1kqp2bqzrq3kcpqu"
           },
           "shareUrl": {
             "type": "string",
             "nullable": true,
-            "example": "http://localhost:8801/s/…"
+            "example": "https://artifactkit.dev/s/…"
           }
         }
       },
