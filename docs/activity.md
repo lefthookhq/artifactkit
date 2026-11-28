@@ -26,7 +26,7 @@ single artifact's numbers is normal.
 | `artifact.published` / `artifact.updated` | a version was added |
 | `artifact.shared` / `artifact.unshared` | the public link changed |
 | `artifact.state.changed` | a state key was written — `{ scope, key, bytes }`, **never the value** |
-| `comment.*` | threads and replies (once comments are on the shared tables) |
+| `comment.thread.created` / `comment.thread.resolved` / `comment.created` | threads and replies |
 
 The payload is the domain event plus `seq`, `artifactId` and `at`. Nothing that could be large or
 sensitive (an HTML body, a state value) is ever in it: the event says what changed, and a consumer

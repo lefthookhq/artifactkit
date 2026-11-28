@@ -11,6 +11,10 @@ import { invalid } from './errors.ts';
 import type { ArtifactEvent } from './artifact/artifact.ts';
 
 /** Every kind a subscription may name. Anything not here is a typo, not a feature. */
+/**
+ * Only kinds something actually emits. A catalogue entry with no emitter is a broken promise: a
+ * subscriber picks it, receives nothing, and has no way to tell a quiet week from a bug.
+ */
 export const EVENT_KINDS = [
   'artifact.created',
   'artifact.updated',
@@ -19,12 +23,9 @@ export const EVENT_KINDS = [
   'artifact.share.created',
   'artifact.share.revoked',
   'artifact.state.changed',
-  'artifact.viewed',
   'comment.thread.created',
   'comment.thread.resolved',
   'comment.created',
-  'comment.deleted',
-  'subscription.failing',
 ] as const;
 
 export type EventKind = (typeof EVENT_KINDS)[number];
@@ -46,6 +47,12 @@ export function kindOf(event: ArtifactEvent): EventKind {
       return 'artifact.share.revoked';
     case 'artifact.state.changed':
       return 'artifact.state.changed';
+    case 'comment.thread.created':
+      return 'comment.thread.created';
+    case 'comment.thread.resolved':
+      return 'comment.thread.resolved';
+    case 'comment.created':
+      return 'comment.created';
     default:
       return 'artifact.updated';
   }

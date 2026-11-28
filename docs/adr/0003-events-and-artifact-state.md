@@ -1,7 +1,7 @@
 # ADR 0003 — Artifact state, activity, and event-driven subscribers
 
-**Status:** accepted — A (state), B (activity cursor) and C (webhook delivery, in-process and Svix)
-implemented; D (comment events) waits on the comment tables · **Date:** 2026-11-27
+**Status:** accepted and implemented — A (state), B (activity cursor), C (webhook delivery, in-process
+and Svix) and D (comment events) · **Date:** 2026-11-27
 
 ## Context
 

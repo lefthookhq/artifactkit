@@ -38,6 +38,9 @@ export async function openThread(
     now: deps.runtime.now(),
   });
   await deps.comments.putThread(thread.state);
+  await deps.runtime.events.publish([
+    { type: 'comment.thread.created', id: artifactId, threadId: thread.state.id, by: input.authorId ?? input.authorName },
+  ]);
   return thread.state;
 }
 
@@ -48,6 +51,14 @@ export async function replyToThread(
   const thread = await load(deps, input.threadId);
   thread.reply({ ...input, now: deps.runtime.now() });
   await deps.comments.putThread(thread.state);
+  await deps.runtime.events.publish([
+    {
+      type: 'comment.created',
+      id: asArtifactId(thread.state.artifactId),
+      threadId: thread.state.id,
+      by: input.authorId ?? input.authorName,
+    },
+  ]);
   return thread.state;
 }
 
@@ -59,6 +70,15 @@ export async function setThreadStatus(
   if (input.status === 'resolved') thread.resolve({ now: deps.runtime.now() });
   else thread.reopen();
   await deps.comments.putThread(thread.state);
+  await deps.runtime.events.publish([
+    {
+      type: 'comment.thread.resolved',
+      id: asArtifactId(thread.state.artifactId),
+      threadId: thread.state.id,
+      by: 'system',
+      ...(input.status === 'open' ? { re: true } : {}),
+    },
+  ]);
   return thread.state;
 }
 

@@ -22,7 +22,7 @@ test('artifact_publish returns an id, a version and a view url', async () => {
   assert.equal(body.shareUrl, null);
 });
 
-test('the tool surface is exactly the documented seven', async () => {
+test('the tool surface is exactly the documented set', async () => {
   const { tools: t } = await tools();
   assert.deepEqual(t.specs.map((s) => s.name).sort(), [
     'artifact_delete',
@@ -30,8 +30,14 @@ test('the tool surface is exactly the documented seven', async () => {
     'artifact_list',
     'artifact_publish',
     'artifact_share',
+    'artifact_state_get',
+    'artifact_state_list',
+    'artifact_state_set',
     'artifact_unshare',
     'artifact_update',
+    'webhook_delete',
+    'webhook_list',
+    'webhook_subscribe',
   ]);
   for (const spec of t.specs) {
     assert.equal((spec.inputSchema as { type: string }).type, 'object');
@@ -118,7 +124,7 @@ test('registerArtifactTools mounts on both SDK generations', async () => {
     deps,
     { auth: anonymousAuth('sean') },
   );
-  assert.equal(modern.length, 7);
+  assert.equal(modern.length, 13);
   assert.deepEqual(modern, legacy);
 });
 
@@ -134,4 +140,38 @@ test('delegated auth bends to the host principal; env parsing is explicit', asyn
   assert.equal(authFromEnv({ ARTIFACTKIT_AUTH: 'delegated' }).name, 'delegated');
   assert.throws(() => authFromEnv({ ARTIFACTKIT_AUTH: 'bearer' }), /ARTIFACTKIT_TOKENS/);
   assert.equal(authFromEnv({ ARTIFACTKIT_AUTH: 'bearer', ARTIFACTKIT_TOKENS: 'a=b' }).name, 'bearer');
+});
+
+test('state and webhook tools: write a key, read it back, subscribe and list', async () => {
+  const { tools: t } = await tools();
+  const created = payload(await t.call('artifact_publish', { title: 'Graph', html: PAGE }));
+  const shared = payload(await t.call('artifact_share', { id: created.id }));
+
+  const written = await t.call('artifact_state_set', { id: created.id, key: 'zoom', value: '{"k":2.5}' });
+  assert.equal(written.isError, undefined);
+  assert.equal(payload(written).rev, 1);
+
+  assert.equal(payload(await t.call('artifact_state_get', { id: created.id, key: 'zoom' })).value, '{"k":2.5}');
+  assert.deepEqual(payload(await t.call('artifact_state_list', { id: created.id, prefix: 'zo' })).keys.map((entry: { key: string }) => entry.key), ['zoom']);
+
+  // shared state needs a share link, which the artifact now has
+  assert.equal(shared.shareUrl.length > 0, true);
+  assert.equal((await t.call('artifact_state_set', { id: created.id, key: 'board', value: 'x', shared: true })).isError, undefined);
+
+  const subscribed = payload(await t.call('webhook_subscribe', { url: 'https://example.com/hooks', kinds: ['artifact.updated'] }));
+  assert.match(subscribed.secret, /^whsec_/);
+  assert.equal(payload(await t.call('webhook_list', {})).subscriptions.length, 1);
+  assert.equal(payload(await t.call('webhook_delete', { id: subscribed.id })).deleted, true);
+  assert.equal(payload(await t.call('webhook_list', {})).subscriptions.length, 0);
+});
+
+test('the state tools refuse someone else’s artifact', async () => {
+  const owner = await tools(anonymousAuth('sean'));
+  const other = await tools(anonymousAuth('someone-else'));
+  const created = payload(await owner.tools.call('artifact_publish', { title: 'Mine', html: PAGE }));
+  const result = await other.tools.call('artifact_state_get', { id: created.id, key: 'k' });
+  assert.equal(result.isError, true);
+  // The store is owner-scoped, so another person's artifact is not found rather than forbidden —
+  // whether it exists is not their business.
+  assert.equal(payload(result).error, 'not_found');
 });

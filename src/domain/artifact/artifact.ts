@@ -60,7 +60,16 @@ export type ArtifactEvent =
       readonly key: string;
       readonly bytes: number;
       readonly by: string;
-    };
+    }
+  | { readonly type: 'comment.thread.created'; readonly id: ArtifactId; readonly threadId: string; readonly by: string }
+  | {
+      readonly type: 'comment.thread.resolved';
+      readonly id: ArtifactId;
+      readonly threadId: string;
+      readonly by: string;
+      readonly re?: boolean;
+    }
+  | { readonly type: 'comment.created'; readonly id: ArtifactId; readonly threadId: string; readonly by: string };
 
 export interface CreateInput {
   readonly id: ArtifactId;

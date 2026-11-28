@@ -393,3 +393,37 @@ if (url) {
     });
   });
 }
+
+describe('comment events', () => {
+  it('reach a subscriber filtered on comment.created', async () => {
+    const { memoryHarness } = await import('./helpers.ts');
+  const { publishArtifact } = await import('../src/application/artifacts.ts');
+  const { openThread, replyToThread } = await import('../src/application/comments.ts');
+
+  const { deps, deliveries } = await memoryHarness();
+  const webhooks = deps.webhooks as NonNullable<typeof deps.webhooks>;
+  await webhooks.create({ ownerId: 'sean', url: 'https://example.com/hooks', kinds: ['comment.created'] });
+
+  const created = await publishArtifact(deps, {
+    title: 'T',
+    html: '<!doctype html><html><body><p>x</p></body></html>',
+    owner: 'sean',
+  });
+  const thread = await openThread(deps, {
+    artifactId: created.meta.id,
+    anchorId: null,
+    anchorText: null,
+    version: 1,
+    authorId: 'sean',
+    authorName: 'Sean',
+    body: 'first',
+  });
+  await replyToThread(deps, { threadId: thread.id, authorId: 'sean', authorName: 'Sean', body: 'second' });
+
+  // The thread creation is filtered out by `kinds`; the reply is delivered.
+    const result = (await webhooks.drain({ ownerId: 'sean' })) as { delivered: number };
+    assert.equal(result.delivered, 1);
+    assert.equal(deliveries[0]?.kind, 'comment.created');
+    assert.equal(JSON.parse(deliveries[0]!.body).data.threadId, thread.id);
+  });
+});

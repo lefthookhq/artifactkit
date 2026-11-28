@@ -17,6 +17,7 @@ import {
   toCode,
   type Deps,
 } from '../application/artifacts.ts';
+import { createStateService } from '../application/state.ts';
 import { DEFAULT_LIMITS, type Limits } from '../domain/policy/contract.ts';
 import { DomainError } from '../domain/errors.ts';
 import type { ArtifactMeta } from '../domain/artifact/artifact.ts';
@@ -139,6 +140,83 @@ const SPECS: readonly ToolSpec[] = [
     inputSchema: { type: 'object', required: ['id'], properties: { id: ARTIFACT_ID }, additionalProperties: false },
   },
   {
+    name: 'artifact_state_get',
+    title: 'Read artifact state',
+    description:
+      'Read one state key a page keeps (the window.storage equivalent). shared=true reads the scope everyone ' +
+      'who can see the artifact shares; the artifact must have a share link for that.',
+    inputSchema: {
+      type: 'object',
+      required: ['id', 'key'],
+      properties: { id: ARTIFACT_ID, key: { type: 'string' }, shared: { type: 'boolean' } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'artifact_state_set',
+    title: 'Write artifact state',
+    description:
+      'Write a state key. Values are strings (JSON-encode structured data). expectRev makes the write conditional: ' +
+      'a number means compare-and-set, null means create only. Caps: 256 KB a value, 20 MB an artifact.',
+    inputSchema: {
+      type: 'object',
+      required: ['id', 'key', 'value'],
+      properties: {
+        id: ARTIFACT_ID,
+        key: { type: 'string' },
+        value: { type: 'string' },
+        shared: { type: 'boolean' },
+        expectRev: { type: ['number', 'null'] },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'artifact_state_list',
+    title: 'List artifact state keys',
+    description: 'List the keys of one scope, optionally filtered by prefix.',
+    inputSchema: {
+      type: 'object',
+      required: ['id'],
+      properties: { id: ARTIFACT_ID, prefix: { type: 'string' }, shared: { type: 'boolean' } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'webhook_subscribe',
+    title: 'Subscribe to artifact events',
+    description:
+      'Create a webhook subscription for events on your artifacts. https only. The signing secret is returned ' +
+      'once here and never again; rotate it with the API if it leaks.',
+    inputSchema: {
+      type: 'object',
+      required: ['url'],
+      properties: {
+        url: { type: 'string' },
+        kinds: { type: 'array', items: { type: 'string' } },
+        artifactIds: { type: 'array', items: { type: 'string' } },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'webhook_list',
+    title: 'List webhook subscriptions',
+    description: 'List your webhook subscriptions, with their cursors and pending retries.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'webhook_delete',
+    title: 'Remove a webhook subscription',
+    description: 'Delete one of your webhook subscriptions.',
+    inputSchema: {
+      type: 'object',
+      required: ['id'],
+      properties: { id: { type: 'string' } },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'artifact_delete',
     title: 'Delete an artifact',
     description: 'Delete an artifact, every version of it, and its share link. Irreversible.',
@@ -207,6 +285,68 @@ export function createArtifactTools(deps: Deps, options: ToolOptions): ArtifactT
       case 'artifact_unshare': {
         const meta = await unshareArtifact(deps, { id: str(args, 'id'), by: principal.id });
         return view(meta);
+      }
+      case 'artifact_state_get': {
+        if (!deps.state) throw new DomainError('unsupported', 'This deployment has no artifact state store');
+        const meta = await getArtifact(deps, str(args, 'id'));
+        if (meta.meta.owner !== principal.id) throw new DomainError('forbidden', 'That artifact belongs to someone else');
+        const scope = args.shared === true ? ({ kind: 'shared' } as const) : ({ kind: 'personal', principal: principal.id } as const);
+        const entry = await createStateService({ state: deps.state, clock: deps.runtime }).read({
+          artifactId: meta.meta.id,
+          scope,
+          key: str(args, 'key'),
+          principal: principal.id,
+          artifactShared: Boolean(meta.meta.shareToken),
+        });
+        return entry ?? { key: str(args, 'key'), value: null };
+      }
+      case 'artifact_state_set': {
+        if (!deps.state) throw new DomainError('unsupported', 'This deployment has no artifact state store');
+        const meta = await getArtifact(deps, str(args, 'id'));
+        if (meta.meta.owner !== principal.id) throw new DomainError('forbidden', 'That artifact belongs to someone else');
+        const scope = args.shared === true ? ({ kind: 'shared' } as const) : ({ kind: 'personal', principal: principal.id } as const);
+        const written = await createStateService({ state: deps.state, clock: deps.runtime, events: deps.runtime.events }).write({
+          artifactId: meta.meta.id,
+          scope,
+          key: str(args, 'key'),
+          value: str(args, 'value'),
+          principal: principal.id,
+          artifactShared: Boolean(meta.meta.shareToken),
+          ...('expectRev' in args ? { expectRev: args.expectRev === null ? null : Number(args.expectRev) } : {}),
+        });
+        return written;
+      }
+      case 'artifact_state_list': {
+        if (!deps.state) throw new DomainError('unsupported', 'This deployment has no artifact state store');
+        const meta = await getArtifact(deps, str(args, 'id'));
+        if (meta.meta.owner !== principal.id) throw new DomainError('forbidden', 'That artifact belongs to someone else');
+        const scope = args.shared === true ? ({ kind: 'shared' } as const) : ({ kind: 'personal', principal: principal.id } as const);
+        return {
+          keys: await createStateService({ state: deps.state, clock: deps.runtime }).list({
+            artifactId: meta.meta.id,
+            scope,
+            prefix: typeof args.prefix === 'string' ? args.prefix : '',
+            principal: principal.id,
+            artifactShared: Boolean(meta.meta.shareToken),
+          }),
+        };
+      }
+      case 'webhook_subscribe': {
+        if (!deps.webhooks) throw new DomainError('unsupported', 'This deployment has no webhook delivery');
+        return deps.webhooks.create({
+          ownerId: principal.id,
+          url: str(args, 'url'),
+          ...('kinds' in args ? { kinds: args.kinds } : {}),
+          ...('artifactIds' in args ? { artifactIds: args.artifactIds } : {}),
+        });
+      }
+      case 'webhook_list': {
+        if (!deps.webhooks) throw new DomainError('unsupported', 'This deployment has no webhook delivery');
+        return { subscriptions: await deps.webhooks.list(principal.id) };
+      }
+      case 'webhook_delete': {
+        if (!deps.webhooks) throw new DomainError('unsupported', 'This deployment has no webhook delivery');
+        return { id: str(args, 'id'), deleted: await deps.webhooks.remove(str(args, 'id'), principal.id) };
       }
       case 'artifact_delete': {
         const result = await deleteArtifact(deps, { id: str(args, 'id'), by: principal.id });

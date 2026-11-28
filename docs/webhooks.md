@@ -19,7 +19,7 @@ POST /api/webhooks   { "url": "https://example.com/hooks", "kinds": ["artifact.v
 | `artifact.version.published` | a body row was attached (the domain event `artifact.published`) |
 | `artifact.share.created` / `artifact.share.revoked` | the public link changed |
 | `artifact.state.changed` | a state key was written — `{ scope, key, bytes }`, never the value |
-| `comment.*` | threads and replies, once comments are on the shared tables |
+| `comment.thread.created` / `comment.thread.resolved` / `comment.created` | threads and replies |
 
 `kinds` empty means every kind; `artifactIds` empty means every artifact the subscriber owns. **A
 body never travels in an event** — the payload says what changed and gives the id, and the consumer
