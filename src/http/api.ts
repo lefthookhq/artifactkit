@@ -27,6 +27,8 @@ import {
   type Deps,
 } from '../application/artifacts.ts';
 import { listThreads, openThread, replyToThread, setThreadStatus } from '../application/comments.ts';
+import { createStateService } from '../application/state.ts';
+import { asArtifactId } from '../domain/artifact/artifact.ts';
 import { DomainError } from '../domain/errors.ts';
 import type { AuthPolicy, AuthContext, Principal } from '../mcp/auth.ts';
 import { buildDocument } from './openapi.ts';
@@ -55,6 +57,10 @@ const ROUTES = [
   { method: 'POST', path: '/api/artifacts/{id}/comments', summary: 'Open a comment thread' },
   { method: 'POST', path: '/api/comments/{threadId}/replies', summary: 'Reply to a thread' },
   { method: 'PATCH', path: '/api/comments/{threadId}', summary: 'Resolve or reopen a thread' },
+  { method: 'GET', path: '/api/artifacts/{id}/state', summary: 'List state keys (scope, prefix)' },
+  { method: 'GET', path: '/api/artifacts/{id}/state/{key}', summary: 'Read one state value' },
+  { method: 'PUT', path: '/api/artifacts/{id}/state/{key}', summary: 'Write a state value' },
+  { method: 'DELETE', path: '/api/artifacts/{id}/state/{key}', summary: 'Delete a state value' },
 ] as const;
 
 const json = (body: unknown, status = 200) =>
@@ -106,6 +112,52 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
           const metas = await listArtifacts(deps, principal.id, limit);
           return json({ artifacts: metas.map((m) => view(m, base)) });
         }
+      }
+
+      /**
+       * Artifact state. The page never reaches this directly: its bridge asks the chrome, and the
+       * chrome (holding the session) makes this call. `scope=shared` is the one everyone sees.
+       */
+      const stateRoute = /^\/api\/artifacts\/([^/]+)\/state(?:\/([^/]+))?$/.exec(path);
+      if (stateRoute?.[1]) {
+        const id = asArtifactId(stateRoute[1]);
+        if (!deps.state) return fail(501, 'unsupported', 'This deployment has no artifact state store');
+        const meta = await getArtifact(deps, id);
+        const service = createStateService({ state: deps.state, clock: deps.runtime, events: deps.runtime.events });
+        const scope = url.searchParams.get('scope') === 'shared'
+          ? ({ kind: 'shared' } as const)
+          : ({ kind: 'personal', principal: principal.id } as const);
+        const artifactShared = Boolean(meta.meta.shareToken);
+
+        if (!stateRoute[2]) {
+          if (method !== 'GET') return fail(405, 'method_not_allowed', 'Use /state/{key} to write');
+          const prefix = url.searchParams.get('prefix') ?? '';
+          return json({ keys: await service.list({ artifactId: id, scope, prefix, principal: principal.id, artifactShared }) });
+        }
+
+        const key = decodeURIComponent(stateRoute[2]);
+        if (method === 'GET') {
+          const entry = await service.read({ artifactId: id, scope, key, principal: principal.id, artifactShared });
+          return entry === null ? fail(404, 'not_found', 'No such key') : json(entry);
+        }
+        if (method === 'PUT') {
+          const body = await readJson(request);
+          const written = await service.write({
+            artifactId: id,
+            scope,
+            key,
+            value: text(body, 'value'),
+            principal: principal.id,
+            artifactShared,
+            ...('expectRev' in body ? { expectRev: body.expectRev === null ? null : Number(body.expectRev) } : {}),
+          });
+          return json(written, 201);
+        }
+        if (method === 'DELETE') {
+          const removed = await service.remove({ artifactId: id, scope, key, principal: principal.id });
+          return removed ? json({ ok: true }) : fail(404, 'not_found', 'No such key');
+        }
+        return fail(405, 'method_not_allowed', 'GET, PUT or DELETE');
       }
 
       const artifact = /^\/api\/artifacts\/([^/]+)(?:\/(share|comments))?$/.exec(path);

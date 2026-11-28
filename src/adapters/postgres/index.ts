@@ -13,7 +13,8 @@
 import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts';
 import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
 import { conflict } from '../../domain/errors.ts';
-import type { ArtifactStore, BodyStore, CommentStore } from '../../ports/index.ts';
+import type { ArtifactStore, BodyStore, CommentStore, StateStore } from '../../ports/index.ts';
+import { STATE_SCHEMA_SQL, createPostgresStateStore } from './state.ts';
 
 export interface PgResult {
   readonly rows: Record<string, unknown>[];
@@ -27,6 +28,7 @@ export interface PgAdapter {
   readonly store: ArtifactStore;
   readonly bodies: BodyStore;
   readonly comments: CommentStore;
+  readonly state: StateStore;
   /** Run once at boot (idempotent). Exported as a string so deployments can paste it into a migration. */
   readonly schema: string;
 }
@@ -273,7 +275,7 @@ export function createPostgresAdapter(pool: PgLike): PgAdapter {
     },
   };
 
-  return { store, bodies, comments, schema: SCHEMA_SQL };
+  return { store, bodies, comments, state: createPostgresStateStore(pool), schema: `${SCHEMA_SQL}\n${STATE_SCHEMA_SQL}` };
 }
 
 function toMeta(row: Record<string, unknown>, versions: Record<string, unknown>[]): ArtifactMeta {

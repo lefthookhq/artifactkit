@@ -8,13 +8,15 @@ import { mkdir, readdir, readFile, rm, writeFile, rename } from 'node:fs/promise
 import { dirname, join } from 'node:path';
 import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts';
 import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
-import type { ArtifactStore, BodyStore, CommentStore } from '../../ports/index.ts';
+import type { ArtifactStore, BodyStore, CommentStore, StateStore } from '../../ports/index.ts';
+import { createFsStateStore } from './state.ts';
 import { conflict } from '../../domain/errors.ts';
 
 export interface FsAdapter {
   readonly store: ArtifactStore;
   readonly bodies: BodyStore;
   readonly comments: CommentStore;
+  readonly state: StateStore;
 }
 
 const writeAtomic = async (path: string, data: string): Promise<void> => {
@@ -142,5 +144,5 @@ export function createFsAdapter(root: string): FsAdapter {
     },
   };
 
-  return { store, bodies, comments };
+  return { store, bodies, comments, state: createFsStateStore(root) };
 }

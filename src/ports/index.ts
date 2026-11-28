@@ -9,6 +9,7 @@
  */
 
 import type { ArtifactEvent, ArtifactId, ArtifactMeta } from '../domain/artifact/artifact.ts';
+import type { StateEntry, StateSummary } from '../domain/state/state.ts';
 import type { ThreadId, ThreadState } from '../domain/comment/thread.ts';
 
 export interface StoreCapabilities {
@@ -41,6 +42,25 @@ export interface BodyStore {
   put(key: string, html: string): Promise<void>;
   get(key: string): Promise<string | null>;
   removeArtifact(id: ArtifactId): Promise<number>;
+}
+
+/**
+ * Artifact state (the `window.storage` equivalent). Keyed by artifact, scope string and key, so a
+ * personal scope and a shared one can never collide on the same key.
+ *
+ * `putIfRev` is optional behaviour, not a separate type: a store that cannot do it atomically must
+ * throw `unsupported` rather than pretend, so the caller can decide (the memory and Postgres stores
+ * do it; Cloudflare KV cannot).
+ */
+export interface StateStore {
+  get(artifactId: ArtifactId, scope: string, key: string): Promise<StateEntry | null>;
+  put(entry: StateEntry): Promise<void>;
+  /** CAS on `rev`. `expectRev: null` means "only if absent". False when it lost. */
+  putIfRev(entry: StateEntry, expectRev: number | null): Promise<boolean>;
+  remove(artifactId: ArtifactId, scope: string, key: string): Promise<boolean>;
+  list(artifactId: ArtifactId, scope: string, prefix: string): Promise<StateSummary[]>;
+  /** Bytes held by every scope of one artifact, for the quota check. */
+  usage(artifactId: ArtifactId): Promise<number>;
 }
 
 export interface CommentStore {

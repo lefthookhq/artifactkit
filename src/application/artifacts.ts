@@ -7,12 +7,14 @@ import { Artifact, asArtifactId, bodyKey, type ArtifactMeta } from '../domain/ar
 import { DomainError, conflict, forbidden, notFound, invalid, type DomainErrorCode } from '../domain/errors.ts';
 import { DEFAULT_LIMITS, type Limits } from '../domain/policy/contract.ts';
 import { artifactCsp } from '../domain/policy/csp.ts';
-import type { ArtifactStore, BodyStore, CommentStore, Runtime } from '../ports/index.ts';
+import type { ArtifactStore, BodyStore, CommentStore, Runtime, StateStore } from '../ports/index.ts';
 
 export interface Deps {
   readonly store: ArtifactStore;
   readonly bodies: BodyStore;
   readonly comments: CommentStore;
+  /** Optional: a deployment without a state store simply has no artifact state routes. */
+  readonly state?: StateStore;
   readonly runtime: Runtime;
   readonly limits?: Limits;
 }

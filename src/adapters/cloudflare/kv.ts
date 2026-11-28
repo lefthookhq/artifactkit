@@ -12,7 +12,8 @@
 
 import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts';
 import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
-import type { ArtifactStore, BodyStore, CommentStore } from '../../ports/index.ts';
+import type { ArtifactStore, BodyStore, CommentStore, StateStore } from '../../ports/index.ts';
+import { createKvStateStore } from './state.ts';
 import { conflict } from '../../domain/errors.ts';
 
 /** The slice of `KVNamespace` this adapter uses, so it can be faked in tests. */
@@ -31,6 +32,7 @@ export interface KvAdapter {
   readonly store: ArtifactStore;
   readonly bodies: BodyStore;
   readonly comments: CommentStore;
+  readonly state: StateStore;
 }
 
 const metaKey = (id: string) => `meta/${id}`;
@@ -51,6 +53,7 @@ async function allKeys(kv: KVNamespaceLike, prefix: string): Promise<string[]> {
 }
 
 export function createKvAdapter(kv: KVNamespaceLike): KvAdapter {
+  const state = createKvStateStore(kv);
   const store: ArtifactStore = {
     capabilities: { atomicConditionalWrite: false, consistentListings: false, transactionalBodies: false },
 
@@ -142,5 +145,5 @@ export function createKvAdapter(kv: KVNamespaceLike): KvAdapter {
     },
   };
 
-  return { store, bodies, comments };
+  return { store, bodies, comments, state };
 }

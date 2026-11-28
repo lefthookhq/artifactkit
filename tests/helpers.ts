@@ -23,6 +23,7 @@ export async function memoryHarness(): Promise<Harness> {
     store: adapter.store,
     bodies: adapter.bodies,
     comments: adapter.comments,
+    state: adapter.state,
     runtime: nodeRuntime({ secret: 'test-secret-value-0123456789', events }),
   };
   return { deps, events };
@@ -36,6 +37,7 @@ export async function fsHarness(): Promise<Harness> {
     store: adapter.store,
     bodies: adapter.bodies,
     comments: adapter.comments,
+    state: adapter.state,
     runtime: nodeRuntime({ secret: 'test-secret-value-0123456789', events }),
   };
   return { deps, events, root };
@@ -48,6 +50,7 @@ export async function kvHarness(): Promise<Harness> {
     store: kv.store,
     bodies: kv.bodies,
     comments: kv.comments,
+    state: kv.state,
     runtime: { now: () => new Date(), ids: randomIds, signer: hmacSigner('test-secret-value-0123456789'), events },
   };
   return { deps, events };
@@ -106,6 +109,7 @@ export async function postgresHarness(): Promise<Harness> {
     store: adapter.store,
     bodies: adapter.bodies,
     comments: adapter.comments,
+    state: adapter.state,
     runtime: nodeRuntime({ secret: 'test-secret-value-0123456789', events }),
   };
   return { deps, events };

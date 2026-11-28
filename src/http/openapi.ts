@@ -220,6 +220,62 @@ export function buildDocument(base: string): Record<string, unknown> {
           responses: { '201': { description: 'Thread opened' }, ...replies() },
         },
       },
+      '/api/artifacts/{id}/state': {
+        parameters: [
+          { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+          { name: 'scope', in: 'query', schema: { type: 'string', enum: ['personal', 'shared'] }, description: 'Defaults to personal' },
+          { name: 'prefix', in: 'query', schema: { type: 'string' }, description: 'List keys starting with this' },
+        ],
+        get: {
+          tags: ['state'],
+          summary: 'List state keys (scope, prefix)',
+          description:
+            'The small key-value store an artifact keeps its own data in. A page never calls this directly: it asks ' +
+            'the viewer chrome over postMessage, and the chrome makes this call with the session. `shared` needs the ' +
+            'artifact to have a share link.',
+          responses: { '200': { description: 'Keys with rev, bytes and updatedAt' }, ...replies() },
+        },
+      },
+      '/api/artifacts/{id}/state/{key}': {
+        parameters: [
+          { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+          { name: 'key', in: 'path', required: true, schema: { type: 'string', maxLength: 256 } },
+          { name: 'scope', in: 'query', schema: { type: 'string', enum: ['personal', 'shared'] } },
+        ],
+        get: {
+          tags: ['state'],
+          summary: 'Read one state value',
+          responses: { '200': { description: '{ key, value, rev, bytes, updatedAt }' }, '404': { description: 'No such key' }, ...replies() },
+        },
+        put: {
+          tags: ['state'],
+          summary: 'Write a state value',
+          description:
+            'Last write wins unless `expectRev` is supplied: a number means compare-and-set, `null` means create only. ' +
+            'A lost compare-and-set is 409 with the current rev in `detail`.',
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['value'],
+                  properties: {
+                    value: { type: 'string', maxLength: 262144 },
+                    expectRev: { type: ['integer', 'null'], description: 'Compare-and-set; null = create only' },
+                  },
+                },
+              },
+            },
+          },
+          responses: { '201': { description: 'Written entry' }, ...replies() },
+        },
+        delete: {
+          tags: ['state'],
+          summary: 'Delete a state value',
+          responses: { '200': { description: 'Deleted' }, '404': { description: 'No such key' }, ...replies() },
+        },
+      },
       '/api/comments/{threadId}/replies': {
         parameters: [{ name: 'threadId', in: 'path', required: true, schema: { type: 'string' } }],
         post: {

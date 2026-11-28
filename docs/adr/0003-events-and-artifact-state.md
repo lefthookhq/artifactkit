@@ -125,6 +125,33 @@ Delivery rules, because this is the part that goes wrong:
 - **Webhooks before the cursor.** Rejected: the cursor is a prerequisite (webhooks read the outbox),
   and it is independently useful.
 
+## Amendment (2026-11-27): delivery is a port, not a feature
+
+Webhook delivery is the part most likely to be thrown away, and there are now good hosted products
+for it (Svix, Hookdeck, Convoy). So the kit should not own it: it should own the **contract** and ship
+one reference implementation.
+
+```
+EventSink (exists)  →  Outbox (durable, per artifact seq)  →  Delivery port  →  adapter
+                                                                ├─ in-process (reference)
+                                                                └─ svix | hookdeck | convoy
+```
+
+`Delivery` is `{ enqueue(events), deliverPending(limit) }` — nothing about HTTP, signing or retries.
+An in-process adapter does the homespun job (HMAC, backoff, dead letters, the rules below). A Svix
+adapter maps a subscription to a Svix endpoint and lets them own retries, the signing scheme, the
+replay UI and the delivery log; their signature header replaces `X-ArtifactKit-Signature`, and their
+portal replaces the subscription page.
+
+Two consequences worth writing down now:
+
+- **The outbox is not optional**, even with a hosted sender: it is what makes "events that happened
+  while the sender was down" recoverable, and it is the cursor for `GET …/events?after=` that pages
+  and sessions use. Delivery is at-least-once either way.
+- **The event catalogue and payload shape are the public contract**, not the transport. Ship the
+  catalogue with stable names and stable fields; anyone who outgrows the reference adapter keeps
+  their consumers.
+
 ## Consequences
 
 - The artifact itself still cannot reach the network. Everything it does goes through the chrome,

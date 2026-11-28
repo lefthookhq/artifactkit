@@ -51,7 +51,16 @@ export type ArtifactEvent =
   | { readonly type: 'artifact.published'; readonly id: ArtifactId; readonly version: number; readonly by: string }
   | { readonly type: 'artifact.updated'; readonly id: ArtifactId; readonly version: number; readonly by: string }
   | { readonly type: 'artifact.shared'; readonly id: ArtifactId; readonly by: string }
-  | { readonly type: 'artifact.unshared'; readonly id: ArtifactId; readonly by: string };
+  | { readonly type: 'artifact.unshared'; readonly id: ArtifactId; readonly by: string }
+  /** A state key changed. The value is NOT in the event — a subscriber reads it if it wants it. */
+  | {
+      readonly type: 'artifact.state.changed';
+      readonly id: ArtifactId;
+      readonly scope: string;
+      readonly key: string;
+      readonly bytes: number;
+      readonly by: string;
+    };
 
 export interface CreateInput {
   readonly id: ArtifactId;

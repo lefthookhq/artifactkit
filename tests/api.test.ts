@@ -176,3 +176,32 @@ test('the app routes interest votes without auth and counts them', async () => {
   );
   assert.equal(bad.status, 400);
 });
+
+test('artifact state: write, read, compare-and-set, list, delete', async () => {
+  const { call } = await api();
+  const created = await call('POST', '/api/artifacts', { title: 'Graph', html: PAGE });
+  const { id } = (await created.json()) as { id: string };
+
+  const put = await call('PUT', `/api/artifacts/${id}/state/zoom`, { value: '{"k":2.5}' });
+  assert.equal(put.status, 201);
+  assert.equal(((await put.json()) as { rev: number }).rev, 1);
+
+  const read = (await (await call('GET', `/api/artifacts/${id}/state/zoom`)).json()) as { value: string; rev: number };
+  assert.equal(read.value, '{"k":2.5}');
+
+  // Shared state is refused until the artifact is actually shared.
+  const shared = await call('PUT', `/api/artifacts/${id}/state/zoom?scope=shared`, { value: 'x' });
+  assert.equal(shared.status, 400);
+
+  // Compare-and-set: the first wins, the second is a 409 rather than an overwrite.
+  assert.equal((await call('PUT', `/api/artifacts/${id}/state/zoom`, { value: 'a', expectRev: 1 })).status, 201);
+  const stale = await call('PUT', `/api/artifacts/${id}/state/zoom`, { value: 'b', expectRev: 1 });
+  assert.equal(stale.status, 409);
+  assert.equal(((await stale.json()) as { currentRev?: number }).currentRev, 2);
+
+  const listed = (await (await call('GET', `/api/artifacts/${id}/state?prefix=zo`)).json()) as { keys: { key: string }[] };
+  assert.deepEqual(listed.keys.map((entry) => entry.key), ['zoom']);
+
+  assert.equal((await call('DELETE', `/api/artifacts/${id}/state/zoom`)).status, 200);
+  assert.equal((await call('GET', `/api/artifacts/${id}/state/zoom`)).status, 404);
+});

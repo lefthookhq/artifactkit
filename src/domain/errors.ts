@@ -25,3 +25,6 @@ export const notFound = (message: string, detail: Record<string, unknown> = {}) 
   new DomainError('not_found', message, detail);
 export const forbidden = (message: string, detail: Record<string, unknown> = {}) =>
   new DomainError('forbidden', message, detail);
+/** The store cannot do what was asked (KV has no compare-and-set). Never a silent fallback. */
+export const unsupported = (message: string, detail: Record<string, unknown> = {}) =>
+  new DomainError('unsupported', message, detail);

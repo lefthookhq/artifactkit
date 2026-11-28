@@ -135,6 +135,23 @@ npx wrangler dev --local                     # or: try it with no account (needs
 KV has no compare-and-set and eventually consistent listings; the adapter says so, and
 `docs/hosting.md` says what that means (one writer: fine; concurrent agents: use Postgres).
 
+## Artifact state
+
+A published artifact cannot reach the network, so it cannot keep data anywhere by itself. `artifactkit`
+gives it a small key-value store written by the viewer chrome on its behalf — the same shape as
+`window.storage`, plus an optional compare-and-set:
+
+```js
+await artifactkit.storage.set('quiz:state', JSON.stringify(state));
+const row = await artifactkit.storage.get('quiz:state');          // { value, rev, updatedAt } | null
+await artifactkit.storage.set('doc', next, { expectRev: row.rev });  // throws { code: 'conflict' }
+```
+
+Personal by default, `{ shared: true }` for everyone who can see the artifact. 256 KB a value, 20 MB an
+artifact. The page learns no URL and no credential: every call is a `postMessage` to the chrome, which
+holds the session. Memory and Postgres do compare-and-set; Cloudflare KV refuses it rather than
+pretending. See [`docs/state.md`](docs/state.md).
+
 ## Three surfaces
 
 - **MCP** — seven tools, mountable in any MCP server (below).
