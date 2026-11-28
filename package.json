@@ -1,0 +1,28 @@
+{
+  "name": "artifactkit",
+  "version": "0.1.0",
+  "description": "Self-hosted HTML artifacts for agents: publish, version, share — with a hexagonal core you can extend.",
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=22" },
+  "files": ["dist", "README.md", "LICENSE"],
+  "exports": {
+    ".": "./src/index.ts",
+    "./domain": "./src/domain/index.ts",
+    "./ports": "./src/ports/index.ts",
+    "./adapters/memory": "./src/adapters/memory/index.ts",
+    "./adapters/fs": "./src/adapters/fs/index.ts",
+    "./http": "./src/http/handler.ts"
+  },
+  "scripts": {
+    "test": "node --import tsx --test tests/*.test.ts",
+    "test:watch": "node --import tsx --test --watch tests/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "demo": "node --import tsx examples/memory-server.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  }
+}

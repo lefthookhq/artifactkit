@@ -1,0 +1,248 @@
+/**
+ * The application layer: use cases. Orchestration only — read a port, call a domain method, write a
+ * port, publish events. No storage technology, no HTTP, no framework is knowable from here.
+ */
+
+import { Artifact, asArtifactId, bodyKey, type ArtifactMeta } from '../domain/artifact/artifact.ts';
+import { DomainError, conflict, forbidden, notFound, invalid, type DomainErrorCode } from '../domain/errors.ts';
+import { DEFAULT_LIMITS, type Limits } from '../domain/policy/contract.ts';
+import { artifactCsp } from '../domain/policy/csp.ts';
+import type { ArtifactStore, BodyStore, CommentStore, Runtime } from '../ports/index.ts';
+
+export interface Deps {
+  readonly store: ArtifactStore;
+  readonly bodies: BodyStore;
+  readonly comments: CommentStore;
+  readonly runtime: Runtime;
+  readonly limits?: Limits;
+}
+
+const limitsOf = (deps: Deps): Limits => deps.limits ?? DEFAULT_LIMITS;
+
+export interface PublishResult {
+  readonly meta: ArtifactMeta;
+}
+
+export async function publishArtifact(
+  deps: Deps,
+  input: { title: string; html: string; description?: string; owner: string },
+): Promise<PublishResult> {
+  const artifact = Artifact.create({
+    id: deps.runtime.ids.artifactId(),
+    title: input.title,
+    ...(input.description === undefined ? {} : { description: input.description }),
+    html: input.html,
+    owner: input.owner,
+    now: deps.runtime.now(),
+    limits: limitsOf(deps),
+  });
+
+  // Bodies first: a metadata row that points at a missing body is unreadable, while an orphan body
+  // is garbage that the next successful publish overwrites.
+  for (const body of artifact.bodies()) await deps.bodies.put(body.key, body.html);
+  await deps.store.put(artifact.snapshot(), { expectVersion: null });
+  await deps.runtime.events.publish(artifact.pullEvents());
+  return { meta: artifact.snapshot() };
+}
+
+export interface UpdateArtifactInput {
+  readonly id: string;
+  readonly by: string;
+  readonly expectedVersion: number;
+  readonly html?: string;
+  readonly edits?: readonly { readonly oldStr: string; readonly newStr: string }[];
+  readonly title?: string;
+  readonly description?: string;
+}
+
+export async function updateArtifact(deps: Deps, input: UpdateArtifactInput): Promise<ArtifactMeta> {
+  if (input.edits && input.edits.length > limitsOf(deps).maxEdits) {
+    throw invalid(`At most ${limitsOf(deps).maxEdits} edits per update`);
+  }
+  return mutate(deps, input.id, async (artifact) => {
+    artifact.assertOwner(input.by);
+    const entry = artifact.update({
+      expectedVersion: input.expectedVersion,
+      by: input.by,
+      now: deps.runtime.now(),
+      limits: limitsOf(deps),
+      ...(input.html === undefined ? {} : { html: input.html }),
+      ...(input.edits === undefined ? {} : { edits: input.edits }),
+      ...(input.title === undefined ? {} : { title: input.title }),
+      ...(input.description === undefined ? {} : { description: input.description }),
+    });
+    const body = artifact.bodies().find((b) => b.key === bodyKey(artifact.id, entry.version));
+    if (body) await deps.bodies.put(body.key, body.html);
+    return artifact.snapshot();
+  });
+}
+
+export async function getArtifact(deps: Deps, id: string, version?: number): Promise<{ meta: ArtifactMeta; html: string }> {
+  const artifact = await load(deps, id);
+  return { meta: artifact.snapshot(), html: artifact.htmlAt(version) };
+}
+
+export async function listArtifacts(deps: Deps, owner: string, limit = 50): Promise<ArtifactMeta[]> {
+  return deps.store.list(owner, { limit });
+}
+
+export async function shareArtifact(deps: Deps, input: { id: string; by: string; rotate?: boolean }): Promise<{ token: string }> {
+  return mutate(deps, input.id, async (artifact) => {
+    artifact.assertOwner(input.by);
+    if (artifact.meta.shareToken && !input.rotate) return { token: artifact.meta.shareToken, meta: artifact.snapshot() };
+    if (artifact.meta.shareToken && input.rotate) await deps.store.removeShare(artifact.meta.shareToken);
+    const token = deps.runtime.ids.shareToken();
+    artifact.share({ token, by: input.by });
+    await deps.store.putShare(token, artifact.id);
+    return { token, meta: artifact.snapshot() };
+  });
+}
+
+export async function unshareArtifact(deps: Deps, input: { id: string; by: string }): Promise<ArtifactMeta> {
+  return mutate(deps, input.id, async (artifact) => {
+    artifact.assertOwner(input.by);
+    const previous = artifact.meta.shareToken;
+    artifact.unshare({ by: input.by });
+    if (previous) await deps.store.removeShare(previous);
+    return artifact.snapshot();
+  });
+}
+
+export async function deleteArtifact(deps: Deps, input: { id: string; by: string }): Promise<{ bodiesDeleted: number }> {
+  return mutate(deps, input.id, async (artifact) => {
+    artifact.assertOwner(input.by);
+    if (artifact.meta.shareToken) await deps.store.removeShare(artifact.meta.shareToken);
+    await deps.store.remove(artifact.id);
+    const bodiesDeleted = await deps.bodies.removeArtifact(artifact.id);
+    return { bodiesDeleted };
+  });
+}
+
+/* ── read side ──────────────────────────────────────────────────────────── */
+
+export interface ServedArtifact {
+  readonly html: string;
+  readonly csp: string;
+  readonly cacheControl: string;
+  readonly frameAncestors: readonly string[];
+}
+
+export interface ViewTokenClaims {
+  readonly id: string;
+  readonly exp: number;
+}
+
+export const viewTokenPayload = (claims: ViewTokenClaims): string => `v1.${claims.id}.${claims.exp}`;
+
+export async function mintViewToken(deps: Deps, claims: ViewTokenClaims): Promise<string> {
+  return deps.runtime.signer.sign(viewTokenPayload(claims));
+}
+
+/**
+ * Serve by staff view token or by share link. Both paths end in the same place: the current (or
+ * named) version's HTML and the policy that will constrain it.
+ */
+export async function serveArtifact(
+  deps: Deps,
+  request: { kind: 'view'; id: string; token: string | null; version?: number } | { kind: 'share'; token: string },
+  options: { readonly frameAncestors: readonly string[]; readonly nowSeconds: number; readonly viewTokenTtl: number },
+): Promise<ServedArtifact> {
+  if (request.kind === 'share') {
+    const id = await deps.store.resolveShare(request.token);
+    if (!id) throw notFound('Unknown or revoked share link');
+    const artifact = await load(deps, id);
+    if (artifact.meta.shareToken !== request.token) throw notFound('Unknown or revoked share link');
+    return served(deps, artifact, undefined, [], 'private, max-age=60');
+  }
+
+  const claims = await verifyViewToken(deps, request.token);
+  if (!claims || claims.id !== request.id || claims.exp < options.nowSeconds) {
+    throw forbidden('This view link is not valid or has expired; reload the artifact page');
+  }
+  const artifact = await load(deps, request.id);
+  return served(deps, artifact, request.version, options.frameAncestors, 'private, no-store');
+}
+
+function served(
+  deps: Deps,
+  artifact: Artifact,
+  version: number | undefined,
+  frameAncestors: readonly string[],
+  cacheControl: string,
+): ServedArtifact {
+  return {
+    html: artifact.htmlAt(version),
+    csp: artifactCsp({ limits: limitsOf(deps), frameAncestors }),
+    cacheControl,
+    frameAncestors,
+  };
+}
+
+async function verifyViewToken(deps: Deps, token: string | null): Promise<ViewTokenClaims | null> {
+  if (!token) return null;
+  // The payload itself contains dots (`v1.<id>.<exp>`), so the signature is the last segment.
+  const cut = token.lastIndexOf('.');
+  if (cut <= 0) return null;
+  const payload = token.slice(0, cut);
+  const signature = token.slice(cut + 1);
+  if (!payload || !signature) return null;
+  const ok = await deps.runtime.signer.verify(payload, signature);
+  if (!ok) return null;
+  const [, id, exp] = payload.split('.');
+  if (!id || !exp || !/^\d{1,12}$/.test(exp)) return null;
+  return { id, exp: Number(exp) };
+}
+
+/* ── shared helpers ─────────────────────────────────────────────────────── */
+
+async function load(deps: Deps, id: string): Promise<Artifact> {
+  const parsed = asArtifactId(id);
+  const meta = await deps.store.get(parsed);
+  if (!meta) throw notFound('No such artifact', { id });
+  const bodies: Record<number, string> = {};
+  for (const entry of meta.versions) {
+    const html = await deps.bodies.get(bodyKey(parsed, entry.version));
+    if (html === null) throw notFound('Artifact body is missing', { id, version: entry.version });
+    bodies[entry.version] = html;
+  }
+  return Artifact.rehydrate({
+    ...meta,
+    versions: meta.versions.map((v) => ({ ...v, html: bodies[v.version] ?? '' })),
+  });
+}
+
+/**
+ * Read–modify–write around a domain method, with the two guarantees the store can offer:
+ * an atomic conditional write where the backend has one, and an in-process lock where it does not.
+ */
+async function mutate<T>(
+  deps: Deps,
+  id: string,
+  fn: (artifact: Artifact) => Promise<T>,
+): Promise<T> {
+  const run = async (): Promise<T> => {
+    const artifact = await load(deps, id);
+    const before = artifact.version;
+    const result = await fn(artifact);
+    if (artifact.version !== before) {
+      // `fn` decided to write a new version; persist the metadata conditionally on what we read.
+      await deps.store.put(artifact.snapshot(), { expectVersion: before });
+    } else if (result && typeof result === 'object' && 'meta' in (result as Record<string, unknown>)) {
+      await deps.store.put(artifact.snapshot(), { expectVersion: before });
+    }
+    await deps.runtime.events.publish(artifact.pullEvents());
+    return result;
+  };
+
+  const parsed = asArtifactId(id);
+  if (deps.store.capabilities.atomicConditionalWrite || !deps.runtime.lock) return run();
+  return deps.runtime.lock(parsed, run);
+}
+
+export function toCode(error: unknown): DomainErrorCode | 'internal' {
+  if (error instanceof DomainError) return error.code;
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' ? (code as DomainErrorCode) : 'internal';
+}
+
+export { conflict, forbidden, notFound, invalid };

@@ -1,0 +1,83 @@
+/**
+ * Ports: every capability the core needs from the outside world, and nothing more. Adapters
+ * implement these; the domain and the use cases import only from here.
+ *
+ * `StoreCapabilities` is the contract's honest half. Implementations differ — a local filesystem
+ * write is atomic-ish and instant, Netlify Blobs has no compare-and-set, S3 listings are eventually
+ * consistent — so each adapter declares what it can actually promise, and the use cases change
+ * behaviour accordingly instead of pretending the differences do not exist.
+ */
+
+import type { ArtifactEvent, ArtifactId, ArtifactMeta } from '../domain/artifact/artifact.ts';
+import type { ThreadId, ThreadState } from '../domain/comment/thread.ts';
+
+export interface StoreCapabilities {
+  /** Can the store refuse a write whose expected version is stale, atomically? */
+  readonly atomicConditionalWrite: boolean;
+  /** Is a listing immediately consistent after a write? */
+  readonly consistentListings: boolean;
+  /** Are bodies written all-or-nothing with their metadata? */
+  readonly transactionalBodies: boolean;
+}
+
+export interface ArtifactStore {
+  readonly capabilities: StoreCapabilities;
+  get(id: ArtifactId): Promise<ArtifactMeta | null>;
+  /**
+   * Persist metadata. `expectVersion` means "only if the stored version is this value" — adapters
+   * with `atomicConditionalWrite` honour it atomically; the others check and then write, and the
+   * caller relies on the optional lock port for in-process serialisation.
+   */
+  put(meta: ArtifactMeta, options?: { readonly expectVersion?: number | null }): Promise<void>;
+  remove(id: ArtifactId): Promise<void>;
+  list(owner: string, options?: { readonly limit?: number }): Promise<ArtifactMeta[]>;
+  putShare(token: string, id: ArtifactId): Promise<void>;
+  resolveShare(token: string): Promise<ArtifactId | null>;
+  removeShare(token: string): Promise<void>;
+}
+
+/** HTML bodies, keyed `${artifactId}/${version}`. Separate from metadata so listings stay small. */
+export interface BodyStore {
+  put(key: string, html: string): Promise<void>;
+  get(key: string): Promise<string | null>;
+  removeArtifact(id: ArtifactId): Promise<number>;
+}
+
+export interface CommentStore {
+  listThreads(artifactId: string): Promise<ThreadState[]>;
+  getThread(id: ThreadId): Promise<ThreadState | null>;
+  putThread(state: ThreadState): Promise<void>;
+}
+
+export interface EventSink {
+  publish(events: readonly ArtifactEvent[]): Promise<void>;
+}
+
+export interface Clock {
+  now(): Date;
+}
+
+export interface IdSource {
+  artifactId(): ArtifactId;
+  threadId(): ThreadId;
+  shareToken(): string;
+}
+
+/** HMAC in the reference build; swap for KMS or a database-backed token table. */
+export interface TokenSigner {
+  sign(payload: string): Promise<string>;
+  verify(payload: string, token: string): Promise<boolean>;
+}
+
+/** Optional: in-process serialisation per key, for stores without compare-and-set. */
+export type Lock = <T>(key: string, fn: () => Promise<T>) => Promise<T>;
+
+/** Run-time services: the ports that are infrastructure-shaped rather than domain-shaped. */
+export interface Runtime extends Clock {
+  readonly ids: IdSource;
+  readonly signer: TokenSigner;
+  readonly events: EventSink;
+  readonly lock?: Lock;
+}
+
+export const NO_EVENTS: EventSink = { publish: async () => {} };

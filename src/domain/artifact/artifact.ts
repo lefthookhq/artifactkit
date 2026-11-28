@@ -1,0 +1,258 @@
+/**
+ * The Artifact aggregate. Everything that must be true of an artifact regardless of where it is
+ * stored lives here: version monotonicity, the update guard, size limits, and what "shareable"
+ * means. Adapters store state; they never decide it.
+ */
+
+import { conflict, forbidden, invalid } from '../errors.ts';
+import { validatePage, type Limits } from '../policy/contract.ts';
+
+export type ArtifactId = string & { readonly __brand: 'ArtifactId' };
+
+/** `art_` + 16 lowercase base36 characters. Stable, opaque, safe in a URL. */
+export const ARTIFACT_ID_PATTERN = /^art_[a-z0-9]{16}$/;
+
+export function asArtifactId(value: string): ArtifactId {
+  if (!ARTIFACT_ID_PATTERN.test(value)) throw invalid(`Not an artifact id: ${JSON.stringify(value)}`, { value });
+  return value as ArtifactId;
+}
+
+/** A version as metadata: no body. Bodies live behind the BodyStore port, keyed `<id>/<version>`. */
+export interface VersionSummary {
+  readonly version: number;
+  readonly bytes: number;
+  readonly createdAt: string;
+  readonly createdBy: string;
+}
+
+/** A version as the aggregate holds it, body included. */
+export interface VersionEntry extends VersionSummary {
+  readonly html: string;
+}
+
+/** What the store keeps beside the bodies. The bodies live in the blob port, keyed `<id>/<version>`. */
+export interface ArtifactMeta {
+  readonly id: ArtifactId;
+  readonly title: string;
+  readonly description: string;
+  readonly owner: string;
+  readonly version: number;
+  readonly versions: readonly VersionSummary[];
+  readonly shareToken: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export type ArtifactEvent =
+  | { readonly type: 'artifact.published'; readonly id: ArtifactId; readonly version: number; readonly by: string }
+  | { readonly type: 'artifact.updated'; readonly id: ArtifactId; readonly version: number; readonly by: string }
+  | { readonly type: 'artifact.shared'; readonly id: ArtifactId; readonly by: string }
+  | { readonly type: 'artifact.unshared'; readonly id: ArtifactId; readonly by: string };
+
+export interface CreateInput {
+  readonly id: ArtifactId;
+  readonly title: string;
+  readonly description?: string;
+  readonly html: string;
+  readonly owner: string;
+  readonly now: Date;
+  readonly limits: Limits;
+}
+
+export interface UpdateInput {
+  readonly expectedVersion: number;
+  readonly by: string;
+  readonly now: Date;
+  readonly limits: Limits;
+  readonly title?: string;
+  readonly description?: string;
+  /** Either whole new HTML, or ordered string replacements against the current version. */
+  readonly html?: string;
+  readonly edits?: readonly { readonly oldStr: string; readonly newStr: string }[];
+}
+
+interface ArtifactState extends Omit<ArtifactMeta, 'versions'> {
+  readonly versions: readonly VersionEntry[];
+}
+
+export class Artifact {
+  readonly id: ArtifactId;
+  #state: ArtifactState;
+  #events: ArtifactEvent[] = [];
+
+  private constructor(state: ArtifactState) {
+    this.id = state.id;
+    this.#state = state;
+  }
+
+  /* ── construction ─────────────────────────────────────────────────────── */
+
+  static create(input: CreateInput): Artifact {
+    const title = normaliseTitle(input.title);
+    const page = validatePage(input.html, input.limits);
+    const now = input.now.toISOString();
+    const artifact = new Artifact({
+      id: input.id,
+      title,
+      description: (input.description ?? '').slice(0, input.limits.maxDescriptionChars),
+      owner: input.owner,
+      version: 1,
+      versions: [{ version: 1, html: input.html, bytes: page.bytes, createdAt: now, createdBy: input.owner }],
+      shareToken: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    artifact.#events.push({ type: 'artifact.published', id: input.id, version: 1, by: input.owner });
+    return artifact;
+  }
+
+  static rehydrate(state: ArtifactState): Artifact {
+    if (state.version !== state.versions.length || state.versions.at(-1)?.version !== state.version) {
+      throw invalid('Stored artifact is inconsistent: version does not match its version list', { id: state.id });
+    }
+    return new Artifact(state);
+  }
+
+  /* ── read ─────────────────────────────────────────────────────────────── */
+
+  get meta(): ArtifactMeta {
+    return this.snapshot();
+  }
+
+  get version(): number {
+    return this.#state.version;
+  }
+
+  get owner(): string {
+    return this.#state.owner;
+  }
+
+  htmlAt(version?: number): string {
+    const entry = this.#state.versions.find((v) => v.version === (version ?? this.#state.version));
+    if (!entry) throw notFoundVersion(this.#state.id, version ?? this.#state.version);
+    return entry.html;
+  }
+
+  assertOwner(caller: string): void {
+    if (caller !== this.#state.owner) {
+      throw forbidden('Only the owner may change or share this artifact', { id: this.#state.id, owner: this.#state.owner });
+    }
+  }
+
+  /* ── behaviour ────────────────────────────────────────────────────────── */
+
+  /**
+   * Optimistic concurrency, enforced in the domain. `expectedVersion` is not advisory: a caller that
+   * read version 3 and writes against a version 4 artifact is refused with the current version, so
+   * an agent that got distracted never silently overwrites someone's edits.
+   */
+  update(input: UpdateInput): VersionEntry {
+    this.assertOwner(input.by);
+    if (input.expectedVersion !== this.#state.version) {
+      throw conflict('The artifact changed since it was read; re-read it and retry', {
+        id: this.#state.id,
+        expectedVersion: input.expectedVersion,
+        currentVersion: this.#state.version,
+      });
+    }
+
+    const html = input.html !== undefined ? input.html : applyEdits(this.htmlAt(), input.edits ?? []);
+    const page = validatePage(html, input.limits);
+    const now = input.now.toISOString();
+    const entry: VersionEntry = {
+      version: this.#state.version + 1,
+      html,
+      bytes: page.bytes,
+      createdAt: now,
+      createdBy: input.by,
+    };
+
+    this.#state = {
+      ...this.#state,
+      title: input.title === undefined ? this.#state.title : normaliseTitle(input.title),
+      description:
+        input.description === undefined
+          ? this.#state.description
+          : input.description.slice(0, input.limits.maxDescriptionChars),
+      version: entry.version,
+      versions: [...this.#state.versions, entry],
+      updatedAt: now,
+    };
+    this.#events.push({ type: 'artifact.updated', id: this.#state.id, version: entry.version, by: input.by });
+    return entry;
+  }
+
+  /** Idempotent: sharing an already-shared artifact keeps the existing link rather than breaking it. */
+  share(input: { token: string; by: string }): { token: string; changed: boolean } {
+    if (this.#state.shareToken === input.token) return { token: input.token, changed: false };
+    this.#state = { ...this.#state, shareToken: input.token };
+    this.#events.push({ type: 'artifact.shared', id: this.#state.id, by: input.by });
+    return { token: input.token, changed: true };
+  }
+
+  unshare(input: { by: string }): { changed: boolean } {
+    if (this.#state.shareToken === null) return { changed: false };
+    this.#state = { ...this.#state, shareToken: null };
+    this.#events.push({ type: 'artifact.unshared', id: this.#state.id, by: input.by });
+    return { changed: true };
+  }
+
+  /* ── events ───────────────────────────────────────────────────────────── */
+
+  /** Drains the events this aggregate instance produced. The store must succeed before they publish. */
+  pullEvents(): ArtifactEvent[] {
+    const events = this.#events;
+    this.#events = [];
+    return events;
+  }
+
+  /* ── persistence helpers (shape only, no I/O) ─────────────────────────── */
+
+  /** Child rows an adapter should write for this aggregate, keyed by the blob port's key shape. */
+  bodies(): { key: string; html: string }[] {
+    return this.#state.versions.map((v) => ({ key: bodyKey(this.#state.id, v.version), html: v.html }));
+  }
+
+  /** Meta to persist, without the bodies: the version list keeps bytes and timestamps only. */
+  snapshot(): ArtifactMeta {
+    return {
+      ...this.#state,
+      versions: this.#state.versions.map((v) => ({
+        version: v.version,
+        bytes: v.bytes,
+        createdAt: v.createdAt,
+        createdBy: v.createdBy,
+      })),
+    };
+  }
+}
+
+export const bodyKey = (id: ArtifactId, version: number): string => `${id}/${version}`;
+
+function notFoundVersion(id: ArtifactId, version: number) {
+  return Object.assign(new Error(`Artifact ${id} has no version ${version}`), { code: 'not_found' as const });
+}
+
+function normaliseTitle(title: string): string {
+  const trimmed = title.trim();
+  if (trimmed.length === 0) throw invalid('A title is required');
+  return trimmed.slice(0, 120);
+}
+
+/**
+ * Ordered literal replacements — the shape agents use to fix one paragraph without resending the
+ * whole page. Each must match exactly once; zero or several matches is a refusal, not a guess.
+ */
+function applyEdits(html: string, edits: readonly { oldStr: string; newStr: string }[]): string {
+  let out = html;
+  for (const [i, edit] of edits.entries()) {
+    if (edit.oldStr.length === 0) throw invalid(`Edit ${i + 1} has an empty oldStr`);
+    const first = out.indexOf(edit.oldStr);
+    if (first === -1) throw invalid(`Edit ${i + 1} did not match anything in the current version`, { index: i });
+    if (out.indexOf(edit.oldStr, first + edit.oldStr.length) !== -1) {
+      throw invalid(`Edit ${i + 1} matches more than once; include more context`, { index: i });
+    }
+    out = out.slice(0, first) + edit.newStr + out.slice(first + edit.oldStr.length);
+  }
+  return out;
+}
