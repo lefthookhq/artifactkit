@@ -106,6 +106,70 @@ export interface TokenSigner {
 /** Optional: in-process serialisation per key, for stores without compare-and-set. */
 export type Lock = <T>(key: string, fn: () => Promise<T>) => Promise<T>;
 
+/**
+ * A reader who traded an address for a share link (ADR 0004). No IP, no user agent, no referrer:
+ * an address, the artifact it unblocked, its version at the time, and when.
+ */
+export interface Lead {
+  readonly artifactId: ArtifactId;
+  readonly email: string;
+  readonly version: number;
+  readonly capturedAt: string;
+}
+
+export interface LeadStoreCapabilities {
+  /**
+   * Can the store refuse a second lead for the same `(artifactId, email.lowercased)` in one write?
+   * False means the caller may store a duplicate and the count is best-effort.
+   */
+  readonly dedupesEmail: boolean;
+  /** Is a listing immediately consistent after a write? */
+  readonly consistentListings: boolean;
+}
+
+/**
+ * Where an email gate (ADR 0004) keeps what it collected. Deliberately small: `record` is the only
+ * write path, and its boolean is the whole dedupe contract. Retention is the caller's cron, not the
+ * store's; `prune` is the one maintenance operation, and it returns what it removed.
+ */
+export interface LeadStore {
+  readonly capabilities: LeadStoreCapabilities;
+  /** True when the lead was stored, false when this address was already on this artifact's list. */
+  record(lead: Lead): Promise<boolean>;
+  list(artifactId: ArtifactId): Promise<Lead[]>;
+  count(artifactId: ArtifactId): Promise<number>;
+  /** Remove leads captured before `capturedBeforeISO`. Returns how many rows went. */
+  prune(capturedBeforeISO: string): Promise<number>;
+}
+
+/**
+ * A named analytics event with an actor. Exactly the shape the telemetry adapters implement
+ * (`Telemetry.capture`), declared here so the application layer can emit one without importing an
+ * adapter — `gate: { analytics: posthogTelemetry(...) }` type-checks structurally.
+ */
+export interface AnalyticsSink {
+  capture(event: {
+    readonly name: string;
+    readonly distinctId: string;
+    readonly properties: Record<string, string | number | boolean>;
+  }): Promise<void>;
+}
+
+export interface RateLimitDecision {
+  readonly allowed: boolean;
+  /** Seconds until the next attempt may pass. Zero when allowed. */
+  readonly retryAfterSeconds: number;
+}
+
+/**
+ * A counter with a window, keyed by whatever the caller passes. The reference implementation is
+ * in-process and says so (ADR 0004): it is a speed bump for a script, not a botnet defence.
+ */
+export interface RateLimiter {
+  check(key: string, nowMs: number): RateLimitDecision;
+}
+
+
 /** Run-time services: the ports that are infrastructure-shaped rather than domain-shaped. */
 /**
  * Subscriptions and their dead letters. `advance` is the only mutation a delivery makes on a
