@@ -15,8 +15,11 @@ import { join } from 'node:path';
 import { createMemoryEventLog } from '../src/adapters/memory/events.ts';
 import { createFsEventLog } from '../src/adapters/fs/events.ts';
 import { createEventService } from '../src/application/events.ts';
+import { mintViewToken, publishArtifact, serveArtifact, shareArtifact, updateArtifact, type Deps } from '../src/application/artifacts.ts';
+import { createArtifactHandler } from '../src/http/handler.ts';
 import { collectingEvents } from '../src/adapters/runtime/node.ts';
 import { clampLimit, parseCursor } from '../src/domain/events.ts';
+import { memoryHarness, PAGE } from './helpers.ts';
 import type { EventLog } from '../src/ports/index.ts';
 import type { ArtifactEvent } from '../src/domain/artifact/artifact.ts';
 
@@ -144,6 +147,79 @@ describe('event service', () => {
     assert.equal(clampLimit('99999'), 500);
   });
 });
+
+const NOW = 1_000_000;
+
+describe('view events', () => {
+  const viewsOf = (seen: { type: string }[]) =>
+    seen.filter((event) => event.type === 'artifact.viewed') as unknown as {
+      id: string;
+      version: number;
+      channel: string;
+    }[];
+
+  async function served() {
+    const harness = await memoryHarness();
+    const { meta } = await publishArtifact(harness.deps, { title: 'T', html: PAGE, owner: 'sean' });
+    const handler = createArtifactHandler({
+      deps: harness.deps,
+      artifactsHost: '',
+      frameAncestors: [],
+      nowSeconds: () => NOW,
+    });
+    return { ...harness, id: meta.id, handler, views: () => viewsOf(harness.events.seen) };
+  }
+
+  it('emits exactly one view per share-link GET, with the channel and served version', async () => {
+    const { deps, id, handler, views } = await served();
+    const { token } = await shareArtifact(deps, { id, by: 'sean' });
+
+    const response = await handler(new Request(`https://artifacts.test/s/${token}`));
+    assert.equal(response.status, 200);
+    assert.deepEqual(views(), [{ type: 'artifact.viewed', id, version: 1, channel: 'share' }]);
+
+    // A second request is a second view: one per served page, not one per artifact.
+    await handler(new Request(`https://artifacts.test/s/${token}`));
+    assert.equal(views().length, 2);
+  });
+
+  it('names the version actually rendered on a staff view', async () => {
+    const { deps, id, handler, views } = await served();
+    await updateArtifact(deps, { id, by: 'sean', expectedVersion: 1, html: `${PAGE}\n<!-- v2 -->` });
+    const token = await mintViewToken(deps, { id, exp: NOW + 300 });
+
+    await handler(new Request(`https://artifacts.test/v/${id}?t=${encodeURIComponent(token)}&v=2`));
+    assert.deepEqual(views(), [{ type: 'artifact.viewed', id, version: 2, channel: 'staff' }]);
+  });
+
+  it('does not count HEAD, an unserved link, or an explicitly unrecorded serve', async () => {
+    const { deps, id, handler, views } = await served();
+    const { token } = await shareArtifact(deps, { id, by: 'sean' });
+    const staff = await mintViewToken(deps, { id, exp: NOW + 300 });
+
+    const head = await handler(new Request(`https://artifacts.test/v/${id}?t=${encodeURIComponent(staff)}`, { method: 'HEAD' }));
+    assert.equal(head.status, 200);
+    const headShare = await handler(new Request(`https://artifacts.test/s/${token}`, { method: 'HEAD' }));
+    assert.equal(headShare.status, 200);
+    // Nothing was served, so nothing was viewed.
+    assert.deepEqual(views(), []);
+
+    // A revoked link is a 404, and a 404 is not a view either.
+    assert.equal((await handler(new Request('https://artifacts.test/s/nope'))).status, 404);
+    assert.deepEqual(views(), []);
+
+    // The hook the handler uses for HEAD is also what a conditional 304 path must pass.
+    await serveArtifactRecorded(deps, id, false);
+    assert.deepEqual(views(), []);
+  });
+});
+
+/** Serve a staff page directly, with the record flag a 304 path would set. */
+async function serveArtifactRecorded(deps: Deps, id: string, recordView: boolean): Promise<void> {
+  const token = await mintViewToken(deps, { id, exp: NOW + 300 });
+  const served = await serveArtifact(deps, { kind: 'view', id, token }, { frameAncestors: [], nowSeconds: NOW, viewTokenTtl: 0, recordView });
+  assert.ok(served.html.length > 0);
+}
 
 const url = process.env.ARTIFACTKIT_TEST_DATABASE_URL;
 if (url) {

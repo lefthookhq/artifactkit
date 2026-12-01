@@ -22,10 +22,12 @@ export const EVENT_KINDS = [
   'artifact.version.published',
   'artifact.share.created',
   'artifact.share.revoked',
+  'artifact.viewed',
   'artifact.state.changed',
   'comment.thread.created',
   'comment.thread.resolved',
   'comment.created',
+  'artifact.lead.captured',
 ] as const;
 
 export type EventKind = (typeof EVENT_KINDS)[number];
@@ -45,6 +47,8 @@ export function kindOf(event: ArtifactEvent): EventKind {
       return 'artifact.share.created';
     case 'artifact.unshared':
       return 'artifact.share.revoked';
+    case 'artifact.viewed':
+      return 'artifact.viewed';
     case 'artifact.state.changed':
       return 'artifact.state.changed';
     case 'comment.thread.created':

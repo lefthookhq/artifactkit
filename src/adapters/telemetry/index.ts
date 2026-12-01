@@ -1,11 +1,12 @@
 /**
  * Telemetry adapters. The `EventSink` port already carries exactly what a product wants to count —
- * published, updated, shared, unshared — so tracking is an adapter, not an instrumentation pass
- * through the domain.
+ * published, updated, shared, unshared, viewed — so tracking is an adapter, not an instrumentation
+ * pass through the domain.
  *
- * What is sent: event name, an opaque actor id, artifact id, version, byte count. What is not sent:
- * the HTML, the title, the description, or anything a reader typed. Two reasons — an artifact can
- * hold a customer's data, and a title is free text a person wrote.
+ * What is sent: event name, an opaque actor id, artifact id, version, channel, byte count. What is
+ * not sent: the HTML, the title, the description, an IP, a user agent, a referrer, or anything a
+ * reader typed. Two reasons — an artifact can hold a customer's data, a title is free text a person
+ * wrote, and a reader never agreed to be measured.
  */
 
 import type { ArtifactEvent } from '../../domain/artifact/artifact.ts';
@@ -115,7 +116,12 @@ export function fanout(...sinks: Telemetry[]): Telemetry {
   };
 }
 
-/** The bridge: domain events → telemetry, with the shape fixed in one place. */
+/**
+ * The bridge: domain events → telemetry, with the shape fixed in one place.
+ *
+ * The property set is built explicitly, never spread from the event: a future field added to a domain
+ * event must be opted into here, so nothing leaks into a third-party service by accident.
+ */
 export function telemetryEventSink(telemetry: Telemetry, options: { readonly actor: (event: ArtifactEvent) => string }): EventSink {
   return {
     async publish(events) {
@@ -124,10 +130,7 @@ export function telemetryEventSink(telemetry: Telemetry, options: { readonly act
           telemetry.capture({
             name: event.type.replace(/^artifact\./, 'artifact_'),
             distinctId: options.actor(event),
-            properties: {
-              artifact_id: event.id,
-              ...('version' in event ? { version: event.version } : {}),
-            },
+            properties: propertiesOf(event),
           }),
         ),
       );
@@ -135,5 +138,19 @@ export function telemetryEventSink(telemetry: Telemetry, options: { readonly act
   };
 }
 
-/** Events carry `by` on every variant, so the default actor is just that. */
-export const actorFromEvent = (event: ArtifactEvent): string => event.by;
+/** artifact_id, version, channel, bytes. Nothing else, ever. */
+function propertiesOf(event: ArtifactEvent): Record<string, string | number> {
+  const properties: Record<string, string | number> = { artifact_id: event.id };
+  if ('version' in event) properties.version = event.version;
+  if ('channel' in event) properties.channel = event.channel;
+  if ('bytes' in event) properties.bytes = event.bytes;
+  return properties;
+}
+
+/**
+ * Events carry `by` on every variant except `artifact.viewed`, which has no actor by design. PostHog
+ * still needs a distinct id, so views are attributed to a per-channel placeholder — a viewer is not
+ * a person, and the useful dimension on those events is `artifact_id`, not the actor.
+ */
+export const actorFromEvent = (event: ArtifactEvent): string =>
+  'by' in event ? event.by : `viewer:${event.channel}`;

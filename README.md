@@ -209,8 +209,10 @@ model-supplied argument. Details in `docs/hosting.md`.
 
 Events are already a port (`EventSink`), so analytics is an adapter, not an instrumentation pass:
 `posthogTelemetry`, `otelTelemetry` (OTLP/HTTP logs) and `fanout` live in `adapters/telemetry`, with
-`telemetryEventSink` mapping `artifact.published` and friends onto them. It sends the event name, the
-actor, the artifact id and the version — never the HTML, the title or anything a reader typed.
+`telemetryEventSink` mapping `artifact.published`, `artifact.viewed` and friends onto them. It sends
+the event name, the actor, the artifact id, the version, the channel and a byte count — never the
+HTML, the title, an IP, a user agent or anything a reader typed. [`docs/analytics.md`](docs/analytics.md)
+has the event contract and a PostHog-wired Worker you can deploy: `examples/lead-magnet-worker.ts`.
 
 ## The public demo and the demand signal
 
@@ -228,7 +230,7 @@ no manual `npm version`.
 ```bash
 npm run changeset      # pick the bump, write one line for the changelog
 npm run build          # dist/ + .d.ts, imports rewritten to .js
-npm test               # 72 tests
+npm test               # the full suite
 ```
 
 ## Status

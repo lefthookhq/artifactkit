@@ -158,14 +158,25 @@ export async function mintViewToken(deps: Deps, claims: ViewTokenClaims): Promis
 export async function serveArtifact(
   deps: Deps,
   request: { kind: 'view'; id: string; token: string | null; version?: number } | { kind: 'share'; token: string },
-  options: { readonly frameAncestors: readonly string[]; readonly nowSeconds: number; readonly viewTokenTtl: number },
+  options: {
+    readonly frameAncestors: readonly string[];
+    readonly nowSeconds: number;
+    readonly viewTokenTtl: number;
+    /**
+     * Whether this serve is a page a reader actually received. The driving adapter sets it false for
+     * HEAD and for any path that answers without a body (a conditional 304), because counting those
+     * turns one visit into two. Default: true.
+     */
+    readonly recordView?: boolean;
+  },
 ): Promise<ServedArtifact> {
+  const record = options.recordView !== false;
   if (request.kind === 'share') {
     const id = await deps.store.resolveShare(request.token);
     if (!id) throw notFound('Unknown or revoked share link');
     const artifact = await load(deps, id);
     if (artifact.meta.shareToken !== request.token) throw notFound('Unknown or revoked share link');
-    return served(deps, artifact, undefined, [], 'private, max-age=60');
+    return served(deps, artifact, undefined, [], 'private, max-age=60', 'share', record);
   }
 
   const claims = await verifyViewToken(deps, request.token);
@@ -173,22 +184,41 @@ export async function serveArtifact(
     throw forbidden('This view link is not valid or has expired; reload the artifact page');
   }
   const artifact = await load(deps, request.id);
-  return served(deps, artifact, request.version, options.frameAncestors, 'private, no-store');
+  return served(deps, artifact, request.version, options.frameAncestors, 'private, no-store', 'staff', record);
 }
 
-function served(
+async function served(
   deps: Deps,
   artifact: Artifact,
   version: number | undefined,
   frameAncestors: readonly string[],
   cacheControl: string,
-): ServedArtifact {
+  channel: 'share' | 'staff',
+  record: boolean,
+): Promise<ServedArtifact> {
+  // Resolve the body first: an unknown `?v=` is a 404, not a view of something that was never served.
+  const html = artifact.htmlAt(version);
+  const servedVersion = version ?? artifact.version;
+  if (record) await recordView(deps, artifact.meta.id, servedVersion, channel);
   return {
-    html: artifact.htmlAt(version),
+    html,
     csp: artifactCsp({ limits: limitsOf(deps), frameAncestors }),
     cacheControl,
     frameAncestors,
   };
+}
+
+/**
+ * One event per served page. It carries the artifact, the version actually rendered and the channel;
+ * it cannot carry an IP, a user agent, a referrer or the page itself, because none of those are
+ * reachable from here. A failed publish never fails the page: analytics is a side channel.
+ */
+async function recordView(deps: Deps, id: ArtifactMeta['id'], version: number, channel: 'share' | 'staff'): Promise<void> {
+  try {
+    await deps.runtime.events.publish([{ type: 'artifact.viewed', id, version, channel }]);
+  } catch {
+    // Swallowed on purpose — see above.
+  }
 }
 
 async function verifyViewToken(deps: Deps, token: string | null): Promise<ViewTokenClaims | null> {

@@ -52,6 +52,17 @@ export type ArtifactEvent =
   | { readonly type: 'artifact.updated'; readonly id: ArtifactId; readonly version: number; readonly by: string }
   | { readonly type: 'artifact.shared'; readonly id: ArtifactId; readonly by: string }
   | { readonly type: 'artifact.unshared'; readonly id: ArtifactId; readonly by: string }
+  /**
+   * A page was served. Deliberately has no `by`: a reader is not an actor, and there is nowhere on
+   * this event to put an IP, a user agent or a referrer — which is the point. `channel` says whether
+   * the traffic arrived on a public share link or on a staff view.
+   */
+  | {
+      readonly type: 'artifact.viewed';
+      readonly id: ArtifactId;
+      readonly version: number;
+      readonly channel: 'share' | 'staff';
+    }
   /** A state key changed. The value is NOT in the event — a subscriber reads it if it wants it. */
   | {
       readonly type: 'artifact.state.changed';
