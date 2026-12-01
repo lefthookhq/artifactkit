@@ -51,6 +51,7 @@ export function createArtifactHandler(options: HandlerOptions): (request: Reques
           frameAncestors: [],
           nowSeconds: nowSeconds(),
           viewTokenTtl: 0,
+          recordView: method === 'GET',
         });
         return page(served.html, method, { ...served, frameAncestors: [] });
       }
@@ -60,7 +61,15 @@ export function createArtifactHandler(options: HandlerOptions): (request: Reques
         const served = await serveArtifact(
           options.deps,
           { kind: 'view', id: view[1], token: url.searchParams.get('t'), ...(version ? { version } : {}) },
-          { frameAncestors: options.frameAncestors, nowSeconds: nowSeconds(), viewTokenTtl: 0 },
+          {
+            frameAncestors: options.frameAncestors,
+            nowSeconds: nowSeconds(),
+            viewTokenTtl: 0,
+            // Only a GET renders a page, so only a GET is a view. HEAD asks for headers, and a
+            // conditional 304 (should this handler grow one) asks for nothing at all: counting either
+            // would report one visit twice.
+            recordView: method === 'GET',
+          },
         );
         return page(served.html, method, served);
       }

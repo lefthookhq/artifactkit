@@ -1,0 +1,14 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "artifactkit-lead-magnet",
+  "main": "examples/lead-magnet-worker.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+  "routes": [{ "pattern": "go.example.com", "custom_domain": true }],
+  "kv_namespaces": [{ "binding": "ARTIFACTS", "id": "REPLACE_WITH_LEAD_MAGNET_KV_ID" }],
+  "vars": {
+    "ARTIFACTS_HOST": "go.example.com",
+    "POSTHOG_HOST": "https://us.i.posthog.com"
+  }
+}

@@ -25,6 +25,7 @@ single artifact's numbers is normal.
 |---|---|
 | `artifact.published` / `artifact.updated` | a version was added |
 | `artifact.shared` / `artifact.unshared` | the public link changed |
+| `artifact.viewed` | a page was served — `{ version, channel }`, one per GET; HEAD is not a view |
 | `artifact.state.changed` | a state key was written — `{ scope, key, bytes }`, **never the value** |
 | `comment.thread.created` / `comment.thread.resolved` / `comment.created` | threads and replies |
 
