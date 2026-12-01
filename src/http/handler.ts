@@ -7,8 +7,29 @@
  */
 
 import { serveArtifact, toCode, type Deps } from '../application/artifacts.ts';
+import { GATE_COOKIE, PASS_TTL_SECONDS, captureLead, inspectEmail, mintPass, readPass, resolveGateTarget, type GateTarget } from '../application/gate.ts';
 import { ERROR_PAGE_CSP } from '../domain/policy/csp.ts';
 import { ARTIFACT_ID_PATTERN } from '../domain/artifact/artifact.ts';
+import { createInProcessRateLimit } from '../adapters/memory/rate-limit.ts';
+import { GATE_CSP, renderGatePage } from './gate-page.ts';
+import type { AnalyticsSink, LeadStore, RateLimiter } from '../ports/index.ts';
+
+/**
+ * The email gate (ADR 0004). Off unless `enabled` is true; `/v/` is never gated. Every field is
+ * optional except `leads`, so a deployment that only wants the page and the rows can skip analytics.
+ */
+export interface GateOptions {
+  readonly enabled: boolean;
+  readonly leads: LeadStore;
+  /** Where `artifact.lead.captured` goes. Absent means leads exist only in `leads`. */
+  readonly analytics?: AnalyticsSink;
+  /** The sentence above the button. Defaults to the built-in one. */
+  readonly consent?: string;
+  /** How long a reader's pass lasts. Default 30 days; justified in ADR 0004. */
+  readonly passTtlSeconds?: number;
+  /** Default: in-process, 5 attempts / 10 minutes per (artifact, address). */
+  readonly limiter?: RateLimiter;
+}
 
 export interface HandlerOptions {
   readonly deps: Deps;
@@ -18,6 +39,8 @@ export interface HandlerOptions {
   readonly frameAncestors: readonly string[];
   /** Seconds since epoch; injectable so token expiry is testable. */
   readonly nowSeconds?: () => number;
+  /** Opt-in email capture in front of share links. Omitted = the old behaviour, exactly. */
+  readonly gate?: GateOptions;
 }
 
 const COMMON: Record<string, string> = {
@@ -27,9 +50,16 @@ const COMMON: Record<string, string> = {
 };
 
 const SHARE_TOKEN = /^[A-Za-z0-9_-]{43}$/;
+const MAX_FORM_BYTES = 4096;
 
 export function createArtifactHandler(options: HandlerOptions): (request: Request) => Promise<Response> {
   const nowSeconds = options.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
+  const gate = options.gate;
+
+  // Created once per handler, so the windows outlive a request. Two budgets: the reader's, which is
+  // the one that stops a script working through a list, and the artifact's, which is the blunt cap.
+  const readerLimit = gate?.enabled ? (gate.limiter ?? createInProcessRateLimit({ limit: 5, windowMs: 10 * 60 * 1000 })) : undefined;
+  const artifactLimit = gate?.enabled ? createInProcessRateLimit({ limit: 50, windowMs: 60 * 60 * 1000 }) : undefined;
 
   return async (request) => {
     if (options.artifactsHost) {
@@ -39,20 +69,52 @@ export function createArtifactHandler(options: HandlerOptions): (request: Reques
     }
 
     const method = request.method.toUpperCase();
-    if (method !== 'GET' && method !== 'HEAD') return plain(405, 'Method not allowed', { Allow: 'GET, HEAD' });
-
     const url = new URL(request.url);
     const view = /^\/v\/([^/]+)\/?$/.exec(url.pathname);
     const share = /^\/s\/([^/]+)\/?$/.exec(url.pathname);
+    const gated = gate?.enabled === true && Boolean(share?.[1] && SHARE_TOKEN.test(share[1])) && readerLimit !== undefined;
+
+    // POST exists only where the gate does. Everywhere else this handler is still read-only.
+    const allow = gated ? 'GET, HEAD, POST' : 'GET, HEAD';
+    if (method !== 'GET' && method !== 'HEAD' && !(gated && method === 'POST')) {
+      return plain(405, 'Method not allowed', { Allow: allow });
+    }
 
     try {
       if (share?.[1] && SHARE_TOKEN.test(share[1])) {
+        if (gate?.enabled) {
+          const target = await resolveGateTarget(options.deps, share[1]);
+          // A revoked link is a 404 before the gate page exists, exactly as it is without a gate.
+          if (!target) return notFound();
+          const now = nowSeconds();
+
+          if (method === 'POST') {
+            return await submit(target);
+          }
+
+          const pass = await readPass(options.deps, cookieOf(request, GATE_COOKIE));
+          if (!pass || pass.id !== target.artifactId || pass.exp < now) {
+            const html = renderGatePage({
+              token: share[1],
+              title: target.title,
+              ...(gate.consent ? { consent: gate.consent } : {}),
+            });
+            return gatePage(html, 200, method);
+          }
+        }
+
         const served = await serveArtifact(options.deps, { kind: 'share', token: share[1] }, {
           frameAncestors: [],
           nowSeconds: nowSeconds(),
           viewTokenTtl: 0,
         });
-        return page(served.html, method, { ...served, frameAncestors: [] });
+        return page(
+          served.html,
+          method,
+          // A gated artifact must not be replayable from a cache after the pass expires.
+          { ...served, frameAncestors: [], cacheControl: gate?.enabled ? 'private, no-store' : served.cacheControl },
+          gate?.enabled ? { Vary: 'Cookie' } : {},
+        );
       }
       if (view?.[1] && ARTIFACT_ID_PATTERN.test(view[1])) {
         const versionParam = url.searchParams.get('v');
@@ -77,13 +139,137 @@ export function createArtifactHandler(options: HandlerOptions): (request: Reques
       console.error('[artifactkit] serve failed', error);
       return plain(503, 'Artifact storage is unavailable; try again shortly.', { 'Retry-After': '30' });
     }
+
+    /**
+     * The gate's whole write path: limit → validate → store → emit → mint → 303. Defined here because
+     * it needs the token, the target and the two windows, all of which are request-scoped.
+     */
+    async function submit(target: GateTarget): Promise<Response> {
+      const at = nowSeconds();
+      const address = addressOf(request);
+      const reServe = (status: number, message: string, extra: Record<string, string> = {}) =>
+        gatePage(
+          renderGatePage({
+            token: share![1]!,
+            title: target.title,
+            ...(gate?.consent ? { consent: gate.consent } : {}),
+            error: message,
+          }),
+          status,
+          method,
+          extra,
+        );
+
+      const reader = readerLimit!.check(`${target.artifactId}|${address}`, at * 1000);
+      if (!reader.allowed) {
+        return reServe(429, 'Too many attempts from here. Try again in a minute.', {
+          'Retry-After': String(reader.retryAfterSeconds),
+        });
+      }
+      const artifactWide = artifactLimit!.check(target.artifactId, at * 1000);
+      if (!artifactWide.allowed) {
+        return reServe(429, 'This page is getting a lot of submissions. Try again shortly.', {
+          'Retry-After': String(artifactWide.retryAfterSeconds),
+        });
+      }
+
+      const form = await readForm(request);
+      if (!form) return reServe(400, 'That submission could not be read; try once more.');
+      // The honeypot is always empty for a person. Filled means a form-filler: nothing stored, no pass.
+      if (typeof form.website === 'string' && form.website.trim() !== '') {
+        return reServe(400, 'That submission looked automated. Try once more.');
+      }
+
+      const verdict = inspectEmail(form.email);
+      if (!verdict.ok) return reServe(400, verdict.message);
+
+      await captureLead({
+        leads: gate!.leads,
+        ...(gate!.analytics ? { analytics: gate!.analytics } : {}),
+        artifactId: target.artifactId,
+        version: target.version,
+        email: verdict.email,
+        now: new Date(at * 1000),
+      });
+
+      const ttl = gate!.passTtlSeconds ?? PASS_TTL_SECONDS;
+      const pass = await mintPass(options.deps, { id: target.artifactId, exp: at + ttl });
+      return new Response(null, {
+        status: 303,
+        headers: {
+          ...COMMON,
+          Location: `/s/${share![1]}`,
+          'Set-Cookie': `${GATE_COOKIE}=${pass}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${ttl}`,
+          'Cache-Control': 'private, no-store',
+        },
+      });
+    }
   };
+}
+
+/* ── request helpers ────────────────────────────────────────────────────── */
+
+/** Best-effort client address: never stored, only used as an in-memory bucket key. */
+function addressOf(request: Request): string {
+  const forwarded = request.headers.get('x-forwarded-for')?.split(',')[0];
+  return (request.headers.get('cf-connecting-ip') ?? forwarded ?? '').trim() || 'unknown';
+}
+
+function cookieOf(request: Request, name: string): string | null {
+  const header = request.headers.get('cookie');
+  if (!header) return null;
+  for (const part of header.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq === -1) continue;
+    if (part.slice(0, eq).trim() !== name) continue;
+    const value = part.slice(eq + 1).trim();
+    return value === '' ? null : value;
+  }
+  return null;
+}
+
+/** urlencoded is what a no-JS form sends; JSON is what curl and a test send. Nothing else is read. */
+async function readForm(request: Request): Promise<Record<string, unknown> | null> {
+  const raw = await request.text();
+  if (raw.length > MAX_FORM_BYTES) return null;
+  const type = request.headers.get('content-type') ?? '';
+  if (type.includes('application/json')) {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+    } catch {
+      return null;
+    }
+  }
+  const params = new URLSearchParams(raw);
+  return { email: params.get('email') ?? undefined, website: params.get('website') ?? undefined };
+}
+
+/** The gate's own document: ours, on our origin, so no sandbox — and never cached. */
+function gatePage(
+  html: string,
+  status: number,
+  method: string,
+  extra: Record<string, string> = {},
+): Response {
+  return new Response(method === 'HEAD' ? null : html, {
+    status,
+    headers: {
+      ...COMMON,
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy': GATE_CSP,
+      'Cache-Control': 'private, no-store',
+      'X-Frame-Options': 'DENY',
+      ...extra,
+    },
+  });
 }
 
 function page(
   html: string,
   method: string,
   served: { csp: string; cacheControl: string; frameAncestors: readonly string[] },
+  extra: Record<string, string> = {},
 ): Response {
   return new Response(method === 'HEAD' ? null : html, {
     status: 200,
@@ -93,6 +279,7 @@ function page(
       'Content-Security-Policy': served.csp,
       'Cache-Control': served.cacheControl,
       ...(served.frameAncestors.length === 0 ? { 'X-Frame-Options': 'DENY' } : {}),
+      ...extra,
     },
   });
 }

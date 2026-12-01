@@ -26,6 +26,7 @@ export const EVENT_KINDS = [
   'comment.thread.created',
   'comment.thread.resolved',
   'comment.created',
+  'artifact.lead.captured',
 ] as const;
 
 export type EventKind = (typeof EVENT_KINDS)[number];

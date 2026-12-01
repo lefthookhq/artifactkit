@@ -6,6 +6,7 @@ export * from './domain/policy/contract.ts';
 export * from './domain/policy/csp.ts';
 export * from './ports/index.ts';
 export * from './application/artifacts.ts';
+export * from './application/gate.ts';
 export * from './application/comments.ts';
 export * from './adapters/runtime/node.ts';
 export * from './adapters/memory/index.ts';
