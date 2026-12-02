@@ -54,3 +54,9 @@ The local route was untracked when audited on 2026-12-02. SHA-256 identifies the
 - `app/insite/notes-data.ts`: `4dcdb3bcf85bb5f0b569364830e54f42a341163be22802bbf0605a42b8dce779`
 
 The source checkout and its uncommitted files were left unchanged.
+
+## Browser review of the starter
+
+On 2026-12-02, a hands-on in-app browser pass exercised all three slides, reveal/advance/back, keyboard advancement, outline links, reading/presentation switching, the mobile selector, completion and the fullscreen fallback. Desktop, intermediate and phone layouts were checked, including 1440×900, 820×900, 390×844, 390×568 and a 320px-wide overflow check. Short screens scroll normally; advancing from a scrolled footer now brings the next heading into view. Reading-mode outline selection is retained on return to presentation mode. The final control explicitly says “End of deck.”
+
+The footer sits at the viewport bottom when content fits and remains in normal flow for longer content. Styling retains the existing paper/ink typography and controls. No console errors appeared in the final clean preview. The in-app browser rejected fullscreen; its inline fallback worked. Successful native fullscreen entry, actual print output and other browser engines were not established by this pass.

@@ -21,17 +21,23 @@
     selector.value = String(active);
     back.disabled = active === 0 && shown[0] === 0;
     next.disabled = active === slides.length - 1 && shown[active] === count(active);
-    next.textContent = shown[active] < count(active) ? 'Reveal' : 'Next slide';
+    next.textContent = next.disabled ? 'End of deck' : shown[active] < count(active) ? 'Reveal' : 'Next slide';
     status.textContent = `Point ${shown[active]} of ${count(active)}`;
     document.querySelector('#position').textContent = all ? `· ${slides.length} slides` : `· Slide ${active + 1} of ${slides.length}`;
     reading.textContent = all ? 'Present slides' : 'Read all slides';
     document.querySelector('.controls').hidden = all;
-    if (focus) slides[active].querySelector('h1,h2').focus({ preventScroll: true });
+    if (focus) {
+      const heading = slides[active].querySelector('h1,h2');
+      heading.focus({ preventScroll: true });
+      const rect = heading.getBoundingClientRect();
+      // Footer navigation must bring the next heading back into view on short screens.
+      if (rect.top < 16 || rect.bottom > innerHeight) heading.scrollIntoView({ block: 'start', behavior: 'instant' });
+    }
   }
   function go(index) { active = Math.max(0, Math.min(slides.length - 1, index)); render(true); }
   function advance() { if (shown[active] < count(active)) { shown[active]++; render(); } else go(active + 1); }
   function previous() { if (shown[active] > 0) { shown[active]--; render(); } else if (active > 0) { shown[active - 1] = count(active - 1); go(active - 1); } }
-  document.querySelectorAll('[data-go]').forEach(link => link.addEventListener('click', event => { if (all) return; event.preventDefault(); go(Number(link.dataset.go)); }));
+  document.querySelectorAll('[data-go]').forEach(link => link.addEventListener('click', event => { active = Number(link.dataset.go); if (all) return; event.preventDefault(); go(active); }));
   selector.addEventListener('change', () => { go(Number(selector.value)); if (all) slides[active].scrollIntoView(); });
   reading.addEventListener('click', () => { all = !all; render(); });
   back.addEventListener('click', previous); next.addEventListener('click', advance);
