@@ -10,7 +10,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createSupabaseAdapter, SUPABASE_RPC_NAMES, SUPABASE_SCHEMA_SQL } from '../src/adapters/supabase/index.ts';
 import { nodeRuntime } from '../src/adapters/runtime/node.ts';
-import { getArtifact, publishArtifact, serveArtifact, shareArtifact, updateArtifact, deleteArtifact } from '../src/application/artifacts.ts';
+import { getArtifact, publishArtifact, serveArtifact, shareArtifact, unshareArtifact, updateArtifact, deleteArtifact } from '../src/application/artifacts.ts';
+import type { ArtifactStore } from '../src/ports/index.ts';
 import type { ArtifactMeta } from '../src/domain/artifact/artifact.ts';
 import type { ThreadId, ThreadState } from '../src/domain/comment/thread.ts';
 import { supabaseDb, PAGE } from './helpers.ts';
@@ -69,6 +70,78 @@ test('two writers racing on one version: exactly one wins, and the body is the w
   assert.match(html ?? '', /Alpha|Beta/);
   // Only one of the two edits is in the stored page.
   assert.equal(((html ?? '').match(/Alpha|Beta/g) ?? []).length, 1);
+});
+
+test('concurrent updates sharing one adapter commit exactly the winning operation body', async () => {
+  const { adapter, deps } = await depsFor();
+  const { meta } = await publishArtifact(deps, { title: 'Shared race', html: PAGE, owner: 'sean' });
+  let arrived = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const rendezvous = async () => {
+    if (++arrived === 8) release();
+    await gate;
+  };
+  const atomicPut = adapter.store.putWithBodies;
+  const store: ArtifactStore = {
+    ...adapter.store,
+    async put(...args) {
+      await rendezvous();
+      await adapter.store.put(...args);
+    },
+    ...(atomicPut ? {
+      async putWithBodies(...args: Parameters<NonNullable<ArtifactStore['putWithBodies']>>) {
+        await rendezvous();
+        await atomicPut(...args);
+      },
+    } : {}),
+  };
+  const settled = await Promise.allSettled(Array.from({ length: 8 }, (_, i) => updateArtifact(
+    { ...deps, store },
+    { id: meta.id, by: 'sean', expectedVersion: 1, title: `Writer ${i}`, html: PAGE.replace('Hello', `Writer ${i}`) },
+  )));
+  const winners = settled.filter((result): result is PromiseFulfilledResult<ArtifactMeta> => result.status === 'fulfilled');
+  assert.equal(winners.length, 1);
+  for (const result of settled) {
+    if (result.status === 'rejected') assert.equal((result.reason as { code: string }).code, 'conflict');
+  }
+  const winner = winners[0]!.value;
+  const stored = await getArtifact(deps, meta.id);
+  assert.equal(stored.meta.title, winner.title);
+  assert.equal(stored.html, PAGE.replace('Hello', winner.title), 'body must belong to the winning metadata');
+  assert.equal((await getArtifact(deps, meta.id, 1)).html, PAGE, 'the previous version is unchanged');
+});
+
+test('core writes use operation bundles and metadata-only changes cannot flush staged bodies', async () => {
+  const { adapter, deps } = await depsFor();
+  const noStaging = {
+    ...deps,
+    bodies: { ...adapter.bodies, put: async () => { throw new Error('core must not stage bodies'); } },
+  };
+  const { meta } = await publishArtifact(noStaging, { title: 'Atomic', html: PAGE, owner: 'sean' });
+  await updateArtifact(noStaging, {
+    id: meta.id, by: 'sean', expectedVersion: 1, html: PAGE.replace('Hello', 'Committed'),
+  });
+  await adapter.bodies.put(`${meta.id}/2`, PAGE.replace('Hello', 'UNCOMMITTED'));
+  assert.equal(await adapter.bodies.get(`${meta.id}/2`), PAGE.replace('Hello', 'Committed'));
+  await shareArtifact(noStaging, { id: meta.id, by: 'sean' });
+  await unshareArtifact(noStaging, { id: meta.id, by: 'sean' });
+  assert.equal((await getArtifact(deps, meta.id)).html, PAGE.replace('Hello', 'Committed'));
+});
+
+test('a failing operation-owned bundle rolls back without exposing its body', async () => {
+  const { adapter, deps } = await depsFor();
+  const { meta } = await publishArtifact(deps, { title: 'Bundle rollback', html: PAGE, owner: 'sean' });
+  const next: ArtifactMeta = {
+    ...meta, title: 'Invalid body', version: 2,
+    versions: [...meta.versions, { version: 2, bytes: Number.NaN, createdAt: meta.updatedAt, createdBy: 'sean' }],
+  };
+  await assert.rejects(adapter.store.putWithBodies!(
+    next, [{ key: `${meta.id}/2`, html: '<p>never committed</p>' }], { expectVersion: 1 },
+  ));
+  assert.equal((await adapter.store.get(meta.id))?.version, 1);
+  assert.equal(await adapter.bodies.get(`${meta.id}/2`), null);
+  assert.equal((await getArtifact(deps, meta.id)).html, PAGE);
 });
 
 test('a stale write after the race is a conflict and leaves the stored version alone', async () => {

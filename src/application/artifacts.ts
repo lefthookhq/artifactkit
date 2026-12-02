@@ -50,10 +50,7 @@ export async function publishArtifact(
     limits: limitsOf(deps),
   });
 
-  // Bodies first: a metadata row that points at a missing body is unreadable, while an orphan body
-  // is garbage that the next successful publish overwrites.
-  for (const body of artifact.bodies()) await deps.bodies.put(body.key, body.html);
-  await deps.store.put(artifact.snapshot(), { expectVersion: null });
+  await persistWithBodies(deps, artifact.snapshot(), artifact.bodies(), { expectVersion: null });
   await deps.runtime.events.publish(artifact.pullEvents());
   return { meta: artifact.snapshot() };
 }
@@ -74,7 +71,7 @@ export async function updateArtifact(deps: Deps, input: UpdateArtifactInput): Pr
   }
   return mutate(deps, input.id, async (artifact) => {
     artifact.assertOwner(input.by);
-    const entry = artifact.update({
+    artifact.update({
       expectedVersion: input.expectedVersion,
       by: input.by,
       now: deps.runtime.now(),
@@ -84,8 +81,6 @@ export async function updateArtifact(deps: Deps, input: UpdateArtifactInput): Pr
       ...(input.title === undefined ? {} : { title: input.title }),
       ...(input.description === undefined ? {} : { description: input.description }),
     });
-    const body = artifact.bodies().find((b) => b.key === bodyKey(artifact.id, entry.version));
-    if (body) await deps.bodies.put(body.key, body.html);
     return artifact.snapshot();
   });
 }
@@ -254,6 +249,22 @@ async function load(deps: Deps, id: string): Promise<Artifact> {
   });
 }
 
+/** Use an operation-owned atomic bundle when supported; preserve the legacy adapter protocol. */
+async function persistWithBodies(
+  deps: Deps,
+  meta: ArtifactMeta,
+  bodies: readonly { readonly key: string; readonly html: string }[],
+  options: { readonly expectVersion: number | null },
+): Promise<void> {
+  if (deps.store.putWithBodies) {
+    await deps.store.putWithBodies(meta, bodies, options);
+    return;
+  }
+  // Bodies first: an orphan can be cleaned up, while metadata pointing at no body is unreadable.
+  for (const body of bodies) await deps.bodies.put(body.key, body.html);
+  await deps.store.put(meta, options);
+}
+
 /**
  * Read–modify–write around a domain method, with the two guarantees the store can offer:
  * an atomic conditional write where the backend has one, and an in-process lock where it does not.
@@ -268,10 +279,11 @@ async function mutate<T>(
     const before = artifact.version;
     const result = await fn(artifact);
     if (artifact.version !== before) {
-      // `fn` decided to write a new version; persist the metadata conditionally on what we read.
-      await deps.store.put(artifact.snapshot(), { expectVersion: before });
+      // Keep this operation's body attached to its metadata until the conditional commit.
+      const bodies = artifact.bodies().filter((body) => body.key === bodyKey(artifact.id, artifact.version));
+      await persistWithBodies(deps, artifact.snapshot(), bodies, { expectVersion: before });
     } else if (result && typeof result === 'object' && 'meta' in (result as Record<string, unknown>)) {
-      await deps.store.put(artifact.snapshot(), { expectVersion: before });
+      await persistWithBodies(deps, artifact.snapshot(), [], { expectVersion: before });
     }
     await deps.runtime.events.publish(artifact.pullEvents());
     return result;

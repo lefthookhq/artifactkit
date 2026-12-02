@@ -10,10 +10,9 @@
  * reach nothing else and sends no SQL. Writes that must be atomic (`put`: metadata, version guard and
  * new bodies) are a single RPC, so they are one transaction.
  *
- * Like the Postgres adapter, bodies are buffered until the metadata write and flushed with it. The
- * buffer is per adapter instance and keyed `id/version`, so two concurrent updates of one artifact
- * through the SAME instance would share a slot: create one adapter per request (it is a few closures)
- * for anything that writes. A shared instance is fine for read-only serving.
+ * The core uses putWithBodies to attach each operation's bodies to its metadata, so concurrent
+ * writes can safely share one adapter instance. The legacy low-level bodies.put + store.put
+ * protocol is retained for sequential callers only; buffered bodies are never returned by reads.
  * State and event logs are not part of this adapter; leave `deps.state` unset and those routes are absent.
  */
 
@@ -65,6 +64,67 @@ export function createSupabaseAdapter(client: SupabaseLike): SupabaseAdapter {
   /** Bodies written by this request, not yet flushed with their metadata. */
   const pending = new Map<string, string>();
 
+  async function commit(
+    meta: ArtifactMeta,
+    options: { readonly expectVersion?: number | null } | undefined,
+    staged: ReadonlyMap<string, string>,
+  ): Promise<void> {
+    const expect = options?.expectVersion;
+    const mode = expect === null ? 'create' : typeof expect === 'number' ? 'cas' : 'replace';
+
+    // Only versions that came with a buffered body are written; older versions are already stored.
+    const flushed: string[] = [];
+    const versions: Record<string, unknown>[] = [];
+    if (mode !== 'replace' || staged !== pending) {
+      for (const entry of meta.versions) {
+        const key = `${meta.id}/${entry.version}`;
+        const body = staged.get(key);
+        if (body === undefined) continue;
+        flushed.push(key);
+        versions.push({
+          version: entry.version,
+          body,
+          bytes: entry.bytes,
+          created_by: entry.createdBy,
+          created_at: entry.createdAt,
+        });
+      }
+    }
+
+    let result: { ok: boolean; code?: string; currentVersion?: number };
+    try {
+      result = await rpc<{ ok: boolean; code?: string; currentVersion?: number }>('artifactkit_put', {
+        p_meta: {
+          id: meta.id,
+          title: meta.title,
+          description: meta.description,
+          owner: meta.owner,
+          version: meta.version,
+          share_token: meta.shareToken,
+          created_at: meta.createdAt,
+          updated_at: meta.updatedAt,
+        },
+        p_mode: mode,
+        p_expect_version: typeof expect === 'number' ? expect : null,
+        p_versions: versions,
+      });
+    } finally {
+      // Win or lose, these bodies are spent: a loser's buffered body must never be served or
+      // flushed for the same id/version later.
+      if (staged === pending) for (const key of flushed) pending.delete(key);
+    }
+
+    if (!result.ok) {
+      if (result.code === 'exists') throw conflict('An artifact with this id already exists', { id: meta.id });
+      if (result.code === 'not_found') throw conflict('No such artifact', { id: meta.id });
+      throw conflict('The artifact changed since it was read', {
+        id: meta.id,
+        expectedVersion: expect,
+        currentVersion: result.currentVersion,
+      });
+    }
+  }
+
   const store: ArtifactStore = {
     capabilities: { atomicConditionalWrite: true, consistentListings: true, transactionalBodies: true },
 
@@ -74,60 +134,11 @@ export function createSupabaseAdapter(client: SupabaseLike): SupabaseAdapter {
     },
 
     async put(meta, options) {
-      const expect = options?.expectVersion;
-      const mode = expect === null ? 'create' : typeof expect === 'number' ? 'cas' : 'replace';
+      await commit(meta, options, pending);
+    },
 
-      // Only versions that came with a buffered body are written; older versions are already stored.
-      const flushed: string[] = [];
-      const versions: Record<string, unknown>[] = [];
-      if (mode !== 'replace') {
-        for (const entry of meta.versions) {
-          const key = `${meta.id}/${entry.version}`;
-          const body = pending.get(key);
-          if (body === undefined) continue;
-          flushed.push(key);
-          versions.push({
-            version: entry.version,
-            body,
-            bytes: entry.bytes,
-            created_by: entry.createdBy,
-            created_at: entry.createdAt,
-          });
-        }
-      }
-
-      let result: { ok: boolean; code?: string; currentVersion?: number };
-      try {
-        result = await rpc<{ ok: boolean; code?: string; currentVersion?: number }>('artifactkit_put', {
-          p_meta: {
-            id: meta.id,
-            title: meta.title,
-            description: meta.description,
-            owner: meta.owner,
-            version: meta.version,
-            share_token: meta.shareToken,
-            created_at: meta.createdAt,
-            updated_at: meta.updatedAt,
-          },
-          p_mode: mode,
-          p_expect_version: typeof expect === 'number' ? expect : null,
-          p_versions: versions,
-        });
-      } finally {
-        // Win or lose, these bodies are spent: a loser's buffered body must never be served or
-        // flushed for the same id/version later.
-        for (const key of flushed) pending.delete(key);
-      }
-
-      if (!result.ok) {
-        if (result.code === 'exists') throw conflict('An artifact with this id already exists', { id: meta.id });
-        if (result.code === 'not_found') throw conflict('No such artifact', { id: meta.id });
-        throw conflict('The artifact changed since it was read', {
-          id: meta.id,
-          expectedVersion: expect,
-          currentVersion: result.currentVersion,
-        });
-      }
+    async putWithBodies(meta, bodies, options) {
+      await commit(meta, options, new Map(bodies.map((body) => [body.key, body.html])));
     },
 
     async remove(id) {
@@ -155,8 +166,6 @@ export function createSupabaseAdapter(client: SupabaseLike): SupabaseAdapter {
       pending.set(key, html);
     },
     async get(key) {
-      const buffered = pending.get(key);
-      if (buffered !== undefined) return buffered;
       const [id, version] = key.split('/');
       return rpc<string | null>('artifactkit_get_body', { p_id: id, p_version: Number(version) });
     },

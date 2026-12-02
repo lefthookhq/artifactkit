@@ -32,6 +32,16 @@ export interface ArtifactStore {
    * caller relies on the optional lock port for in-process serialisation.
    */
   put(meta: ArtifactMeta, options?: { readonly expectVersion?: number | null }): Promise<void>;
+  /**
+   * Optional atomic metadata + body commit. The body bundle belongs to this operation, avoiding
+   * shared staging buffers when concurrent writers use one adapter instance. Adapters without this
+   * method retain the BodyStore.put followed by ArtifactStore.put protocol.
+   */
+  putWithBodies?(
+    meta: ArtifactMeta,
+    bodies: readonly { readonly key: string; readonly html: string }[],
+    options?: { readonly expectVersion?: number | null },
+  ): Promise<void>;
   remove(id: ArtifactId): Promise<void>;
   list(owner: string, options?: { readonly limit?: number }): Promise<ArtifactMeta[]>;
   putShare(token: string, id: ArtifactId): Promise<void>;

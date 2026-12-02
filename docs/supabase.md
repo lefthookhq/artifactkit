@@ -18,10 +18,14 @@ Provides `ArtifactStore`, `BodyStore` and `CommentStore`. Artifact state and the
 part of this adapter (leave `deps.state` unset). Capabilities are all true, because each write is one
 RPC and therefore one transaction.
 
-Create one adapter per request for anything that writes: like the Postgres adapter it buffers a body
-until its metadata write, keyed `id/version`, so a shared instance would let two concurrent updates of
-one artifact share a slot. (The version guard still decides the winner, and a failed write always
-discards its buffered body.) A shared instance is fine for read-only serving.
+The core commits each operation through the optional `ArtifactStore.putWithBodies` method. Its body
+bundle stays paired with that operation's metadata through the atomic RPC, so concurrent updates can
+safely share an adapter instance. Metadata-only operations pass an empty body bundle and cannot flush
+another operation's staged body. Reads return committed database bodies only.
+
+The low-level `bodies.put` + `store.put` staging protocol remains available for existing sequential
+callers. Do not interleave that protocol across operations; use `putWithBodies` or the core use cases
+for concurrent writes.
 
 ## What the migration creates
 
