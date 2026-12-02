@@ -1,0 +1,18 @@
+# Optional component targeting
+
+The `artifactkit/browser/comments` module is optional. It discovers commentable HTML blocks,
+reports ephemeral geometry and selection intent, and accepts parent-only mode/focus/rescan commands.
+It does not store comments, make network requests, or know about users or deployment branding.
+
+Prefer `data-artifact-key="stable-component-name"` on components whose text changes. Add
+`data-commentable` to opt another element into discovery. Ordinary headings, paragraphs, list items,
+tables, sections and figures are discovered automatically. Explicit keys retain identity through
+text changes; repeated keys/text are disambiguated by ordinal.
+
+Hosts validate source-window identity and `isCommentMessage`, provide a keyboard-accessible
+component picker, enforce permissions on the server, and pass anchor ID/quote/displayed version to
+`openThread`. Use browser-safe `bindAnchor` to show exact/rebound/orphan status. Never hide orphaned
+threads or persist geometry. Treat every artifact message as untrusted input, not as a write command.
+
+Selection mode captures clicks inside the artifact and Escape returns to browsing. Dispose the
+bridge when unmounting. The trusted host owns all navigation, share policy and agent-chat integration.

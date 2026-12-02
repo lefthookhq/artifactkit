@@ -1,7 +1,7 @@
 {
   "name": "artifactkit",
   "version": "0.1.0",
-  "description": "Self-hosted HTML artifacts for agents: publish, version, share — with a hexagonal core you can extend.",
+  "description": "Self-hosted HTML artifacts for agents: publish, version, share \u2014 with a hexagonal core you can extend.",
   "type": "module",
   "license": "MIT",
   "author": "Left Hook (https://lefthook.com)",
@@ -94,6 +94,10 @@
     "./adapters/telemetry": {
       "types": "./dist/adapters/telemetry/index.d.ts",
       "default": "./dist/adapters/telemetry/index.js"
+    },
+    "./browser/comments": {
+      "types": "./dist/browser/comments.d.ts",
+      "default": "./dist/browser/comments.js"
     }
   },
   "publishConfig": {
