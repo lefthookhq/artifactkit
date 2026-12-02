@@ -128,6 +128,10 @@
     "./domain/access": {
       "types": "./dist/domain/access.d.ts",
       "default": "./dist/domain/access.js"
+    },
+    "./adapters/posthog": {
+      "types": "./dist/adapters/posthog/index.d.ts",
+      "default": "./dist/adapters/posthog/index.js"
     }
   },
   "publishConfig": {

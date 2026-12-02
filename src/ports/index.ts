@@ -244,8 +244,9 @@ export interface AccessStore {
 
 /** Audience-only aggregate analytics. Viewer keys are opaque deployment-derived identifiers. */
 export interface ArtifactAnalytics {
-  readonly views: number;
-  readonly uniqueViewers: number;
+  /** Null means the audience provider is unavailable, not zero visits. */
+  readonly views: number | null;
+  readonly uniqueViewers: number | null;
   /** Current comments, including replies and resolved threads, across all HTML versions. */
   readonly comments: number;
 }
