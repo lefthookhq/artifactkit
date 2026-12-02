@@ -390,20 +390,35 @@ export interface ToolHost {
   tool?(name: string, description: string, schema: Record<string, unknown>, handler: (args: never, extra?: never) => Promise<ToolResult>): unknown;
 }
 
-export function registerArtifactTools(
-  host: ToolHost,
-  deps: Deps,
-  options: ToolOptions & { readonly principalFrom?: (extra: unknown) => AuthContext },
-): ArtifactTools {
+export interface RegisterOptions extends ToolOptions {
+  readonly principalFrom?: (extra: unknown) => AuthContext;
+  /**
+   * Convert each tool's JSON Schema into whatever the host SDK wants for `inputSchema`.
+   * `McpServer.registerTool` in @modelcontextprotocol/sdk ≥1.x expects a Zod schema or raw
+   * shape, not JSON Schema, so with it pass e.g. `(s) => z.fromJSONSchema(s).shape`.
+   * Left unset, the raw JSON Schema is handed over (fine for hosts that accept it).
+   */
+  readonly schemaAdapter?: (jsonSchema: Record<string, unknown>) => unknown;
+  /** Mount only these tool names; throws if one is unknown. Default: every tool. */
+  readonly only?: readonly string[];
+}
+
+export function registerArtifactTools(host: ToolHost, deps: Deps, options: RegisterOptions): ArtifactTools {
   const tools = createArtifactTools(deps, options);
+  const adapt = options.schemaAdapter ?? ((schema: Record<string, unknown>) => schema);
+  const known = new Set(tools.specs.map((s) => s.name));
+  const unknown = (options.only ?? []).filter((name) => !known.has(name));
+  if (unknown.length > 0) throw new Error(`Unknown artifact tool(s): ${unknown.join(', ')}`);
+  const wanted = options.only ? new Set(options.only) : undefined;
   const principalFrom = options.principalFrom ?? (() => ({ principal: { id: options.auth.name === 'anonymous' ? 'local' : 'auto' } }));
 
   for (const spec of tools.specs) {
+    if (wanted && !wanted.has(spec.name)) continue;
     const handler = async (args: Record<string, unknown>, extra?: unknown) => tools.call(spec.name, args, principalFrom(extra));
     if (host.registerTool) {
-      host.registerTool(spec.name, { title: spec.title, description: spec.description, inputSchema: spec.inputSchema }, handler as never);
+      host.registerTool(spec.name, { title: spec.title, description: spec.description, inputSchema: adapt(spec.inputSchema) }, handler as never);
     } else if (host.tool) {
-      host.tool(spec.name, spec.description, spec.inputSchema, handler as never);
+      host.tool(spec.name, spec.description, adapt(spec.inputSchema) as Record<string, unknown>, handler as never);
     } else {
       throw new Error('The MCP server exposes neither registerTool() nor tool()');
     }

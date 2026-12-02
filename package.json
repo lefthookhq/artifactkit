@@ -98,6 +98,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "prepare": "npm run build",
     "prepublishOnly": "npm run build && npm test",
     "release": "npm run build && changeset publish",
     "changeset": "changeset",
