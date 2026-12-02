@@ -16,3 +16,5 @@ threads or persist geometry. Treat every artifact message as untrusted input, no
 
 Selection mode captures clicks inside the artifact and Escape returns to browsing. Dispose the
 bridge when unmounting. The trusted host owns all navigation, share policy and agent-chat integration.
+
+Controls are targets too: buttons (including icon buttons), links, inputs, textareas, selects, summaries, labeled images, and common ARIA controls. Control labels use accessible names and associated labels; entered field values and selected option values are not sent as control quotes. Native control IDs provide stable keys when no explicit artifact key is supplied. Comment mode intercepts activation and pointer defaults; normal mode leaves controls interactive. `data-commentable="false"` excludes a subtree.
