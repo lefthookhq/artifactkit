@@ -80,6 +80,9 @@ registerArtifactTools(server, deps, {
 });
 ```
 
+`McpServer.registerTool()` wants a Zod schema or raw shape, not JSON Schema. With it, pass a
+`schemaAdapter` (Zod 4: `(s) => z.fromJSONSchema(s).shape`); `only: [...]` mounts a subset of the tools.
+
 `registerArtifactTools` uses `registerTool()` when the SDK has it and falls back to `tool()`, so it
 mounts on either generation. Nothing else in the repo imports the SDK — that is deliberate, so a host
 server can pin its own version.

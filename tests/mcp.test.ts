@@ -128,6 +128,22 @@ test('registerArtifactTools mounts on both SDK generations', async () => {
   assert.deepEqual(modern, legacy);
 });
 
+test('registerArtifactTools adapts schemas and can mount a subset', async () => {
+  const { deps } = await memoryHarness();
+  const seen = new Map<string, unknown>();
+  registerArtifactTools(
+    { registerTool: (name: string, meta: Record<string, unknown>) => void seen.set(name, meta.inputSchema) },
+    deps,
+    { auth: anonymousAuth('sean'), only: ['artifact_publish', 'artifact_list'], schemaAdapter: () => 'ADAPTED' },
+  );
+  assert.deepEqual([...seen.keys()].sort(), ['artifact_list', 'artifact_publish']);
+  assert.ok([...seen.values()].every((v) => v === 'ADAPTED'));
+  assert.throws(
+    () => registerArtifactTools({ registerTool: () => undefined }, deps, { auth: anonymousAuth('sean'), only: ['nope'] }),
+    /Unknown artifact tool/,
+  );
+});
+
 test('delegated auth bends to the host principal; env parsing is explicit', async () => {
   const harness = await memoryHarness();
   const t = createArtifactTools(harness.deps, { auth: delegatedAuth() });

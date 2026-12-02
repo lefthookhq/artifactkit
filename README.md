@@ -61,15 +61,15 @@ can see an `import` crossing that boundary the other way, it is a bug.
 
 | Port | What the core needs | Reference implementations |
 |---|---|---|
-| `ArtifactStore` | metadata + share index, with capabilities | memory, fs, Cloudflare KV, Postgres |
-| `BodyStore` | version bodies, keyed `<id>/<version>` | memory, fs, KV, Postgres |
-| `CommentStore` | threads and comments | memory, fs, KV, Postgres |
+| `ArtifactStore` | metadata + share index, with capabilities | memory, fs, Cloudflare KV, Postgres, Supabase |
+| `BodyStore` | version bodies, keyed `<id>/<version>` | memory, fs, KV, Postgres, Supabase |
+| `CommentStore` | threads and comments | memory, fs, KV, Postgres, Supabase |
 | `Clock`, `IdSource` | time and ids, injectable | node runtime |
 | `TokenSigner` | sign/verify a view token | HMAC (swap for KMS) |
 | `EventSink` | `artifact.published` / `updated` / `shared` / `unshared` | console, collecting (tests) |
 | `Lock` | optional per-key serialisation | in-process |
 
-Postgres is the one to reach for when more than one writer exists, or when comments need to join to
+On Supabase without a direct connection, `artifactkit/adapters/supabase` does the same through service-role RPCs (see `docs/supabase.md`). Postgres is the one to reach for when more than one writer exists, or when comments need to join to
 your users: `createPostgresAdapter({ query })` takes any pool-like client, carries its own
 `SCHEMA_SQL`, and answers `atomicConditionalWrite: true, transactionalBodies: true`. The conformance
 suite runs against it when `ARTIFACTKIT_PG_URL` is set:

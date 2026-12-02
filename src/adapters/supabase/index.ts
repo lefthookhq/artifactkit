@@ -1,0 +1,272 @@
+/**
+ * Supabase adapter: artifactkit on a Supabase project through the Data API (PostgREST), no direct
+ * database connection and no mandatory SDK dependency.
+ *
+ * The client is injected as a structural type — anything with `rpc(name, args)` that resolves to
+ * `{ data, error }`, which is exactly what `@supabase/supabase-js` gives you. Hand it a SERVICE-ROLE
+ * client: the schema grants the RPCs to `service_role` only.
+ *
+ * Every call is one of the narrow `artifactkit_*` functions in `SUPABASE_SCHEMA_SQL`; the adapter can
+ * reach nothing else and sends no SQL. Writes that must be atomic (`put`: metadata, version guard and
+ * new bodies) are a single RPC, so they are one transaction.
+ *
+ * The core uses putWithBodies to attach each operation's bodies to its metadata, so concurrent
+ * writes can safely share one adapter instance. The legacy low-level bodies.put + store.put
+ * protocol is retained for sequential callers only; buffered bodies are never returned by reads.
+ * State and event logs are not part of this adapter; leave `deps.state` unset and those routes are absent.
+ */
+
+import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts';
+import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
+import { conflict } from '../../domain/errors.ts';
+import type { ArtifactStore, BodyStore, CommentStore } from '../../ports/index.ts';
+import { SUPABASE_SCHEMA_SQL } from './schema.ts';
+
+export { SUPABASE_SCHEMA_SQL, SUPABASE_RPC_NAMES } from './schema.ts';
+
+export interface SupabaseRpcError {
+  readonly message: string;
+  readonly code?: string;
+  readonly details?: string | null;
+  readonly hint?: string | null;
+}
+
+/** The slice of a Supabase client the adapter uses. `SupabaseClient` satisfies it as is. */
+export interface SupabaseLike {
+  rpc(fn: string, args?: Record<string, unknown>): PromiseLike<{ data: unknown; error: SupabaseRpcError | null }>;
+}
+
+export interface SupabaseAdapter {
+  readonly store: ArtifactStore;
+  readonly bodies: BodyStore;
+  readonly comments: CommentStore;
+  /** The idempotent migration: paste into a migration or the SQL editor. */
+  readonly schema: string;
+}
+
+const iso = (value: unknown): string => new Date(value as string | Date).toISOString();
+
+export function createSupabaseAdapter(client: SupabaseLike): SupabaseAdapter {
+  const rpc = async <T>(fn: string, args: Record<string, unknown>): Promise<T> => {
+    const { data, error } = await client.rpc(fn, args);
+    if (error) {
+      // PGRST202 / 42883: the function is not there, i.e. the migration has not been run.
+      if (error.code === 'PGRST202' || error.code === '42883') {
+        throw new Error(
+          `artifactkit schema is not installed (${fn} not found). Run SUPABASE_SCHEMA_SQL once with a privileged connection.`,
+        );
+      }
+      throw new Error(`artifactkit ${fn} failed: ${error.message}${error.code ? ` (${error.code})` : ''}`);
+    }
+    return data as T;
+  };
+
+  /** Bodies written by this request, not yet flushed with their metadata. */
+  const pending = new Map<string, string>();
+
+  async function commit(
+    meta: ArtifactMeta,
+    options: { readonly expectVersion?: number | null } | undefined,
+    staged: ReadonlyMap<string, string>,
+  ): Promise<void> {
+    const expect = options?.expectVersion;
+    const mode = expect === null ? 'create' : typeof expect === 'number' ? 'cas' : 'replace';
+
+    // Only versions that came with a buffered body are written; older versions are already stored.
+    const flushed: string[] = [];
+    const versions: Record<string, unknown>[] = [];
+    if (mode !== 'replace' || staged !== pending) {
+      for (const entry of meta.versions) {
+        const key = `${meta.id}/${entry.version}`;
+        const body = staged.get(key);
+        if (body === undefined) continue;
+        flushed.push(key);
+        versions.push({
+          version: entry.version,
+          body,
+          bytes: entry.bytes,
+          created_by: entry.createdBy,
+          created_at: entry.createdAt,
+        });
+      }
+    }
+
+    let result: { ok: boolean; code?: string; currentVersion?: number };
+    try {
+      result = await rpc<{ ok: boolean; code?: string; currentVersion?: number }>('artifactkit_put', {
+        p_meta: {
+          id: meta.id,
+          title: meta.title,
+          description: meta.description,
+          owner: meta.owner,
+          version: meta.version,
+          share_token: meta.shareToken,
+          created_at: meta.createdAt,
+          updated_at: meta.updatedAt,
+        },
+        p_mode: mode,
+        p_expect_version: typeof expect === 'number' ? expect : null,
+        p_versions: versions,
+      });
+    } finally {
+      // Win or lose, these bodies are spent: a loser's buffered body must never be served or
+      // flushed for the same id/version later.
+      if (staged === pending) for (const key of flushed) pending.delete(key);
+    }
+
+    if (!result.ok) {
+      if (result.code === 'exists') throw conflict('An artifact with this id already exists', { id: meta.id });
+      if (result.code === 'not_found') throw conflict('No such artifact', { id: meta.id });
+      throw conflict('The artifact changed since it was read', {
+        id: meta.id,
+        expectedVersion: expect,
+        currentVersion: result.currentVersion,
+      });
+    }
+  }
+
+  const store: ArtifactStore = {
+    capabilities: { atomicConditionalWrite: true, consistentListings: true, transactionalBodies: true },
+
+    async get(id) {
+      const row = await rpc<Row | null>('artifactkit_get', { p_id: id });
+      return row ? toMeta(row) : null;
+    },
+
+    async put(meta, options) {
+      await commit(meta, options, pending);
+    },
+
+    async putWithBodies(meta, bodies, options) {
+      await commit(meta, options, new Map(bodies.map((body) => [body.key, body.html])));
+    },
+
+    async remove(id) {
+      await rpc('artifactkit_remove', { p_id: id });
+    },
+
+    async list(owner, options) {
+      const rows = await rpc<Row[] | null>('artifactkit_list', { p_owner: owner, p_limit: options?.limit ?? 50 });
+      return (rows ?? []).map(toMeta);
+    },
+
+    async putShare(token, id) {
+      await rpc('artifactkit_put_share', { p_token: token, p_id: id });
+    },
+    async resolveShare(token) {
+      return (await rpc<string | null>('artifactkit_resolve_share', { p_token: token })) as ArtifactId | null;
+    },
+    async removeShare(token) {
+      await rpc('artifactkit_remove_share', { p_token: token });
+    },
+  };
+
+  const bodies: BodyStore = {
+    async put(key, html) {
+      pending.set(key, html);
+    },
+    async get(key) {
+      const [id, version] = key.split('/');
+      return rpc<string | null>('artifactkit_get_body', { p_id: id, p_version: Number(version) });
+    },
+    async removeArtifact(id) {
+      for (const key of [...pending.keys()]) if (key.startsWith(`${id}/`)) pending.delete(key);
+      return Number(await rpc<number | null>('artifactkit_remove_bodies', { p_id: id })) || 0;
+    },
+  };
+
+  const comments: CommentStore = {
+    async listThreads(artifactId) {
+      const rows = await rpc<ThreadRow[] | null>('artifactkit_list_threads', { p_artifact_id: artifactId });
+      return (rows ?? []).map(toThread);
+    },
+    async getThread(id: ThreadId) {
+      const row = await rpc<ThreadRow | null>('artifactkit_get_thread', { p_id: id });
+      return row ? toThread(row) : null;
+    },
+    async putThread(state) {
+      await rpc('artifactkit_put_thread', {
+        p_thread: {
+          id: state.id,
+          artifact_id: state.artifactId,
+          version: state.anchor.version,
+          anchor_id: state.anchor.anchorId,
+          anchor_text: state.anchor.anchorText,
+          status: state.status,
+          created_at: state.createdAt,
+          resolved_at: state.resolvedAt,
+          comments: state.comments.map((c) => ({
+            id: c.id,
+            author_id: c.authorId,
+            author_name: c.authorName,
+            body: c.body,
+            created_at: c.createdAt,
+          })),
+        },
+      });
+    },
+  };
+
+  return { store, bodies, comments, schema: SUPABASE_SCHEMA_SQL };
+}
+
+type Row = {
+  id: string;
+  title: string;
+  description?: string | null;
+  owner: string;
+  version: number | string;
+  share_token?: string | null;
+  created_at: string;
+  updated_at: string;
+  versions: { version: number | string; bytes: number | string; created_by: string; created_at: string }[];
+};
+
+type ThreadRow = {
+  id: string;
+  artifact_id: string;
+  version: number | string;
+  anchor_id: string | null;
+  anchor_text: string | null;
+  status: string;
+  created_at: string;
+  resolved_at: string | null;
+  comments: { id: string; author_id: string | null; author_name: string; body: string; created_at: string }[];
+};
+
+function toMeta(row: Row): ArtifactMeta {
+  return {
+    id: row.id as ArtifactId,
+    title: row.title,
+    description: row.description ?? '',
+    owner: row.owner,
+    version: Number(row.version),
+    versions: row.versions.map((v) => ({
+      version: Number(v.version),
+      bytes: Number(v.bytes),
+      createdAt: iso(v.created_at),
+      createdBy: v.created_by,
+    })),
+    shareToken: row.share_token ?? null,
+    createdAt: iso(row.created_at),
+    updatedAt: iso(row.updated_at),
+  };
+}
+
+function toThread(row: ThreadRow): ThreadState {
+  return {
+    id: row.id as ThreadId,
+    artifactId: row.artifact_id,
+    anchor: { anchorId: row.anchor_id ?? null, anchorText: row.anchor_text ?? null, version: Number(row.version) },
+    status: row.status === 'resolved' ? 'resolved' : 'open',
+    comments: row.comments.map((c) => ({
+      id: c.id,
+      authorId: c.author_id ?? null,
+      authorName: c.author_name,
+      body: c.body,
+      createdAt: iso(c.created_at),
+    })),
+    createdAt: iso(row.created_at),
+    resolvedAt: row.resolved_at ? iso(row.resolved_at) : null,
+  };
+}
