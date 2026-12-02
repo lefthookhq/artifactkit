@@ -41,12 +41,14 @@ export function installCommentBridge(view: Window & typeof globalThis = window) 
     const r = el.getBoundingClientRect();
     return { id, kind: el.tagName.toLowerCase(), text: text(el), top:r.top,left:r.left,width:r.width,height:r.height,visible:r.width>0 && r.height>0 && r.bottom>0 && r.top<view.innerHeight && r.right>0 && r.left<view.innerWidth && view.getComputedStyle(el).visibility !== 'hidden' };
   }
+  function scanNow() {
+    if (disposed) return;
+    view.cancelAnimationFrame(queued); queued = 0; collect();
+    parent.postMessage({channel:COMMENT_CHANNEL,type:'anchors',anchors:Array.from(nodes,([id,el])=>anchor(id,el))},'*');
+  }
   function send() {
     if (queued || disposed) return;
-    queued = view.requestAnimationFrame(() => {
-      queued = 0; collect();
-      parent.postMessage({channel:COMMENT_CHANNEL,type:'anchors',anchors:Array.from(nodes,([id,el])=>anchor(id,el))},'*');
-    });
+    queued = view.requestAnimationFrame(scanNow);
   }
   function target(event: Event): [string,HTMLElement] | undefined {
     if (!(event.target instanceof view.Element)) return;
@@ -60,14 +62,14 @@ export function installCommentBridge(view: Window & typeof globalThis = window) 
   const click = (e: Event) => { if(!mode)return;const entry=target(e);if(!entry)return;e.preventDefault();e.stopImmediatePropagation();parent.postMessage({channel:COMMENT_CHANNEL,type:'select',anchor:anchor(...entry)},'*'); };
   const message = (e: MessageEvent) => {
     if(e.source !== parent || !e.data || e.data.channel !== COMMENT_HOST_CHANNEL) return;
-    if(e.data.type === 'mode') {mode=e.data.enabled===true;doc.documentElement.toggleAttribute('data-artifact-comment-mode',mode);if(!mode)clear();send();}
-    if(e.data.type === 'rescan') send();
+    if(e.data.type === 'mode') {mode=e.data.enabled===true;doc.documentElement.toggleAttribute('data-artifact-comment-mode',mode);if(!mode)clear();scanNow();}
+    if(e.data.type === 'rescan') scanNow();
     if(e.data.type === 'focus' && typeof e.data.id === 'string') {const el=nodes.get(e.data.id);if(el){clear();hover=el;el.setAttribute('data-artifact-comment-hover','');el.scrollIntoView({block:'center',behavior:'smooth'});}}
   };
   const style = doc.createElement('style');style.dataset.artifactCommentUi='';style.textContent='[data-artifact-comment-mode] :is(h1,h2,h3,h4,p,li,table,figure,blockquote,pre,section,article,[data-commentable],[data-artifact-key]){cursor:crosshair}[data-artifact-comment-hover]{outline:2px solid var(--ss-primary,#805416)!important;outline-offset:3px;scroll-margin:80px}';
   (doc.head??doc.documentElement).appendChild(style);
   doc.addEventListener('keydown',keydown);doc.addEventListener('pointermove',move);doc.addEventListener('click',click,true);view.addEventListener('message',message);view.addEventListener('scroll',send,true);view.addEventListener('resize',send);
   const observer=new view.MutationObserver(send);observer.observe(doc.documentElement,{childList:true,subtree:true,characterData:true});
-  if(doc.readyState==='loading')doc.addEventListener('DOMContentLoaded',send,{once:true});else send();
-  return {dispose(){disposed=true;view.cancelAnimationFrame(queued);observer.disconnect();clear();style.remove();doc.documentElement.removeAttribute('data-artifact-comment-mode');doc.removeEventListener('DOMContentLoaded',send);doc.removeEventListener('keydown',keydown);doc.removeEventListener('pointermove',move);doc.removeEventListener('click',click,true);view.removeEventListener('message',message);view.removeEventListener('scroll',send,true);view.removeEventListener('resize',send);}};
+  if(doc.readyState==='loading')doc.addEventListener('DOMContentLoaded',scanNow,{once:true});else scanNow();
+  return {dispose(){disposed=true;view.cancelAnimationFrame(queued);observer.disconnect();clear();style.remove();doc.documentElement.removeAttribute('data-artifact-comment-mode');doc.removeEventListener('DOMContentLoaded',scanNow);doc.removeEventListener('keydown',keydown);doc.removeEventListener('pointermove',move);doc.removeEventListener('click',click,true);view.removeEventListener('message',message);view.removeEventListener('scroll',send,true);view.removeEventListener('resize',send);}};
 }
