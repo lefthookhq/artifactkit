@@ -17,7 +17,7 @@ day one of any self-hosted build:
 
 ```
         ┌───────────────────────────────────────────────────────────┐
-        │ driving adapters: http handler, (next) MCP tools, CLI     │
+        │ driving adapters: http handler · MCP tools · CLI          │
         └───────────────────────────┬───────────────────────────────┘
                                     │ calls
         ┌───────────────────────────▼───────────────────────────────┐
@@ -35,7 +35,7 @@ day one of any self-hosted build:
                                            └────────┬───────────────┘
                                                     │ implemented by
         ┌───────────────────────────────────────────▼───────────────┐
-        │ driven adapters: memory · fs · (next) postgres · netlify  │
+        │ driven adapters: memory · fs · KV · Postgres · Supabase    │
         └───────────────────────────────────────────────────────────┘
 ```
 
@@ -104,7 +104,11 @@ read-modify-write runs inside the optional `Lock` port.
 built from the same `Limits` the validator used. The HTTP adapter adds `no-store` for staff views and
 a 60-second private cache for share links, so revocation takes effect within a minute.
 
-## Postgres adapter (next)
+## Postgres adapter
+
+The Postgres adapter is implemented in `src/adapters/postgres/`. The SQL below is a
+conceptual excerpt; use the adapter’s exported `SCHEMA_SQL` or returned `schema`
+for its complete current schema, including state and activity tables.
 
 ```sql
 create table artifacts (

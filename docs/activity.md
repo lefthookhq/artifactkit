@@ -51,8 +51,13 @@ A downstream failure is caught and reported through `onDownstreamError`, never p
 having a bad afternoon must not fail somebody's publish. A **log** failure does reject — that one lost
 data.
 
+## Webhook delivery
+
+Webhook subscriptions, signed delivery and retries are implemented. Wire the event log and
+webhook service into your host and explicitly run the delivery drain; a configured event log
+alone does not deliver notifications. See [Webhooks](webhooks.md) for the sender port,
+signature verification, retries and receiver deduplication.
+
 ## Not yet
 
-- Webhook delivery (ADR 0003 phase 3). The outbox this reads is what a sender drains, and the
-  delivery is a port so Svix/Hookdeck can replace the in-process sender.
 - Server-Sent Events. The cursor is the contract; SSE is only a transport for it.
