@@ -12,6 +12,7 @@ import { ERROR_PAGE_CSP } from '../domain/policy/csp.ts';
 import { ARTIFACT_ID_PATTERN } from '../domain/artifact/artifact.ts';
 import { createInProcessRateLimit } from '../adapters/memory/rate-limit.ts';
 import { GATE_CSP, renderGatePage } from './gate-page.ts';
+import { HOME_CSP, renderHomePage } from './home-page.ts';
 import type { AnalyticsSink, LeadStore, RateLimiter } from '../ports/index.ts';
 
 /**
@@ -31,6 +32,26 @@ export interface GateOptions {
   readonly limiter?: RateLimiter;
 }
 
+/**
+ * The root page. Off unless configured: `home: {}` turns it on, `enabled: false` turns it back off,
+ * and omitting `home` leaves `GET /` exactly as it was. Every link is configuration with a public
+ * default, because this is a shared kit and no deployment may be named in it.
+ */
+export interface HomeOptions {
+  /** `false` restores the old 404. Any other value (or omitting it) serves the page. */
+  readonly enabled?: boolean;
+  /** The deployment's name. Absent means the page says "artifacts" generically. */
+  readonly brand?: string;
+  /** Where a reader signs in. The one option every deployment should set. */
+  readonly signInUrl?: string;
+  /** Optional second link, for a reader who already has an account. */
+  readonly dashboardUrl?: string;
+  /** Defaults to the project's own documentation at https://artifactkit.dev. */
+  readonly docsUrl?: string;
+  /** Optional address rendered as a mailto link. */
+  readonly supportEmail?: string;
+}
+
 export interface HandlerOptions {
   readonly deps: Deps;
   /** Only requests addressed to this host are served. Empty string disables the check (tests, demo). */
@@ -41,6 +62,8 @@ export interface HandlerOptions {
   readonly nowSeconds?: () => number;
   /** Opt-in email capture in front of share links. Omitted = the old behaviour, exactly. */
   readonly gate?: GateOptions;
+  /** Opt-in lost-and-found page at `/`. Omitted = the old 404, exactly. */
+  readonly home?: HomeOptions;
 }
 
 const COMMON: Record<string, string> = {
@@ -55,6 +78,8 @@ const MAX_FORM_BYTES = 4096;
 export function createArtifactHandler(options: HandlerOptions): (request: Request) => Promise<Response> {
   const nowSeconds = options.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
   const gate = options.gate;
+  // `home: {}` enables the page; `home: { enabled: false }` (or no `home`) is the old 404.
+  const home = options.home && options.home.enabled !== false ? options.home : undefined;
 
   // Created once per handler, so the windows outlive a request. Two budgets: the reader's, which is
   // the one that stops a script working through a list, and the artifact's, which is the blunt cap.
@@ -81,6 +106,18 @@ export function createArtifactHandler(options: HandlerOptions): (request: Reques
     }
 
     try {
+      if (home && url.pathname === '/') {
+        return homePage(
+          renderHomePage({
+            ...(home.brand !== undefined ? { brand: home.brand } : {}),
+            ...(home.signInUrl !== undefined ? { signInUrl: home.signInUrl } : {}),
+            ...(home.dashboardUrl !== undefined ? { dashboardUrl: home.dashboardUrl } : {}),
+            ...(home.docsUrl !== undefined ? { docsUrl: home.docsUrl } : {}),
+            ...(home.supportEmail !== undefined ? { supportEmail: home.supportEmail } : {}),
+          }),
+          method,
+        );
+      }
       if (share?.[1] && SHARE_TOKEN.test(share[1])) {
         if (gate?.enabled) {
           const target = await resolveGateTarget(options.deps, share[1]);
@@ -252,6 +289,20 @@ async function readForm(request: Request): Promise<Record<string, unknown> | nul
   }
   const params = new URLSearchParams(raw);
   return { email: params.get('email') ?? undefined, website: params.get('website') ?? undefined };
+}
+
+/** The home page: ours, on our origin, cacheable for a few minutes, never framed. */
+function homePage(html: string, method: string): Response {
+  return new Response(method === 'HEAD' ? null : html, {
+    status: 200,
+    headers: {
+      ...COMMON,
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy': HOME_CSP,
+      'Cache-Control': 'public, max-age=300',
+      'X-Frame-Options': 'DENY',
+    },
+  });
 }
 
 /** The gate's own document: ours, on our origin, so no sandbox — and never cached. */

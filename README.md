@@ -35,6 +35,9 @@ npm run demo      # http://localhost:8788 — publish, share, serve, no cloud ac
 - **A share link is a capability, not a login.** 43 random characters, revocable, rotatable, and it
   serves the current version without cookies.
 - **Staff views are short-lived.** An HMAC view token scoped to one artifact id, valid for minutes.
+- **`GET /` can be a lost-and-found page.** Opt in with `home: { signInUrl }`: it tells a reader
+  what this host is, how a share link works, and where to sign in. Off by default — see
+  [`docs/home.md`](docs/home.md).
 
 ## Layout
 
