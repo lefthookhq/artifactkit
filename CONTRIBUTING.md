@@ -9,10 +9,22 @@ contract", not "more features".
 npm ci
 npm run typecheck     # separate from the tests on purpose
 npm test
+npm run test:package  # build, pack and install: public JS/type exports and CLI
 ```
 
 Both, always. The test runner strips types and executes them, so a green suite can sit on top of a
 red typecheck.
+
+Use Node from `.nvmrc` and npm 12.2.3. `package-lock.json` is the only lockfile.
+Add a Changeset for public changes with `npm run changeset`, selecting `@artifactkit/core`.
+Read [the release runbook](docs/releases.md) for first publication, version PRs, approvals,
+latest/next channels, agent responsibilities and recovery. Publishing remains disabled until setup
+is verified; merging a version PR does not publish.
+
+New modules usually belong in the existing package. Propose a separate package only when its
+dependencies, owners or release cadence justify an independent boundary. Include exports/types,
+files, README/license, dependency ranges and packed consumer tests. Keep an unapproved new
+workspace package private: Changesets can otherwise discover and publish it incidentally.
 
 ## Where things go
 

@@ -76,7 +76,7 @@ pretending, because a silent last-write-wins is exactly the bug the caller was t
 
 ```ts
 // chrome side
-import { createStorageHost } from 'artifactkit/browser/host';
+import { createStorageHost } from '@artifactkit/core/browser/host';
 
 const host = createStorageHost({
   frame: () => iframe.contentWindow,
@@ -87,7 +87,7 @@ window.addEventListener('message', host.onMessage);
 
 ```ts
 // page side — usually inlined into the artifact by the publisher
-import { installStorageBridge } from 'artifactkit/browser/bridge';
+import { installStorageBridge } from '@artifactkit/core/browser/bridge';
 const { storage } = installStorageBridge();
 globalThis.artifactkit = { storage };
 ```

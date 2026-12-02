@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/artifactkit"><img alt="npm" src="https://img.shields.io/npm/v/artifactkit?color=FF5E00&labelColor=141413"></a>
+  <a href="https://www.npmjs.com/package/@artifactkit/core"><img alt="npm" src="https://img.shields.io/npm/v/@artifactkit/core?color=FF5E00&labelColor=141413"></a>
   <a href="https://github.com/lefthookhq/artifactkit/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/lefthookhq/artifactkit/actions/workflows/ci.yml/badge.svg"></a>
   <img alt="license" src="https://img.shields.io/badge/license-MIT-6B6862?labelColor=141413">
 </p>
@@ -188,7 +188,7 @@ failures. Delivery is a port: `createInProcessSender()` by default,
 - **MCP** — seven tools, mountable in any MCP server (below).
 - **REST** — the same use cases behind `/api/artifacts`, documented by an OpenAPI 3.1 document at
   `/openapi.json` and rendered with Scalar at `/docs`. `npm run openapi` writes `docs/openapi.json`.
-- **CLI** — `npx artifactkit publish ./q1.html --title "Q1 plan"`, plus `list`, `get`, `edit`,
+- **CLI** — `npx --package=@artifactkit/core artifactkit publish ./q1.html --title "Q1 plan"`, plus `list`, `get`, `edit`,
   `share`, `unshare`, `rm`. Point it anywhere with `ARTIFACTKIT_URL` + `ARTIFACTKIT_TOKEN`.
 
 ## MCP
@@ -222,16 +222,21 @@ records "would you pay for hosted" votes from the landing page in `site/index.ht
 
 ## Releasing
 
-Changesets on `main`: add one with `npm run changeset`, merge, and the Release workflow opens a
-"Version Packages" PR; merging it publishes to npm with provenance signed by the workflow identity
-(configure trusted publishing for the package, or set `NPM_TOKEN`). No long-lived token in the repo,
-no manual `npm version`.
+The npm package is `@artifactkit/core`; its executable remains `artifactkit`.
+Changesets opens version PRs. Publication is a separate manual GitHub Actions workflow using npm
+trusted publishing (OIDC), provenance, and Sean's approval through the `npm-release` environment.
+`main` releases to `latest`; Changesets prereleases on `next` release to `next`.
 
 ```bash
-npm run changeset      # pick the bump, write one line for the changelog
-npm run build          # dist/ + .d.ts, imports rewritten to .js
-npm test               # the full suite
+npm run changeset      # choose @artifactkit/core, bump and changelog note
+npm run typecheck
+npm test
+npm run test:package   # actual packed install, public exports/types and CLI
 ```
+
+Publishing is disabled until scope ownership, first publication and trusted-publisher setup are
+verified. See [the release runbook](docs/releases.md) and [agent instructions](AGENTS.md).
+No npm publishing token is stored in Actions, and merging a version PR does not publish.
 
 ## Status
 

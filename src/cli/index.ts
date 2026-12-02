@@ -2,12 +2,12 @@
 /**
  * artifactkit CLI: the REST API with fewer keystrokes.
  *
- *   npx artifactkit publish ./report.html --title "Q1 plan"
- *   npx artifactkit list
- *   npx artifactkit get art_… --version 2 --out report.html
- *   npx artifactkit edit art_… --replace "TBD=March 14"
- *   npx artifactkit share art_… [--rotate]
- *   npx artifactkit rm art_…
+ *   npx --package=@artifactkit/core artifactkit publish ./report.html --title "Q1 plan"
+ *   npx --package=@artifactkit/core artifactkit list
+ *   npx --package=@artifactkit/core artifactkit get art_… --version 2 --out report.html
+ *   npx --package=@artifactkit/core artifactkit edit art_… --replace "TBD=March 14"
+ *   npx --package=@artifactkit/core artifactkit share art_… [--rotate]
+ *   npx --package=@artifactkit/core artifactkit rm art_…
  *
  * Environment: ARTIFACTKIT_URL (default http://localhost:8788), ARTIFACTKIT_TOKEN (bearer).
  */

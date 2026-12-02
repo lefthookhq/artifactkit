@@ -4,3 +4,5 @@ dist/
 .DS_Store
 .dev.vars
 .wrangler/
+release-pack/
+release-plan.json

@@ -1,5 +1,5 @@
 ---
-"artifactkit": minor
+"@artifactkit/core": minor
 ---
 
 Webhook subscriptions: signed, filtered, at-least-once deliveries of artifact and state events, with

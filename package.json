@@ -1,5 +1,5 @@
 {
-  "name": "artifactkit",
+  "name": "@artifactkit/core",
   "version": "0.1.0",
   "description": "Self-hosted HTML artifacts for agents: publish, version, share — with a hexagonal core you can extend.",
   "type": "module",
@@ -24,10 +24,12 @@
     "hexagonal"
   ],
   "engines": {
-    "node": ">=22"
+    "node": "^22.22.2 || ^24.15.0 || >=26",
+    "npm": ">=12.2.3"
   },
   "files": [
     "dist",
+    "src",
     "assets",
     "site",
     "README.md",
@@ -94,32 +96,62 @@
     "./adapters/telemetry": {
       "types": "./dist/adapters/telemetry/index.d.ts",
       "default": "./dist/adapters/telemetry/index.js"
+    },
+    "./browser/host": {
+      "types": "./dist/browser/host.d.ts",
+      "default": "./dist/browser/host.js"
+    },
+    "./browser/bridge": {
+      "types": "./dist/browser/bridge.d.ts",
+      "default": "./dist/browser/bridge.js"
+    },
+    "./adapters/runtime/web": {
+      "types": "./dist/adapters/runtime/web.d.ts",
+      "default": "./dist/adapters/runtime/web.js"
+    },
+    "./adapters/webhook/svix": {
+      "types": "./dist/adapters/webhook/svix.d.ts",
+      "default": "./dist/adapters/webhook/svix.js"
     }
   },
   "publishConfig": {
     "access": "public",
-    "provenance": true
+    "provenance": true,
+    "registry": "https://registry.npmjs.org"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "prepare": "npm run build",
     "prepublishOnly": "npm run build && npm test",
-    "release": "npm run build && changeset publish",
+    "release": "node scripts/release-policy.mjs --publish && changeset publish --no-git-tag --from-pack-dir release-pack",
     "changeset": "changeset",
     "openapi": "node --import tsx scripts/openapi.ts",
-    "test": "node --import tsx --test tests/*.test.ts",
+    "test": "node --import tsx --test tests/*.test.ts tests/release.test.mjs",
     "test:watch": "node --import tsx --test --watch tests/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "demo": "node --import tsx examples/memory-server.ts"
+    "demo": "node --import tsx examples/memory-server.ts",
+    "release:version": "changeset version && npm install --package-lock-only --ignore-scripts --no-audit --no-fund",
+    "release:plan": "changeset publish-plan",
+    "release:pack": "changeset pack",
+    "release:check": "node scripts/release-policy.mjs",
+    "release:verify": "node scripts/verify-publication.mjs",
+    "test:package": "npm run build && node scripts/check-package.mjs",
+    "test:release": "node --test tests/release.test.mjs"
   },
   "devDependencies": {
-    "@changesets/cli": "^3.1.0",
+    "@changesets/cli": "3.1.0",
     "@electric-sql/pglite": "^0.6.1",
     "@types/node": "^22.10.0",
     "@types/pg": "^8.23.1",
     "pg": "^8.23.1",
     "tsx": "^4.19.0",
     "typescript": "^5.7.0",
-    "wrangler": "^4.169.0"
+    "wrangler": "4.170.0"
+  },
+  "packageManager": "npm@12.2.3",
+  "overrides": {
+    "miniflare": {
+      "ws": "8.23.1"
+    }
   }
 }

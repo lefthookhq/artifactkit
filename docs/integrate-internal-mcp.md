@@ -38,9 +38,9 @@ story next to the app's other data.
 ```ts
 // apps/internal-mcp/src/artifacts/deps.ts  (new)
 import { Pool } from 'pg';
-import { createPostgresAdapter } from 'artifactkit/adapters/postgres';
-import { nodeRuntime } from 'artifactkit';
-import type { Deps } from 'artifactkit';
+import { createPostgresAdapter } from '@artifactkit/core/adapters/postgres';
+import { nodeRuntime } from '@artifactkit/core';
+import type { Deps } from '@artifactkit/core';
 
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 

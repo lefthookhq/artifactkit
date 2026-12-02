@@ -1,5 +1,5 @@
 ---
-"artifactkit": minor
+"@artifactkit/core": minor
 ---
 
 Artifact state: a `window.storage`-style key-value store a published page can use without network
