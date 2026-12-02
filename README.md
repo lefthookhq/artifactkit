@@ -253,3 +253,5 @@ MIT · © Left Hook
 ## Element comments and viewer chrome
 
 Enable automatic element selection with the host's `comments: true` serving option, then mount the optional framework-independent `@artifactkitdev/core/browser/comments` chrome in your trusted viewer. It provides a quiet top-right comment button, an on-demand drawer, replies/resolution, version-aware anchors and configurable document/mockup/presentation/sales-room defaults. No agent-authored instrumentation is needed. See [the integration guide](docs/comments.md) and run `npm run demo:comments` for a local example. Publishing permissions and credentials stay on the host.
+
+A source-checkout [presentation starter](docs/presentation-template.md) extracts stable slides, reveal steps and separate presenter data from the supplied InSite reference. Build it with `npm run example:presentation`; publish only its public HTML if desired.
