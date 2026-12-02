@@ -27,7 +27,10 @@ jobs:
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
-      - run: npm install --global npm@12.2.3 --ignore-scripts --no-audit --no-fund
+      - name: Install pinned npm without replacing the running CLI
+        run: |
+          npm install --prefix "$RUNNER_TEMP/artifactkit-npm" npm@12.2.3 --ignore-scripts --no-audit --no-fund
+          echo "$RUNNER_TEMP/artifactkit-npm/node_modules/.bin" >> "$GITHUB_PATH"
       - run: npm ci --ignore-scripts
       # Omitting `publish` makes this a version-only action. Approve CI on its PR if held.
       - uses: changesets/action@a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d # v1

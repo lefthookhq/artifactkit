@@ -29,12 +29,14 @@ is `releases.md`. The separate MCP source assessment is `npm-mcp-assessment.md`.
 - Default workflow permissions changed from write to read. The combined Actions create/approve PR
   option remains enabled because Changesets uses it for PR creation; the workflow never approves PRs.
 - The implementation's real environment preflight succeeds against these settings.
+- Active ruleset `ArtifactKit release branches` requires PRs, both CI matrix checks and resolved
+  conversations on main/next; it blocks force pushes/deletion and has no bypass actors. It requires
+  zero PR approvals for sole-maintainer usability; Sean's release environment approval is mandatory.
 - `RELEASE_ENABLED` remains unset. No publish workflow was dispatched.
 
 ## Remaining activation work
 
-Review/merge the implementation, verify hosted Linux CI, and apply the branch protections/checks
-described in `releases.md`. Create `next` from the reviewed implementation with its own Changesets
+Review/merge the implementation and verify hosted Linux CI. Create `next` from the reviewed implementation with its own Changesets
 base branch and prerelease state. A signed-in human must verify scope ownership/availability and
 explicitly approve first package publication and npm trust configuration. Those registry operations
 were not performed. Actual OIDC publication, registry signatures/provenance and GitHub release

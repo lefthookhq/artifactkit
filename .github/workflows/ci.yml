@@ -28,7 +28,10 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           package-manager-cache: false
-      - run: npm install --global npm@12.2.3 --ignore-scripts --no-audit --no-fund
+      - name: Install pinned npm without replacing the running CLI
+        run: |
+          npm install --prefix "$RUNNER_TEMP/artifactkit-npm" npm@12.2.3 --ignore-scripts --no-audit --no-fund
+          echo "$RUNNER_TEMP/artifactkit-npm/node_modules/.bin" >> "$GITHUB_PATH"
       - run: npm ci --ignore-scripts
       - run: npm run typecheck
       - run: npm test

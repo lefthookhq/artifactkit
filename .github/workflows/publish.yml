@@ -64,7 +64,10 @@ jobs:
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
-      - run: npm install --global npm@12.2.3 --ignore-scripts --no-audit --no-fund
+      - name: Install pinned npm without replacing the running CLI
+        run: |
+          npm install --prefix "$RUNNER_TEMP/artifactkit-npm" npm@12.2.3 --ignore-scripts --no-audit --no-fund
+          echo "$RUNNER_TEMP/artifactkit-npm/node_modules/.bin" >> "$GITHUB_PATH"
       - run: npm ci --ignore-scripts
       - run: npm run release:check
       - run: npm run typecheck
@@ -117,7 +120,10 @@ jobs:
           node scripts/check-release-environment.mjs
           git fetch origin "${GITHUB_REF#refs/heads/}"
           test "$(git rev-parse FETCH_HEAD)" = "$RELEASE_SHA"
-      - run: npm install --global npm@12.2.3 --ignore-scripts --no-audit --no-fund
+      - name: Install pinned npm without replacing the running CLI
+        run: |
+          npm install --prefix "$RUNNER_TEMP/artifactkit-npm" npm@12.2.3 --ignore-scripts --no-audit --no-fund
+          echo "$RUNNER_TEMP/artifactkit-npm/node_modules/.bin" >> "$GITHUB_PATH"
       - run: npm ci --ignore-scripts
       # Do not rebuild the approved artifact. No npm token or registry auth template.
       - name: Publish the approved tarball with OIDC and provenance

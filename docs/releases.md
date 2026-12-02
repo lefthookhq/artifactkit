@@ -3,6 +3,7 @@
 ArtifactKit ships one public MIT package, `@artifactkit/core`, with the `artifactkit` executable.
 Source modules and adapters remain in this repository. npm is the only package manager;
 `package-lock.json` is authoritative. Use Node from `.nvmrc` and npm 12.2.3 (`packageManager`).
+CI installs the pinned npm CLI in an isolated runner-temporary prefix, avoiding in-place npm upgrades.
 There are no dependencies on Left Hook or Frigg services in the release system.
 
 ## Release path
