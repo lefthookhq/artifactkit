@@ -33,7 +33,12 @@ export function renderHomePage(input: HomePageInput): string {
   const dashboard = input.dashboardUrl?.trim() || undefined;
   const support = input.supportEmail?.trim() || undefined;
 
-  const lockup = brand ? `${name} <span class="kind">artifacts</span>` : name;
+  // The two-word lockup (docs/brand.md) is `brand` + the kind. A deployment that already names the
+  // kind — "Left Hook artifacts" — must not render it twice.
+  const named = brand ?? '';
+  const lockup = brand
+    ? `${name}${/artifacts$/i.test(named.trim()) ? '' : ' <span class="kind">artifacts</span>'}`
+    : name;
   const signInButton = signIn ? `<a class="cta" href="${escape(signIn)}">Sign in</a>` : '';
   const signInHint = signIn
     ? '<p>Sign in from the top right of this page to publish, update and share your own.</p>'

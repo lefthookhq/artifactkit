@@ -177,3 +177,13 @@ test('createApp threads the home options through to the artifacts handler', asyn
   assert.equal(response.status, 200);
   assert.ok((await response.text()).includes(`href="${SIGN_IN}"`));
 });
+
+test('a brand that already names the kind is not rendered twice', async () => {
+  const { handler } = await setup({ brand: 'Left Hook artifacts' });
+  const html = await (await handler(get('/', HOST))).text();
+
+  assert.equal((html.match(/Left Hook artifacts/g) ?? []).length > 0, true);
+  // The lockup must not append its own "artifacts" span on top of a brand that already says it.
+  assert.equal(html.includes('class="kind"'), false);
+  assert.equal((html.match(/artifacts<\/p>/g) ?? []).length, 1);
+});
