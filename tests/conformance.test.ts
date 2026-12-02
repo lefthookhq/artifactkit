@@ -96,11 +96,20 @@ for (const [name, make] of adapters) {
       (error: any) => error.code === 'not_found',
     );
 
-    await unshareArtifact(deps, { id: meta.id, by: 'sean' });
+    const unshared = await unshareArtifact(deps, { id: meta.id, by: 'sean' });
+    assert.equal(unshared.shareToken, null);
+    assert.equal((await getArtifact(deps, meta.id)).meta.shareToken, null, 'unshare persists cleared metadata');
     await assert.rejects(
       () => serveArtifact(deps, { kind: 'share', token: rotated.token }, { frameAncestors: [], nowSeconds: 0, viewTokenTtl: 0 }),
       (error: any) => error.code === 'not_found',
     );
+    const reshared = await shareArtifact(deps, { id: meta.id, by: 'sean' });
+    assert.notEqual(reshared.token, rotated.token, 'ordinary re-share must mint a fresh token');
+    assert.equal(await deps.store.resolveShare(reshared.token), meta.id);
+    const servedAgain = await serveArtifact(deps, { kind: 'share', token: reshared.token }, {
+      frameAncestors: [], nowSeconds: 0, viewTokenTtl: 0,
+    });
+    assert.equal(servedAgain.html, PAGE);
   });
 
   test(`[${name}] list is per owner, newest first; delete removes bodies too`, async () => {

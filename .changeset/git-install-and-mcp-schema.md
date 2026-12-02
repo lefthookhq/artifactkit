@@ -9,3 +9,5 @@ committed with metadata). Installing from git now builds `dist/` (`prepare` scri
 
 The optional `ArtifactStore.putWithBodies` commit keeps concurrent Supabase updates paired with their
 operation-owned HTML; metadata-only writes cannot flush staged content, and reads expose committed bodies only.
+
+Unsharing now persists the cleared share token, allowing a subsequent ordinary share to mint a working link.

@@ -107,13 +107,15 @@ export async function shareArtifact(deps: Deps, input: { id: string; by: string;
 }
 
 export async function unshareArtifact(deps: Deps, input: { id: string; by: string }): Promise<ArtifactMeta> {
-  return mutate(deps, input.id, async (artifact) => {
+  const result = await mutate(deps, input.id, async (artifact) => {
     artifact.assertOwner(input.by);
     const previous = artifact.meta.shareToken;
     artifact.unshare({ by: input.by });
     if (previous) await deps.store.removeShare(previous);
-    return artifact.snapshot();
+    // Signal a metadata-only commit to mutate, while keeping this use case's public return shape.
+    return { meta: artifact.snapshot() };
   });
+  return result.meta;
 }
 
 export async function deleteArtifact(deps: Deps, input: { id: string; by: string }): Promise<{ bodiesDeleted: number }> {
