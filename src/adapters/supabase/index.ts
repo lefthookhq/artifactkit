@@ -19,7 +19,9 @@
 import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts';
 import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
 import { conflict } from '../../domain/errors.ts';
-import type { ArtifactStore, BodyStore, CommentStore, StateStore, AccessStore, LeadStore } from '../../ports/index.ts';
+import type { ArtifactStore, BodyStore, CommentStore, StateStore, AccessStore, LeadStore, AnalyticsStore } from '../../ports/index.ts';
+import { SUPABASE_ANALYTICS_SCHEMA_SQL } from './analytics-schema.ts';
+export { SUPABASE_ANALYTICS_SCHEMA_SQL } from './analytics-schema.ts';
 import { SUPABASE_COLLABORATION_SCHEMA_SQL } from './collaboration-schema.ts';
 export { SUPABASE_COLLABORATION_SCHEMA_SQL } from './collaboration-schema.ts';
 import { SUPABASE_SCHEMA_SQL } from './schema.ts';
@@ -45,6 +47,7 @@ export interface SupabaseAdapter {
   readonly state: StateStore;
   readonly access: AccessStore;
   readonly leads: LeadStore;
+  readonly analytics: AnalyticsStore;
   /** The idempotent migration: paste into a migration or the SQL editor. */
   readonly schema: string;
 }
@@ -233,8 +236,12 @@ export function createSupabaseAdapter(client: SupabaseLike): SupabaseAdapter {
     count: (id) => rpc('artifactkit_leads', { p_op: 'count', p_id: id }),
     prune: (before) => rpc('artifactkit_leads', { p_op: 'prune', p_before: before }),
   };
-  return { store, bodies, comments, state, access, leads,
-    schema: SUPABASE_SCHEMA_SQL + SUPABASE_COLLABORATION_SCHEMA_SQL };
+  const analytics: AnalyticsStore = {
+    async recordView(input) { await rpc('artifactkit_record_view', { p_view: input }); },
+    summaries: (ids) => rpc('artifactkit_analytics', { p_ids: ids }),
+  };
+  return { store, bodies, comments, state, access, leads, analytics,
+    schema: SUPABASE_SCHEMA_SQL + SUPABASE_COLLABORATION_SCHEMA_SQL + SUPABASE_ANALYTICS_SCHEMA_SQL };
 }
 
 type Row = {

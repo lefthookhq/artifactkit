@@ -253,6 +253,21 @@ fan-out for comments, notifications. Drafted and next, in that order.
 
 MIT · © Left Hook
 
+### Optional audience analytics
+
+`Deps.analytics` accepts an `AnalyticsStore`. Memory and Supabase adapters provide it; other
+adapters can implement the port independently. Supabase deployments apply the exported
+`SUPABASE_ANALYTICS_SCHEMA_SQL` after the base and collaboration schemas. No analytics are
+collected unless the port is wired. The HTTP handler records successful audience HTML GETs,
+excluding owner preview tokens, HEADs and errors. Signed guest claims may provide stable
+`visitId` and opaque `viewerKey`; otherwise the handler uses a browser cookie and a new visit ID.
+Duplicate visit IDs count once per artifact. Summaries return views, distinct viewers and live
+comment counts including replies across versions. Metrics failures do not break page delivery.
+
+These are estimated audience counts, without historical backfill or bot filtering. Hosts should
+explain cookie/account identity limitations, authorize summary access and own the analytics UI.
+The view table stores opaque identifiers, not raw emails or IPs; deletion cascades with the artifact.
+
 ## Element comments and viewer chrome
 
 Enable automatic element selection with the host's `comments: true` serving option, then mount the optional framework-independent `@artifactkitdev/core/browser/comments` chrome in your trusted viewer. It provides a quiet top-right comment button, an on-demand drawer, replies/resolution, version-aware anchors and configurable document/mockup/presentation/sales-room defaults. No agent-authored instrumentation is needed. See [the integration guide](docs/comments.md) and run `npm run demo:comments` for a local example. Publishing permissions and credentials stay on the host.

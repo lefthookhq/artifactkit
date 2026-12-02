@@ -241,3 +241,16 @@ export interface AccessStore {
   get(id: ArtifactId): Promise<{ settings: import('../domain/access.ts').AccessSettings; rev: number } | null>;
   put(id: ArtifactId, settings: import('../domain/access.ts').AccessSettings, expectRev: number | null): Promise<boolean>;
 }
+
+/** Audience-only aggregate analytics. Viewer keys are opaque deployment-derived identifiers. */
+export interface ArtifactAnalytics {
+  readonly views: number;
+  readonly uniqueViewers: number;
+  /** Current comments, including replies and resolved threads, across all HTML versions. */
+  readonly comments: number;
+}
+export interface AnalyticsStore {
+  recordView(input: { artifactId: ArtifactId; visitId: string; viewerKey: string; version: number; at: string }): Promise<void>;
+  /** Batch reads keep artifact libraries from making one query per row. */
+  summaries(ids: readonly ArtifactId[]): Promise<Record<string, ArtifactAnalytics>>;
+}

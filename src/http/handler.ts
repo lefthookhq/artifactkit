@@ -71,6 +71,17 @@ export function createArtifactHandler(options: HandlerOptions): (request: Reques
       if (host !== options.artifactsHost && url.hostname !== options.artifactsHost) return notFound();
     }
 
+    const browserCookie = 'ak_viewer';
+    const existingBrowser = cookieOf(request, browserCookie);
+    const browserId = existingBrowser && /^[A-Za-z0-9_-]{20,80}$/.test(existingBrowser) ? existingBrowser : options.deps.runtime.ids.shareToken();
+    let analytics: { viewerKey: string; visitId: string } | undefined;
+    try { analytics = options.deps.analytics ? {
+      viewerKey: (await options.deps.runtime.signer.sign(`analytics-browser:${browserId}`)).split('.').at(-1)!,
+      visitId: options.deps.runtime.ids.shareToken(),
+    } : undefined; } catch { /* Optional analytics must not prevent delivery. */ }
+    const analyticsCookie = analytics && browserId !== existingBrowser ? {
+      'Set-Cookie': `${browserCookie}=${browserId}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax${new URL(request.url).protocol === 'https:' ? '; Secure' : ''}`,
+    } : {};
     const method = request.method.toUpperCase();
     const url = new URL(request.url);
     const view = /^\/v\/([^/]+)\/?$/.exec(url.pathname);
@@ -111,13 +122,14 @@ export function createArtifactHandler(options: HandlerOptions): (request: Reques
           nowSeconds: nowSeconds(),
           viewTokenTtl: 0,
           recordView: method === 'GET',
+          ...(analytics ? { analytics } : {}),
         });
         return page(
           served.html,
           method,
           // A gated artifact must not be replayable from a cache after the pass expires.
           { ...served, frameAncestors: [], cacheControl: gate?.enabled ? 'private, no-store' : served.cacheControl },
-          gate?.enabled ? { Vary: 'Cookie' } : {},
+          { ...(gate?.enabled ? { Vary: 'Cookie' } : {}), ...analyticsCookie },
         );
       }
       if (view?.[1] && ARTIFACT_ID_PATTERN.test(view[1])) {
@@ -134,9 +146,10 @@ export function createArtifactHandler(options: HandlerOptions): (request: Reques
             // conditional 304 (should this handler grow one) asks for nothing at all: counting either
             // would report one visit twice.
             recordView: method === 'GET',
+            ...(analytics ? { analytics } : {}),
           },
         );
-        return page(options.comments ? withCommentPicker(served.html) : served.html, method, served);
+        return page(options.comments ? withCommentPicker(served.html) : served.html, method, served, analyticsCookie);
       }
       return notFound();
     } catch (error) {

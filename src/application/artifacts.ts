@@ -8,7 +8,7 @@ import { DomainError, conflict, forbidden, notFound, invalid, type DomainErrorCo
 import { DEFAULT_LIMITS, type Limits } from '../domain/policy/contract.ts';
 import { accessFor, DEFAULT_ACCESS } from '../domain/access.ts';
 import { artifactCsp } from '../domain/policy/csp.ts';
-import type { ArtifactStore, BodyStore, CommentStore, Runtime, StateStore, AccessStore, LeadStore } from '../ports/index.ts';
+import type { ArtifactStore, BodyStore, CommentStore, Runtime, StateStore, AccessStore, LeadStore, AnalyticsStore } from '../ports/index.ts';
 
 export interface Deps {
   readonly store: ArtifactStore;
@@ -18,6 +18,7 @@ export interface Deps {
   readonly state?: StateStore;
   readonly access?: AccessStore;
   readonly leads?: LeadStore;
+  readonly analytics?: AnalyticsStore;
   /** Optional: webhook subscriptions. Absent means the deployment has no webhook routes. */
   readonly webhooks?: {
     create(input: { ownerId: string; url: string; kinds?: unknown; artifactIds?: unknown }): Promise<unknown>;
@@ -155,7 +156,7 @@ export interface ViewTokenClaims {
   readonly id: string;
   readonly exp: number;
   /** Guest frames are tied to the current link and policy revision. */
-  readonly share?: { token: string; accessRev: number | null };
+  readonly share?: { token: string; accessRev: number | null; viewerKey?: string; visitId?: string };
 }
 
 export const viewTokenPayload = (claims: ViewTokenClaims): string => claims.share
@@ -183,6 +184,7 @@ export async function serveArtifact(
      * turns one visit into two. Default: true.
      */
     readonly recordView?: boolean;
+    readonly analytics?: { viewerKey: string; visitId: string };
   },
 ): Promise<ServedArtifact> {
   const record = options.recordView !== false;
@@ -193,7 +195,7 @@ export async function serveArtifact(
     if (artifact.meta.shareToken !== request.token) throw notFound('Unknown or revoked share link');
     const access = (await deps.access?.get(artifact.id))?.settings ?? DEFAULT_ACCESS;
     if (!accessFor({ owner: artifact.owner, validLink: true, identity: {}, settings: access }).view) throw forbidden('Open this artifact in the authenticated viewer');
-    return served(deps, artifact, undefined, [], 'private, max-age=60', 'share', record);
+    return served(deps, artifact, undefined, [], deps.analytics ? 'private, no-store' : 'private, max-age=60', 'share', record, options.analytics);
   }
 
   const claims = await verifyViewToken(deps, request.token);
@@ -205,7 +207,7 @@ export async function serveArtifact(
     const policy = await deps.access?.get(artifact.id);
     if (artifact.meta.shareToken !== claims.share.token || await deps.store.resolveShare(claims.share.token) !== artifact.id || (policy?.rev ?? null) !== claims.share.accessRev) throw forbidden('This share link or its permissions changed; reload the viewer');
   }
-  return served(deps, artifact, request.version, options.frameAncestors, 'private, no-store', 'staff', record);
+  return served(deps, artifact, request.version, options.frameAncestors, 'private, no-store', claims.share ? 'share' : 'staff', record, claims.share ? { viewerKey: claims.share.viewerKey ?? options.analytics?.viewerKey ?? '', visitId: claims.share.visitId ?? options.analytics?.visitId ?? '' } : undefined);
 }
 
 async function served(
@@ -216,10 +218,15 @@ async function served(
   cacheControl: string,
   channel: 'share' | 'staff',
   record: boolean,
+  analytics?: { viewerKey: string; visitId: string },
 ): Promise<ServedArtifact> {
   // Resolve the body first: an unknown `?v=` is a 404, not a view of something that was never served.
   const html = artifact.htmlAt(version);
   const servedVersion = version ?? artifact.version;
+  if (record && channel === 'share' && analytics?.viewerKey && analytics.visitId && deps.analytics) {
+    try { await deps.analytics.recordView({ artifactId: artifact.id, version: servedVersion, at: deps.runtime.now().toISOString(), ...analytics }); }
+    catch { /* Metrics must never prevent an authorized artifact from opening. */ }
+  }
   if (record) await recordView(deps, artifact.meta.id, servedVersion, channel);
   return {
     html,
@@ -259,6 +266,8 @@ async function verifyViewToken(deps: Deps, token: string | null): Promise<ViewTo
   try {
     const share = JSON.parse(Buffer.from(encoded, 'base64url').toString());
     if (typeof share.token !== 'string' || !(share.accessRev === null || Number.isInteger(share.accessRev))) return null;
+    if (share.viewerKey !== undefined && (typeof share.viewerKey !== 'string' || share.viewerKey.length > 200)) return null;
+    if (share.visitId !== undefined && (typeof share.visitId !== 'string' || share.visitId.length > 128)) return null;
     return { id, exp: Number(exp), share };
   } catch { return null; }
 }

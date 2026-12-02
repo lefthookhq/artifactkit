@@ -332,6 +332,8 @@ notify pgrst, 'reload schema';
 
 /** The RPC names the adapter calls, for tests and for anyone auditing what it can reach. */
 export const SUPABASE_RPC_NAMES = [
+  'artifactkit_record_view',
+  'artifactkit_analytics',
   'artifactkit_state',
   'artifactkit_access',
   'artifactkit_leads',
