@@ -6,8 +6,9 @@
 import { Artifact, asArtifactId, bodyKey, type ArtifactMeta } from '../domain/artifact/artifact.ts';
 import { DomainError, conflict, forbidden, notFound, invalid, type DomainErrorCode } from '../domain/errors.ts';
 import { DEFAULT_LIMITS, type Limits } from '../domain/policy/contract.ts';
+import { accessFor, DEFAULT_ACCESS } from '../domain/access.ts';
 import { artifactCsp } from '../domain/policy/csp.ts';
-import type { ArtifactStore, BodyStore, CommentStore, Runtime, StateStore } from '../ports/index.ts';
+import type { ArtifactStore, BodyStore, CommentStore, Runtime, StateStore, AccessStore, LeadStore } from '../ports/index.ts';
 
 export interface Deps {
   readonly store: ArtifactStore;
@@ -15,6 +16,8 @@ export interface Deps {
   readonly comments: CommentStore;
   /** Optional: a deployment without a state store simply has no artifact state routes. */
   readonly state?: StateStore;
+  readonly access?: AccessStore;
+  readonly leads?: LeadStore;
   /** Optional: webhook subscriptions. Absent means the deployment has no webhook routes. */
   readonly webhooks?: {
     create(input: { ownerId: string; url: string; kinds?: unknown; artifactIds?: unknown }): Promise<unknown>;
@@ -59,6 +62,8 @@ export interface UpdateArtifactInput {
   readonly id: string;
   readonly by: string;
   readonly expectedVersion: number;
+  /** Verified by the embedding application; token is rechecked here on every edit. */
+  readonly editor?: { identity: import('../domain/access.ts').AccessIdentity; token: string };
   readonly html?: string;
   readonly edits?: readonly { readonly oldStr: string; readonly newStr: string }[];
   readonly title?: string;
@@ -70,8 +75,16 @@ export async function updateArtifact(deps: Deps, input: UpdateArtifactInput): Pr
     throw invalid(`At most ${limitsOf(deps).maxEdits} edits per update`);
   }
   return mutate(deps, input.id, async (artifact) => {
-    artifact.assertOwner(input.by);
+    let editorAuthorized = false;
+    if (input.editor && deps.access) {
+      const { identity, token } = input.editor;
+      if (identity.id !== input.by) throw forbidden('Editor identity does not match the caller');
+      const settings = (await deps.access.get(artifact.id))?.settings ?? DEFAULT_ACCESS;
+      editorAuthorized = accessFor({ owner: artifact.owner, validLink: artifact.meta.shareToken === token && await deps.store.resolveShare(token) === artifact.id, identity, settings }).edit;
+    }
+    if (!editorAuthorized) artifact.assertOwner(input.by);
     artifact.update({
+      editorAuthorized,
       expectedVersion: input.expectedVersion,
       by: input.by,
       now: deps.runtime.now(),
@@ -122,6 +135,7 @@ export async function deleteArtifact(deps: Deps, input: { id: string; by: string
   return mutate(deps, input.id, async (artifact) => {
     artifact.assertOwner(input.by);
     if (artifact.meta.shareToken) await deps.store.removeShare(artifact.meta.shareToken);
+    await deps.state?.removeArtifact?.(artifact.id);
     await deps.store.remove(artifact.id);
     const bodiesDeleted = await deps.bodies.removeArtifact(artifact.id);
     return { bodiesDeleted };
@@ -140,9 +154,13 @@ export interface ServedArtifact {
 export interface ViewTokenClaims {
   readonly id: string;
   readonly exp: number;
+  /** Guest frames are tied to the current link and policy revision. */
+  readonly share?: { token: string; accessRev: number | null };
 }
 
-export const viewTokenPayload = (claims: ViewTokenClaims): string => `v1.${claims.id}.${claims.exp}`;
+export const viewTokenPayload = (claims: ViewTokenClaims): string => claims.share
+  ? `v2.${claims.id}.${claims.exp}.${Buffer.from(JSON.stringify(claims.share)).toString('base64url')}`
+  : `v1.${claims.id}.${claims.exp}`;
 
 export async function mintViewToken(deps: Deps, claims: ViewTokenClaims): Promise<string> {
   return deps.runtime.signer.sign(viewTokenPayload(claims));
@@ -173,6 +191,8 @@ export async function serveArtifact(
     if (!id) throw notFound('Unknown or revoked share link');
     const artifact = await load(deps, id);
     if (artifact.meta.shareToken !== request.token) throw notFound('Unknown or revoked share link');
+    const access = (await deps.access?.get(artifact.id))?.settings ?? DEFAULT_ACCESS;
+    if (!accessFor({ owner: artifact.owner, validLink: true, identity: {}, settings: access }).view) throw forbidden('Open this artifact in the authenticated viewer');
     return served(deps, artifact, undefined, [], 'private, max-age=60', 'share', record);
   }
 
@@ -181,6 +201,10 @@ export async function serveArtifact(
     throw forbidden('This view link is not valid or has expired; reload the artifact page');
   }
   const artifact = await load(deps, request.id);
+  if (claims.share) {
+    const policy = await deps.access?.get(artifact.id);
+    if (artifact.meta.shareToken !== claims.share.token || await deps.store.resolveShare(claims.share.token) !== artifact.id || (policy?.rev ?? null) !== claims.share.accessRev) throw forbidden('This share link or its permissions changed; reload the viewer');
+  }
   return served(deps, artifact, request.version, options.frameAncestors, 'private, no-store', 'staff', record);
 }
 
@@ -228,9 +252,15 @@ async function verifyViewToken(deps: Deps, token: string | null): Promise<ViewTo
   if (!payload || !signature) return null;
   const ok = await deps.runtime.signer.verify(payload, signature);
   if (!ok) return null;
-  const [, id, exp] = payload.split('.');
-  if (!id || !exp || !/^\d{1,12}$/.test(exp)) return null;
-  return { id, exp: Number(exp) };
+  const [version, id, exp, encoded, extra] = payload.split('.');
+  if (!id || !exp || !/^\d{1,12}$/.test(exp) || extra) return null;
+  if (version === 'v1' && !encoded) return { id, exp: Number(exp) };
+  if (version !== 'v2' || !encoded) return null;
+  try {
+    const share = JSON.parse(Buffer.from(encoded, 'base64url').toString());
+    if (typeof share.token !== 'string' || !(share.accessRev === null || Number.isInteger(share.accessRev))) return null;
+    return { id, exp: Number(exp), share };
+  } catch { return null; }
 }
 
 /* ── shared helpers ─────────────────────────────────────────────────────── */

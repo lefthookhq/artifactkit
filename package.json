@@ -116,6 +116,18 @@
     "./browser/comments": {
       "types": "./dist/browser/comments.d.ts",
       "default": "./dist/browser/comments.js"
+    },
+    "./browser/protocol": {
+      "types": "./dist/browser/protocol.d.ts",
+      "default": "./dist/browser/protocol.js"
+    },
+    "./application/state": {
+      "types": "./dist/application/state.d.ts",
+      "default": "./dist/application/state.js"
+    },
+    "./domain/access": {
+      "types": "./dist/domain/access.d.ts",
+      "default": "./dist/domain/access.js"
     }
   },
   "publishConfig": {

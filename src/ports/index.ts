@@ -65,6 +65,7 @@ export interface BodyStore {
  * do it; Cloudflare KV cannot).
  */
 export interface StateStore {
+  removeArtifact?(artifactId: ArtifactId): Promise<number>;
   get(artifactId: ArtifactId, scope: string, key: string): Promise<StateEntry | null>;
   put(entry: StateEntry): Promise<void>;
   /** CAS on `rev`. `expectRev: null` means "only if absent". False when it lost. */
@@ -121,6 +122,9 @@ export type Lock = <T>(key: string, fn: () => Promise<T>) => Promise<T>;
  * an address, the artifact it unblocked, its version at the time, and when.
  */
 export interface Lead {
+  /** Optional verification and consent evidence supplied by the host verification adapter. */
+  readonly verifiedAt?: string;
+  readonly consent?: string;
   readonly artifactId: ArtifactId;
   readonly email: string;
   readonly version: number;
@@ -231,3 +235,9 @@ export interface Runtime extends Clock {
 }
 
 export const NO_EVENTS: EventSink = { publish: async () => {} };
+
+/** Deployment policy is separate from HTML and inaccessible to an artifact's state bridge. */
+export interface AccessStore {
+  get(id: ArtifactId): Promise<{ settings: import('../domain/access.ts').AccessSettings; rev: number } | null>;
+  put(id: ArtifactId, settings: import('../domain/access.ts').AccessSettings, expectRev: number | null): Promise<boolean>;
+}

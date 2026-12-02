@@ -93,6 +93,8 @@ export interface CreateInput {
 }
 
 export interface UpdateInput {
+  /** Capability checked by the application layer, never taken from untrusted request data. */
+  readonly editorAuthorized?: boolean;
   readonly expectedVersion: number;
   readonly by: string;
   readonly now: Date;
@@ -180,7 +182,7 @@ export class Artifact {
    * an agent that got distracted never silently overwrites someone's edits.
    */
   update(input: UpdateInput): VersionEntry {
-    this.assertOwner(input.by);
+    if (!input.editorAuthorized) this.assertOwner(input.by);
     if (input.expectedVersion !== this.#state.version) {
       throw conflict('The artifact changed since it was read; re-read it and retry', {
         id: this.#state.id,

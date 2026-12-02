@@ -5,7 +5,7 @@
 
 import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts';
 import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
-import type { ArtifactStore, BodyStore, CommentStore, LeadStore, StateStore } from '../../ports/index.ts';
+import type { ArtifactStore, BodyStore, CommentStore, LeadStore, StateStore, AccessStore } from '../../ports/index.ts';
 import { createMemoryStateStore } from './state.ts';
 import { createMemoryEventLog } from './events.ts';
 import { createMemoryLeadStore } from './lead.ts';
@@ -16,6 +16,7 @@ export interface MemoryAdapter {
   readonly bodies: BodyStore;
   readonly comments: CommentStore;
   readonly state: StateStore;
+  readonly access: AccessStore;
   /** The email gate's list (ADR 0004). Unused unless a deployment enables the gate. */
   readonly leads: LeadStore;
   readonly events: ReturnType<typeof createMemoryEventLog>;
@@ -30,6 +31,16 @@ export function createMemoryAdapter(): MemoryAdapter {
   const threads = new Map<string, ThreadState>();
   const state = createMemoryStateStore();
   const events = createMemoryEventLog();
+  const accessRows = new Map<string, { settings: import('../../domain/access.ts').AccessSettings; rev: number }>();
+  const access: AccessStore = {
+    async get(id) { return structuredClone(accessRows.get(id) ?? null); },
+    async put(id, settings, expectRev) {
+      const current = accessRows.get(id);
+      if ((current?.rev ?? null) !== expectRev) return false;
+      accessRows.set(id, { settings: structuredClone(settings), rev: (current?.rev ?? 0) + 1 });
+      return true;
+    },
+  };
 
   const store: ArtifactStore = {
     capabilities: { atomicConditionalWrite: true, consistentListings: true, transactionalBodies: false },
@@ -53,6 +64,7 @@ export function createMemoryAdapter(): MemoryAdapter {
     },
 
     async remove(id) {
+      accessRows.delete(id);
       metas.delete(id);
       for (const [token, owner] of shares) if (owner === id) shares.delete(token);
     },
@@ -108,5 +120,5 @@ export function createMemoryAdapter(): MemoryAdapter {
     },
   };
 
-  return { store, bodies: bodyStore, comments: commentStore, state, leads: createMemoryLeadStore(), events, inspect: { metas, bodies } };
+  return { store, bodies: bodyStore, comments: commentStore, state, access, leads: createMemoryLeadStore(), events, inspect: { metas, bodies } };
 }

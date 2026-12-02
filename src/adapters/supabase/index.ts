@@ -13,13 +13,15 @@
  * The core uses putWithBodies to attach each operation's bodies to its metadata, so concurrent
  * writes can safely share one adapter instance. The legacy low-level bodies.put + store.put
  * protocol is retained for sequential callers only; buffered bodies are never returned by reads.
- * State and event logs are not part of this adapter; leave `deps.state` unset and those routes are absent.
+ * State and access settings are opt-in through the additive collaboration migration. Event logs are not included.
  */
 
 import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts';
 import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
 import { conflict } from '../../domain/errors.ts';
-import type { ArtifactStore, BodyStore, CommentStore } from '../../ports/index.ts';
+import type { ArtifactStore, BodyStore, CommentStore, StateStore, AccessStore, LeadStore } from '../../ports/index.ts';
+import { SUPABASE_COLLABORATION_SCHEMA_SQL } from './collaboration-schema.ts';
+export { SUPABASE_COLLABORATION_SCHEMA_SQL } from './collaboration-schema.ts';
 import { SUPABASE_SCHEMA_SQL } from './schema.ts';
 
 export { SUPABASE_SCHEMA_SQL, SUPABASE_RPC_NAMES } from './schema.ts';
@@ -40,6 +42,9 @@ export interface SupabaseAdapter {
   readonly store: ArtifactStore;
   readonly bodies: BodyStore;
   readonly comments: CommentStore;
+  readonly state: StateStore;
+  readonly access: AccessStore;
+  readonly leads: LeadStore;
   /** The idempotent migration: paste into a migration or the SQL editor. */
   readonly schema: string;
 }
@@ -207,7 +212,29 @@ export function createSupabaseAdapter(client: SupabaseLike): SupabaseAdapter {
     },
   };
 
-  return { store, bodies, comments, schema: SUPABASE_SCHEMA_SQL };
+  const stateCall = <T>(op: string, id: string, scope = '', key = '', extra: Record<string, unknown> = {}) => rpc<T>('artifactkit_state', { p_op: op, p_id: id, p_scope: scope, p_key: key, ...extra });
+  const state: StateStore = {
+    get: (id, scope, key) => stateCall('get', id, scope, key),
+    list: (id, scope, prefix) => stateCall('list', id, scope, prefix),
+    usage: (id) => stateCall('usage', id),
+    remove: (id, scope, key) => stateCall('remove', id, scope, key),
+    removeArtifact: (id) => stateCall('removeArtifact', id),
+    async put(entry) { await stateCall('put', entry.artifactId, entry.scope, entry.key, { p_entry: entry }); },
+    putIfRev: (entry, rev) => stateCall('put', entry.artifactId, entry.scope, entry.key, { p_entry: entry, p_expect_rev: rev, p_conditional: true }),
+  };
+  const access: AccessStore = {
+    get: (id) => rpc('artifactkit_access', { p_id: id }),
+    put: (id, settings, rev) => rpc('artifactkit_access', { p_id: id, p_settings: settings, p_expect_rev: rev }),
+  };
+  const leads: LeadStore = {
+    capabilities: { dedupesEmail: true, consistentListings: true },
+    record: (lead) => rpc('artifactkit_leads', { p_op: 'record', p_id: lead.artifactId, p_lead: lead }),
+    list: (id) => rpc('artifactkit_leads', { p_op: 'list', p_id: id }),
+    count: (id) => rpc('artifactkit_leads', { p_op: 'count', p_id: id }),
+    prune: (before) => rpc('artifactkit_leads', { p_op: 'prune', p_before: before }),
+  };
+  return { store, bodies, comments, state, access, leads,
+    schema: SUPABASE_SCHEMA_SQL + SUPABASE_COLLABORATION_SCHEMA_SQL };
 }
 
 type Row = {

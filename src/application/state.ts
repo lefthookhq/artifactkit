@@ -121,7 +121,7 @@ export function createStateService(deps: StateDeps): StateService {
           },
         ]);
       }
-      return entry;
+      return await deps.state.get(artifactId, id, key) ?? entry;
     },
 
     async remove({ artifactId, scope, key, principal }) {
