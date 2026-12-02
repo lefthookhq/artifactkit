@@ -90,3 +90,15 @@ test('HEAD returns headers and no body', async () => {
   assert.equal(response.status, 200);
   assert.equal(await response.text(), '');
 });
+
+test('comment picker is opt-in on framed staff views, never on raw shares, without changing stored HTML or CSP', async () => {
+  const { deps, id } = await setup();
+  const handler = createArtifactHandler({ deps, comments: true, artifactsHost: HOST, frameAncestors: ['https://admin.example.com'], nowSeconds: () => 1_000_000 });
+  const token = await mintViewToken(deps, { id, exp: 1_000_300 });
+  const response = await handler(req(`/v/${id}?t=${encodeURIComponent(token)}`));
+  assert.match(await response.text(), /id="artifactkit-comment-picker"/);
+  assert.match(response.headers.get('content-security-policy')!, /connect-src 'none'/);
+  const shared = await shareArtifact(deps, { id, by: 'sean' });
+  assert.equal(await (await handler(req(`/s/${shared.token}`))).text(), PAGE);
+  assert.equal(await deps.bodies.get(`${id}/1`), PAGE);
+});

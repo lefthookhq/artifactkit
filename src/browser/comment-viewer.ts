@@ -1,0 +1,204 @@
+import { bindAnchor } from '../domain/anchor/binding.ts';
+import type { ThreadView } from '../application/comments.ts';
+import { createCommentHost } from './comment-host.ts';
+import type { CommentAnchor } from './comment-protocol.ts';
+import type { CommentClient } from './comment-client.ts';
+import { COMMENT_VIEWER_CSS } from './comment-styles.ts';
+
+export const COMMENT_EXPERIENCES = {
+  document: { title: 'Discussion', selection: true },
+  mockup: { title: 'Feedback', selection: true },
+  presentation: { title: 'Questions', selection: false },
+  'sales-room': { title: 'Questions', selection: true },
+} as const;
+export interface CommentViewerOptions {
+  frame: HTMLIFrameElement;
+  version: number;
+  client: CommentClient;
+  canComment: boolean;
+  canResolve?: (thread: ThreadView['thread']) => boolean;
+  experience?: keyof typeof COMMENT_EXPERIENCES;
+  title?: string;
+  selection?: boolean;
+  container?: HTMLElement;
+  /** Host nonce for strict style CSPs. Or set styles:false and supply your own shadow stylesheet. */
+  styleNonce?: string;
+  styles?: boolean;
+}
+/** Imperative, framework-independent chrome. Call destroy before replacing the artifact/version. */
+export function mountCommentViewer(options: CommentViewerOptions) {
+  if (!Number.isSafeInteger(options.version) || options.version < 1) throw new Error('A displayed artifact version is required');
+  const doc = options.frame.ownerDocument;
+  const win = doc.defaultView!;
+  const preset = COMMENT_EXPERIENCES[options.experience ?? 'document'];
+  const root = doc.createElement('div');
+  root.dataset.artifactkitComments = '';
+  const shadow = root.attachShadow({ mode: 'open' });
+  if (options.styles !== false) {
+    const style = doc.createElement('style');
+    if (options.styleNonce) style.nonce = options.styleNonce;
+    style.textContent = COMMENT_VIEWER_CSS; shadow.append(style);
+  }
+  const element = <K extends keyof HTMLElementTagNameMap>(tag: K, text = '', className = '') => {
+    const el = doc.createElement(tag); el.textContent = text; el.className = className; return el;
+  };
+  const button = (text: string, action: () => void, className = '') => {
+    const el = element('button', text, className); el.type = 'button'; el.addEventListener('click', action); return el;
+  };
+  const icon = (path: string) => {
+    const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg'); svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true');
+    const shape = doc.createElementNS(svg.namespaceURI, 'path'); shape.setAttribute('d', path); svg.append(shape); return svg;
+  };
+  let alive = true, opened = false, picking = false, busy = false, loading = true, error = '';
+  let canComment = options.canComment, anchors: readonly CommentAnchor[] = [], threads: readonly ThreadView[] = [];
+  let target: CommentAnchor | null = null, replyId: string | null = null, generation = 0, anchorSignature = '';
+  const drafts = new Map<string, string>();
+  const wasInert = options.frame.inert;
+  const mobile = win.matchMedia?.('(max-width: 600px)');
+  const key = () => replyId ? `reply:${replyId}` : target?.id ?? 'document';
+  const trigger = button('', () => { if (picking) cancelSelection(); else setOpen(!opened); }, 'trigger icon');
+  trigger.setAttribute('part', 'trigger'); trigger.setAttribute('aria-label', 'Comments'); trigger.setAttribute('aria-expanded', 'false');
+  trigger.append(icon('M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l-3 2V11.5A8.5 8.5 0 0 1 9.5 3h3a8.5 8.5 0 0 1 8.5 8.5Z'));
+  const badge = element('span', '', 'badge'); trigger.append(badge);
+  const panel = element('aside', '', 'panel'); panel.hidden = true; panel.setAttribute('part', 'panel'); panel.setAttribute('aria-label', options.title ?? preset.title);
+  const header = element('div', '', 'header'); const title = element('h2', options.title ?? preset.title);
+  const close = button('', () => setOpen(false), 'icon'); close.setAttribute('aria-label', 'Close comments'); close.append(icon('M6 6l12 12M18 6 6 18'));
+  header.append(title, close);
+  const tools = element('div', '', 'tools');
+  const pageComment = button('Comment on page', () => { saveDraft(); target = null; replyId = null; renderComposer(); textarea.focus(); });
+  const pick = button('Select element', () => startSelection()); tools.append(pageComment);
+  if (options.selection ?? preset.selection) tools.append(pick);
+  const filterLabel = element('div', '', 'filter');
+  const filterText = element('label', 'Show');
+  const filter = element('select'); filter.id = `ak-filter-${crypto.randomUUID()}`; filterText.htmlFor = filter.id; filterLabel.append(filterText);
+  for (const [value, label] of [['open','Open threads'],['all','All threads'],['resolved','Resolved']]) { const option = element('option', label); option.value = value!; filter.append(option); }
+  filter.addEventListener('change', renderThreads); filterLabel.append(filter);
+  const refreshButton = button('Refresh', () => { void refresh(); }); filterLabel.append(refreshButton);
+  const errorBox = element('p', '', 'error'); errorBox.setAttribute('role', 'alert'); errorBox.hidden = true;
+  const stream = element('div', '', 'stream'); stream.setAttribute('part', 'stream'); stream.setAttribute('aria-label', 'Comment threads');
+  const form = element('form', '', 'composer'); form.setAttribute('part', 'composer');
+  const targetBox = element('div', '', 'target');
+  const label = element('label', 'Add a comment'); const inputId = `ak-comment-${crypto.randomUUID()}`; label.htmlFor = inputId;
+  const textarea = element('textarea'); textarea.id = inputId; textarea.maxLength = 4000; textarea.setAttribute('part', 'input');
+  textarea.addEventListener('input', () => { saveDraft(); submit.disabled = busy || !textarea.value.trim(); });
+  const submit = element('button', 'Post comment', 'submit'); submit.type = 'submit'; submit.setAttribute('part', 'submit');
+  form.append(targetBox, label, textarea, submit);
+  const readOnly = element('p', 'You have read-only access. Sign in with comment access to join the discussion.', 'hint');
+  const live = element('p', '', 'sr-only'); live.setAttribute('role', 'status'); live.setAttribute('aria-live', 'polite');
+  panel.append(header, tools, filterLabel, errorBox, stream, form, readOnly);
+  shadow.append(trigger, panel, live); (options.container ?? doc.body).append(root);
+  const host = createCommentHost({
+    frame: () => options.frame.contentWindow,
+    onAnchors(next) {
+      const signature = JSON.stringify(next);
+      anchors = next;
+      if (signature !== anchorSignature) { anchorSignature = signature; renderThreads(); renderComposer(); }
+    },
+    onSelect(anchor) { saveDraft(); target = anchor; replyId = null; picking = false; trigger.setAttribute('aria-pressed', 'false'); setOpen(true); renderComposer(); renderThreads(); textarea.focus(); live.textContent = `Selected ${anchor.kind}: ${anchor.text}`; },
+    onCancel() { picking = false; trigger.setAttribute('aria-pressed', 'false'); setOpen(true); renderThreads(); pick.focus(); },
+  });
+  function saveDraft() { drafts.set(key(), textarea.value); }
+  function renderComposer() {
+    targetBox.replaceChildren();
+    if (target || replyId) {
+      const text = element('span', replyId ? 'Replying to thread' : `On ${target!.kind}: ${target!.text}`);
+      const clear = button('Clear', () => { saveDraft(); target = null; replyId = null; renderComposer(); });
+      targetBox.append(text, clear);
+    }
+    label.textContent = replyId ? 'Reply to thread' : 'Add a comment';
+    const nextDraft = drafts.get(key()) ?? '';
+    if (textarea.value !== nextDraft) textarea.value = nextDraft; submit.textContent = busy ? 'Posting…' : replyId ? 'Post reply' : 'Post comment';
+    form.hidden = !canComment; readOnly.hidden = canComment; tools.hidden = !canComment;
+    textarea.disabled = busy; submit.disabled = busy || !textarea.value.trim(); pageComment.disabled = busy; pick.disabled = busy || anchors.length === 0;
+    pick.title = anchors.length ? 'Choose an element inside the artifact' : 'Element selection is unavailable until the host-installed picker connects';
+  }
+  function setOpen(value: boolean) {
+    if (!alive) return;
+    opened = value; panel.hidden = !value; trigger.hidden = value; trigger.setAttribute('aria-expanded', String(value));
+    syncModal();
+    if (value) { close.focus(); if (loading) void refresh(); }
+    else trigger.focus();
+  }
+  function syncModal() {
+    const modal = opened && mobile?.matches === true;
+    panel.setAttribute('role', modal ? 'dialog' : 'complementary');
+    if (modal) panel.setAttribute('aria-modal', 'true'); else panel.removeAttribute('aria-modal');
+    options.frame.inert = wasInert || modal;
+  }
+  function cancelSelection() { host.setMode(false); picking = false; trigger.setAttribute('aria-pressed', 'false'); setOpen(true); renderThreads(); }
+  function startSelection() {
+    if (!canComment || !(options.selection ?? preset.selection) || busy || anchors.length === 0) return;
+    saveDraft(); picking = true; setOpen(false); trigger.setAttribute('aria-pressed', 'true'); trigger.setAttribute('aria-label', 'Cancel element selection'); host.setMode(true);
+    live.textContent = 'Select an element inside the artifact. Escape cancels.';
+  }
+  function renderThreads() {
+    if (!alive) return;
+    stream.replaceChildren(); errorBox.textContent = error; errorBox.hidden = !error;
+    badge.textContent = threads.filter(t => t.thread.status === 'open').length.toString();
+    trigger.setAttribute('aria-label', picking ? 'Cancel element selection' : `Comments (${badge.textContent} open)`);
+    const shown = threads.filter(row => filter.value === 'all' || row.thread.status === filter.value);
+    if (loading) stream.append(element('p', 'Loading comments…', 'hint'));
+    else if (!shown.length) stream.append(element('p', 'No threads here yet.', 'hint'));
+    for (const row of shown) {
+      const thread = row.thread, binding = bindAnchor(thread.anchor, anchors);
+      const article = element('article', '', 'thread'); article.setAttribute('part', 'thread');
+      article.append(element('span', `${thread.status === 'resolved' ? 'Resolved' : 'Open'} · Version ${thread.anchor.version}`, 'meta'));
+      if (thread.anchor.anchorId) {
+        const quote = button(thread.anchor.anchorText || 'Selected element', () => {
+          if (binding.status === 'bound' || binding.status === 'rebound') host.focus(binding.anchorId);
+        }, 'quote');
+        quote.disabled = binding.status === 'orphaned'; article.append(quote);
+        if (binding.status === 'orphaned') article.append(element('p', 'Element no longer found. Original comment kept.', 'meta'));
+        else if (binding.status === 'rebound') article.append(element('p', 'Matched to an updated element.', 'meta'));
+      }
+      for (const comment of thread.comments) { article.append(element('strong', comment.authorName), element('p', comment.body)); }
+      const actions = element('div', '', 'actions');
+      if (canComment && thread.status === 'open') actions.append(button('Reply', () => { saveDraft(); replyId = thread.id; target = null; renderComposer(); textarea.focus(); }));
+      if (canComment && options.canResolve?.(thread)) actions.append(button(thread.status === 'open' ? 'Resolve' : 'Reopen', () => {
+        void mutate(() => options.client.setStatus(thread.id, thread.status === 'open' ? 'resolved' : 'open'));
+      }));
+      for (const control of Array.from(actions.querySelectorAll('button'))) control.disabled = busy;
+      article.append(actions); stream.append(article);
+    }
+  }
+  async function refresh() {
+    const request = ++generation;
+    try { const next = await options.client.list(); if (!alive || request !== generation) return; threads = next; error = ''; }
+    catch (e) { if (alive && request === generation) error = e instanceof Error ? e.message : 'Could not load comments. Try Refresh.'; }
+    finally { if (alive && request === generation) { loading = false; renderThreads(); } }
+  }
+  async function mutate(task: () => Promise<unknown>, after?: () => void) {
+    if (busy || !canComment || !alive) return;
+    busy = true; error = ''; renderComposer(); renderThreads();
+    try { await task(); if (!alive) return; after?.(); await refresh(); live.textContent = 'Comment saved.'; }
+    catch (e) { if (alive) { error = e instanceof Error ? e.message : 'Could not save. Your draft is kept.'; renderThreads(); } }
+    finally { if (alive) { busy = false; renderComposer(); renderThreads(); } }
+  }
+  form.addEventListener('submit', event => {
+    event.preventDefault(); const body = textarea.value.trim(); if (!body || body.length > 4000 || !canComment) return;
+    saveDraft(); const draftKey = key(); const threadId = replyId; const selected = target;
+    void mutate(() => threadId ? options.client.reply(threadId, body) : options.client.create({
+      body, version: options.version, anchorId: selected?.id ?? null, anchorText: selected?.text ?? null,
+    }), () => { drafts.delete(draftKey); textarea.value = ''; target = null; replyId = null; });
+  });
+  const onKey = (event: KeyboardEvent) => {
+    if (event.key === 'Escape' && opened) { event.preventDefault(); setOpen(false); }
+    if (event.key === 'Tab' && opened && mobile?.matches) {
+      const controls = Array.from(panel.querySelectorAll<HTMLElement>('button:not(:disabled),textarea:not(:disabled),select')).filter(el => !el.closest('[hidden]'));
+      const first = controls[0], last = controls.at(-1);
+      if (event.shiftKey && shadow.activeElement === first) { event.preventDefault(); last?.focus(); }
+      else if (!event.shiftKey && shadow.activeElement === last) { event.preventDefault(); first?.focus(); }
+    }
+  };
+  const onLoad = () => { host.reset(); if (picking) cancelSelection(); };
+  win.addEventListener('message', host.onMessage); shadow.addEventListener('keydown', onKey as EventListener); options.frame.addEventListener('load', onLoad);
+  mobile?.addEventListener('change', syncModal);
+  host.connect(); renderComposer(); void refresh();
+  const unsubscribe = options.client.subscribe?.(() => { void refresh(); });
+  return {
+    element: root, open: () => setOpen(true), close: () => setOpen(false), refresh, startSelection,
+    hasDraft: () => [...drafts.values()].some(value => value.trim().length > 0),
+    setPermissions(value: boolean) { canComment = value; if (!value && picking) cancelSelection(); renderComposer(); renderThreads(); },
+    destroy() { if (!alive) return; saveDraft(); host.destroy(); unsubscribe?.(); alive = false; generation++; win.removeEventListener('message', host.onMessage); options.frame.removeEventListener('load', onLoad); mobile?.removeEventListener('change', syncModal); options.frame.inert = wasInert; root.remove(); },
+  };
+}

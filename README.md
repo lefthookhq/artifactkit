@@ -249,3 +249,7 @@ Not yet: the React viewer chrome (prototype exists outside this repo), a Postgre
 fan-out for comments, notifications. Drafted and next, in that order.
 
 MIT · © Left Hook
+
+## Element comments and viewer chrome
+
+Enable automatic element selection with the host's `comments: true` serving option, then mount the optional framework-independent `@artifactkitdev/core/browser/comments` chrome in your trusted viewer. It provides a quiet top-right comment button, an on-demand drawer, replies/resolution, version-aware anchors and configurable document/mockup/presentation/sales-room defaults. No agent-authored instrumentation is needed. See [the integration guide](docs/comments.md) and run `npm run demo:comments` for a local example. Publishing permissions and credentials stay on the host.
