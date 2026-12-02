@@ -1,0 +1,66 @@
+# Supabase adapter
+
+`artifactkit/adapters/supabase` runs artifactkit on an existing Supabase project through the Data
+API (PostgREST). No direct database connection, no `pg`, and no SDK dependency: you inject a client
+that has `rpc(name, args)` — a `@supabase/supabase-js` **service-role** client satisfies it as is.
+
+```ts
+import { createClient } from '@supabase/supabase-js';
+import { createSupabaseAdapter } from 'artifactkit/adapters/supabase';
+
+const adapter = createSupabaseAdapter(
+  createClient(url, serviceRoleKey, { auth: { persistSession: false, autoRefreshToken: false } }),
+);
+const deps = { store: adapter.store, bodies: adapter.bodies, comments: adapter.comments, runtime };
+```
+
+Provides `ArtifactStore`, `BodyStore` and `CommentStore`. Artifact state and the event log are not
+part of this adapter (leave `deps.state` unset). Capabilities are all true, because each write is one
+RPC and therefore one transaction.
+
+Create one adapter per request for anything that writes: like the Postgres adapter it buffers a body
+until its metadata write, keyed `id/version`, so a shared instance would let two concurrent updates of
+one artifact share a slot. (The version guard still decides the winner, and a failed write always
+discards its buffered body.) A shared instance is fine for read-only serving.
+
+## What the migration creates
+
+`SUPABASE_SCHEMA_SQL` (also `adapter.schema`) is idempotent and creates:
+
+- a private schema `artifactkit` with five tables, **not** exposed through the Data API, RLS enabled
+  on all of them with no policies, and no privileges for `anon` or `authenticated`;
+- twelve narrow `public.artifactkit_*` functions (`SUPABASE_RPC_NAMES`), all `SECURITY INVOKER` with an
+  empty `search_path`, each doing one thing the ports need. None takes SQL text;
+- explicit `revoke ... from public, anon, authenticated` and `grant execute ... to service_role` on every
+  function, and `grant ... to service_role` on the tables.
+
+`artifactkit_put` writes the metadata, enforces the expected version (`create` / `cas` / `replace`) and
+inserts the new version bodies in one call. A stale write returns a conflict and changes nothing; a
+failure while storing a body rolls the metadata write back.
+
+## One-time setup needs a privileged connection
+
+The Data API cannot run DDL, so the service-role key cannot install this. That key is a *runtime*
+credential; installing needs a *management* credential, any one of:
+
+- the Supabase SQL editor (paste the SQL);
+- `supabase db push` / a migration file, with the CLI linked to the project;
+- the direct Postgres connection string (database password) with `psql -f`;
+- the Management API (`POST /v1/projects/{ref}/database/query`) with a **personal access token** (`sbp_…`),
+  which belongs to the account, not the project.
+
+After that, runtime needs only the project URL and the service-role key.
+
+```sh
+node --input-type=module -e "import('artifactkit/adapters/supabase').then(m => console.log(m.SUPABASE_SCHEMA_SQL))" > artifactkit.sql
+```
+
+If the RPCs are missing, calls fail with `artifactkit schema is not installed`.
+
+## Tests
+
+`tests/supabase.test.ts` and the shared conformance suite run the real SQL in PGlite (Postgres in
+WASM), calling each RPC as `service_role`, and check `anon`/`authenticated` are refused. They cover
+version conflicts, rollback on a failed body write, comments, share/delete, and the permission model.
+PGlite serialises statements, so these show the guard is correct, not behaviour under a real
+multi-connection load.

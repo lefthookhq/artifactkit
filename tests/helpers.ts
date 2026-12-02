@@ -8,6 +8,7 @@ import { createInProcessSender } from '../src/adapters/webhook/in-process.ts';
 import type { Deps } from '../src/application/artifacts.ts';
 import { createKvAdapter, type KVNamespaceLike } from '../src/adapters/cloudflare/kv.ts';
 import { createPostgresAdapter, type PgLike } from '../src/adapters/postgres/index.ts';
+import { createSupabaseAdapter, type SupabaseLike } from '../src/adapters/supabase/index.ts';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -145,6 +146,68 @@ export async function postgresHarness(): Promise<Harness> {
     bodies: adapter.bodies,
     comments: adapter.comments,
     state: adapter.state,
+    runtime: nodeRuntime({ secret: 'test-secret-value-0123456789', events }),
+  };
+  return { deps, events, deliveries: [] };
+}
+
+/**
+ * A real Postgres (PGlite) with the Supabase adapter's migration applied, and a `SupabaseLike` whose
+ * `rpc` runs the function the way PostgREST does: in its own transaction, as the `service_role`
+ * role, so the explicit grants are what lets the call through. Not a mock: the SQL is under test.
+ */
+export interface SupabaseDb {
+  readonly client: SupabaseLike;
+  /** The same RPC surface under another role (anon, authenticated), as PostgREST does for their JWTs. */
+  readonly asRole: (role: string) => SupabaseLike;
+  readonly db: import('@electric-sql/pglite').PGlite;
+}
+
+export async function supabaseDb(): Promise<SupabaseDb> {
+  const { PGlite } = await import('@electric-sql/pglite');
+  const db = new PGlite();
+  await db.exec(`
+    create role anon nologin;
+    create role authenticated nologin;
+    create role service_role nologin bypassrls;
+    grant usage on schema public to anon, authenticated, service_role;
+  `);
+  await db.exec(createSupabaseAdapter({ rpc: async () => ({ data: null, error: null }) }).schema);
+  const as = (role: string): SupabaseLike => ({
+    async rpc(fn, args = {}) {
+      const names = Object.keys(args);
+      const isJson = (value: unknown) => value !== null && typeof value === 'object';
+      const params = names.map((name, i) => `${name} => $${i + 1}${isJson(args[name]) ? '::jsonb' : ''}`);
+      const values = names.map((name) => (isJson(args[name]) ? JSON.stringify(args[name]) : args[name]));
+      try {
+        const result = await db.transaction(async (tx) => {
+          await tx.exec(`set local role ${role}`);
+          return tx.query(`select public.${fn}(${params.join(', ')}) as result`, values);
+        });
+        return { data: (result.rows[0] as { result: unknown }).result ?? null, error: null };
+      } catch (error) {
+        const e = error as { message: string; code?: string };
+        return { data: null, error: { message: e.message, ...(e.code ? { code: e.code } : {}) } };
+      }
+    },
+  });
+  return { client: as('service_role'), asRole: as, db };
+}
+
+let sharedSupabaseDb: Promise<SupabaseDb> | undefined;
+
+export async function supabaseHarness(): Promise<Harness> {
+  sharedSupabaseDb ??= supabaseDb();
+  const { client, db } = await sharedSupabaseDb;
+  await db.exec(
+    'truncate artifactkit.artifact_meta, artifactkit.artifact_version, artifactkit.artifact_share, artifactkit.comment_thread, artifactkit.comment cascade',
+  );
+  const adapter = createSupabaseAdapter(client);
+  const events = collectingEvents();
+  const deps: Deps = {
+    store: adapter.store,
+    bodies: adapter.bodies,
+    comments: adapter.comments,
     runtime: nodeRuntime({ secret: 'test-secret-value-0123456789', events }),
   };
   return { deps, events, deliveries: [] };
