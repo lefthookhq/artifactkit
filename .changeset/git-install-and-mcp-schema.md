@@ -1,5 +1,5 @@
 ---
-"@artifactkit/core": minor
+"@artifactkitdev/core": minor
 ---
 
 New `artifactkit/adapters/supabase`: store, bodies and comments over the Supabase Data API with an

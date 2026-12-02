@@ -5,7 +5,7 @@ Read `CONTRIBUTING.md` and `docs/releases.md` before changing package/release be
 - Keep the existing single-package boundary unless a reviewed proposal justifies another package.
   Add adapters/subpaths before introducing workspaces or new release tooling.
 - Use npm and the `.nvmrc`/`packageManager` toolchain. Do not add another lockfile or publish token.
-- Add a Changeset using `@artifactkit/core` for public behavior changes. Prefer Changesets-generated
+- Add a Changeset using `@artifactkitdev/core` for public behavior changes. Prefer Changesets-generated
   version/changelog PRs; do not manually increment versions.
 - Verify `npm run typecheck`, `npm test`, and `npm run test:package`. Release tests include real
   Changesets prerelease/graduation exercises with no registry mutations.
@@ -20,5 +20,6 @@ Read `CONTRIBUTING.md` and `docs/releases.md` before changing package/release be
   provenance. Report registry success separately from GitHub release-record failures.
 - Never add dependencies on Left Hook/Frigg infrastructure to the public package or release path.
 
-The npm scope is not confirmed as owned; implementation of its package name does not authorize
-claiming it or publishing a first version.
+Sean confirmed ownership of artifactkit.dev and the artifactkitdev npm organization on 2026-12-02.
+The approved package is @artifactkitdev/core. First publication and trusted-publisher setup still
+require specific approval; securing the domain and scope does not authorize publishing.

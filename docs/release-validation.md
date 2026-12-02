@@ -1,9 +1,14 @@
 # Release implementation validation
 
-Implemented on branch `codex/npm-release-management` after Sean approved the one-package
+Initially implemented on branch `codex/npm-release-management` after Sean approved the one-package
 `@artifactkit/core` name, `main/latest`, `next/next`, and self-approval of dispatches by Sean.
 The original audit/proposal remains in `release-strategy-proposal.md`; the operating procedure
 is `releases.md`. The separate MCP source assessment is `npm-mcp-assessment.md`.
+
+
+On 2026-12-02 Sean confirmed ownership of `artifactkit.dev` and the `artifactkitdev` npm organization.
+The package, release policy, pending changesets, install/import examples and workflow checks now
+use **`@artifactkitdev/core`**. The CLI stays `artifactkit`, and publishing remains disabled.
 
 ## Completed checks
 
@@ -36,9 +41,10 @@ is `releases.md`. The separate MCP source assessment is `npm-mcp-assessment.md`.
 
 ## Remaining activation work
 
-Review/merge the implementation and verify hosted Linux CI. Create `next` from the reviewed implementation with its own Changesets
-base branch and prerelease state. A signed-in human must verify scope ownership/availability and
-explicitly approve first package publication and npm trust configuration. Those registry operations
+Review/merge the implementation and verify hosted Linux CI. Create `next` from the reviewed
+implementation with its own Changesets base branch and prerelease state. A signed-in human must
+confirm publishing rights in the secured `artifactkitdev` org and explicitly approve the first package
+publication and npm trust configuration. Those registry operations
 were not performed. Actual OIDC publication, registry signatures/provenance and GitHub release
 finalization cannot be verified end to end until an approved first real CI publication.
 

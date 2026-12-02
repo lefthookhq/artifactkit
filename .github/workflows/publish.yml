@@ -138,7 +138,7 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
           consumer="$(mktemp -d)"
-          npm install --prefix "$consumer" --ignore-scripts --no-audit --no-fund "@artifactkit/core@$VERSION"
+          npm install --prefix "$consumer" --ignore-scripts --no-audit --no-fund "@artifactkitdev/core@$VERSION"
           npm audit signatures --prefix "$consumer"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
@@ -167,6 +167,6 @@ jobs:
           if [ "$RELEASE_CHANNEL" = next ]; then flags=(--prerelease --latest=false); fi
           existing="$(git ls-remote --tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$TAG")"
           test -z "$existing" || { echo 'Tag exists; verify its target and use manual recovery.'; exit 1; }
-          gh release create "$TAG" --target "$RELEASE_SHA" --title "@artifactkit/core $TAG" \
+          gh release create "$TAG" --target "$RELEASE_SHA" --title "@artifactkitdev/core $TAG" \
             --notes-file release-pack/RELEASE.md "${flags[@]}" \
             release-pack/receipt.json release-pack/publish-plan.json release-pack/packages/*.tgz

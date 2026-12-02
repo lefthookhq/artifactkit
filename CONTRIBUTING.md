@@ -16,7 +16,7 @@ Both, always. The test runner strips types and executes them, so a green suite c
 red typecheck.
 
 Use Node from `.nvmrc` and npm 12.2.3. `package-lock.json` is the only lockfile.
-Add a Changeset for public changes with `npm run changeset`, selecting `@artifactkit/core`.
+Add a Changeset for public changes with `npm run changeset`, selecting `@artifactkitdev/core`.
 Read [the release runbook](docs/releases.md) for first publication, version PRs, approvals,
 latest/next channels, agent responsibilities and recovery. Publishing remains disabled until setup
 is verified; merging a version PR does not publish.

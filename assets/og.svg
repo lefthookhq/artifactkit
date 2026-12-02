@@ -30,7 +30,7 @@
     <rect width="404" height="64" rx="14" fill="#F1EFE8"/>
     <text x="28" y="41"
           font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
-          font-size="26" fill="#2B2A28">npm i @artifactkit/core</text>
+          font-size="26" fill="#2B2A28">npm i @artifactkitdev/core</text>
   </g>
 
   <text x="1184" y="576" text-anchor="end"

@@ -21,8 +21,8 @@ page is `no-store`, `noindex`, and refuses to be framed.
 ## Enable it
 
 ```ts
-import { createArtifactHandler } from '@artifactkit/core/http';
-import { posthogTelemetry } from '@artifactkit/core/adapters/telemetry';
+import { createArtifactHandler } from '@artifactkitdev/core/http';
+import { posthogTelemetry } from '@artifactkitdev/core/adapters/telemetry';
 
 const handler = createArtifactHandler({
   deps,

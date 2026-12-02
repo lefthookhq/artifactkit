@@ -1,6 +1,6 @@
 # Publishing and releases
 
-ArtifactKit ships one public MIT package, `@artifactkit/core`, with the `artifactkit` executable.
+ArtifactKit ships one public MIT package, `@artifactkitdev/core`, with the `artifactkit` executable.
 Source modules and adapters remain in this repository. npm is the only package manager;
 `package-lock.json` is authoritative. Use Node from `.nvmrc` and npm 12.2.3 (`packageManager`).
 CI installs the pinned npm CLI in an isolated runner-temporary prefix, avoiding in-place npm upgrades.
@@ -8,7 +8,7 @@ There are no dependencies on Left Hook or Frigg services in the release system.
 
 ## Release path
 
-1. Contributors add changesets with `npm run changeset`. Use `@artifactkit/core` as the package.
+1. Contributors add changesets with `npm run changeset`. Use `@artifactkitdev/core` as the package.
 2. The **Version packages** workflow uses Changesets to open/update a version PR on `main` or
    `next`. It updates the manifest, changelog and npm lockfile. It cannot publish.
 3. Sean reviews the release PR, approves its CI if GitHub requires it, and merges only after checks
@@ -57,15 +57,16 @@ unnecessary and would require updating workflow/repository identity and npm trus
 
 ## npm scope and first package bootstrap
 
-**Not performed by this implementation.** The approved code name is `@artifactkit/core`; actual
-scope availability/ownership still needs a signed-in npm check. An empty registry search or package
-404 does not prove an org name can be claimed. Do not create an organization, package, staged
-placeholder, trusted publisher, or change registry permissions without specific approval.
+Sean confirmed on 2026-12-02 that `artifactkit.dev` and the `artifactkitdev` npm organization are
+secured. The approved package name is `@artifactkitdev/core`. The original `artifactkit` scope and
+its attempted variants were unavailable; the historical audit records those earlier checks.
 
-1. Sean checks existing npm account/org ownership or the npm organization creation flow without
-   submitting it. After explicit approval, create/claim `artifactkit` if available. Enable npm account
-   and organization 2FA, verify the email and grant only appropriate package rights. Record recovery
-   ownership outside the repository. Do not put credentials or recovery codes in issues or logs.
+**First publication and npm trust setup have not been performed.** Do not create a package,
+staged placeholder or trusted publisher, or change registry permissions without specific approval.
+
+1. Using the existing `artifactkitdev` organization, confirm the publishing account is an owner with
+   appropriate package rights. Enable account and organization 2FA and verify the account email.
+   Record recovery ownership outside the repository. Do not put credentials or recovery codes in logs.
 2. Merge the release implementation with publishing disabled. Create a protected `next` branch from
    `main`, change `.changeset/config.json` to `baseBranch: next`, and run:
 
@@ -83,7 +84,7 @@ placeholder, trusted publisher, or change registry permissions without specific 
 
    ```sh
    # Replace VERSION with the exact reviewed prerelease version; this is irreversible.
-   npm publish ./artifactkit-core-VERSION.tgz --registry=https://registry.npmjs.org \
+   npm publish ./artifactkitdev-core-VERSION.tgz --registry=https://registry.npmjs.org \
      --access=public --tag=next --provenance=false
    ```
 
@@ -106,9 +107,9 @@ placeholder, trusted publisher, or change registry permissions without specific 
 
    ```sh
    # Registry mutation: run only after approval.
-   npm trust github @artifactkit/core --file publish.yml --repository lefthookhq/artifactkit \
+   npm trust github @artifactkitdev/core --file publish.yml --repository lefthookhq/artifactkit \
      --environment npm-release --allow-publish
-   npm trust list @artifactkit/core
+   npm trust list @artifactkitdev/core
    ```
 
 5. Prepare a new prerelease Changeset/version PR. A new trust must publish successfully within two
@@ -166,8 +167,8 @@ manifests until a new valid cycle exists. See [Changesets prereleases](https://c
 ```sh
 gh run list --repo lefthookhq/artifactkit --workflow publish.yml
 gh run view RUN_ID --repo lefthookhq/artifactkit
-npm view @artifactkit/core dist-tags --json
-npm view @artifactkit/core@VERSION version dist.integrity dist.attestations --json
+npm view @artifactkitdev/core dist-tags --json
+npm view @artifactkitdev/core@VERSION version dist.integrity dist.attestations --json
 ```
 
 Inspect the provenance source repo/workflow/commit against the approved SHA. npm's official

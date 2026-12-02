@@ -67,8 +67,8 @@ the official SDK, or — the case this was built for — roll it into an MCP ser
 
 ```ts
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { registerArtifactTools } from '@artifactkit/core/mcp';
-import { delegatedAuth } from '@artifactkit/core/mcp';
+import { registerArtifactTools } from '@artifactkitdev/core/mcp';
+import { delegatedAuth } from '@artifactkitdev/core/mcp';
 
 const server = new McpServer({ name: 'internal-mcp', version: '1.0.0' });
 

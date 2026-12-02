@@ -1,6 +1,11 @@
 # ArtifactKit publishing audit and proposed architecture
 
 Status: audit snapshot and proposal. Sean approved @artifactkit/core as one package, main/latest and next/next, and Sean approving his own dispatches. The implementation and remaining setup are documented in releases.md.
+
+**Naming update, 2026-12-02:** Sean secured `artifactkit.dev` and the `artifactkitdev` npm
+organization. The approved implementation name is now `@artifactkitdev/core`; references to
+`@artifactkit/core` below describe the original proposal, not the current publishing target.
+
 Audited 2026-12-01 America/New_York (registry checks 2026-12-02 UTC).
 Repository: `lefthookhq/artifactkit`, commit `77432a4c40989cd50d73a82e3f6567a60abb0ac0`.
 The audit phase did not publish packages, claim scopes, change settings or dispatch workflows.

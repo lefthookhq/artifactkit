@@ -6,7 +6,7 @@ import { readFileSync, readdirSync, existsSync, appendFileSync } from 'node:fs';
 import { resolve, relative, isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export const PACKAGE = '@artifactkit/core';
+export const PACKAGE = '@artifactkitdev/core';
 export const REPOSITORY = 'lefthookhq/artifactkit';
 export const REGISTRY = 'https://registry.npmjs.org';
 
