@@ -12,3 +12,10 @@ test('comment protocol refuses oversized, malformed and non-finite frame geometr
  assert.equal(isCommentMessage({channel:'artifactkit.comments',type:'anchors',anchors:Array(1001).fill(anchor)}),false);
  assert.equal(isCommentMessage({channel:'wrong',type:'select',anchor}),false);
 });
+
+test('selection points are optional and must be finite bounded viewport coordinates',()=>{
+ const anchor={id:'button:key:run:1',kind:'button',text:'Run',top:0,left:0,width:100,height:30,visible:true};
+ assert.ok(isCommentMessage({channel:'artifactkit.comments',type:'select',anchor,point:{x:42,y:18}}));
+ assert.equal(isCommentMessage({channel:'artifactkit.comments',type:'select',anchor,point:{x:NaN,y:18}}),false);
+ assert.equal(isCommentMessage({channel:'artifactkit.comments',type:'select',anchor,point:{x:1e12,y:18}}),false);
+});
