@@ -1,6 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="artifactkit">
-  <rect width="32" height="32" rx="8" fill="#141413"/>
-  <rect x="7" y="7" width="18" height="4.5" rx="1.6" fill="#FF5E00"/>
-  <rect x="7" y="13.75" width="18" height="4.5" rx="1.6" fill="#FAF9F5" opacity="0.6"/>
-  <rect x="7" y="20.5" width="11" height="4.5" rx="1.6" fill="#FAF9F5" opacity="0.3"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-label="ArtifactKit">
+  <title>ArtifactKit</title>
+<rect width="96" height="96" rx="12" fill="#efdffd"/><g fill="#421238">
+  <path d="M7 12h37v12H22v48h22v12H7zM52 12h37v72H52V72h22V24H52z"/>
+  <g transform="translate(24 24) scale(.5)"><path d="M9 22 57 7l15 49-48 15z" fill="#81184f"/><path d="m35 37 48-3 4 49-48 3z" fill="#ff7897"/><path d="m35 37 30.5-1.9L72 56 37.2 66.9z" fill="#421238"/></g>
+</g>
 </svg>

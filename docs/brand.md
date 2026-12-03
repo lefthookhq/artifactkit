@@ -1,51 +1,28 @@
-# Brand
+# ArtifactKit identity
 
-Aim: sit next to the other developer kits — AI SDK, Agent SDK, the MCP projects, shadcn — and look
-like it belongs there. That means one geometric mark, one accent colour, and no illustration. The
-Left Hook tinge is a single orange bar, not a palette.
+**Your artifacts. Bring your own AI.** ArtifactKit gives the pages you make with AI a home on your domain. Another connected system can continue the same artifact and its version history.
+
+## Bracketed Overprint
+
+Two offset printing plates sit inside open brackets. The brackets represent the host you control. The dark intersection represents work that more than one AI system can contribute to. Use **ArtifactKit** in prose and keep package identifiers such as `@artifactkitdev/core` literal.
+
+| Color | Value | Application |
+| --- | --- | --- |
+| Mulberry | `#421238` | Brackets, overlap and primary lettering |
+| Lilac | `#EFDFFD` | Hero field and favicon backing |
+| Rose | `#FF7897` | Front printing plate |
+| Berry | `#81184F` | Back printing plate, links and emphasis |
+
+Space Grotesk Semibold sets the wordmark and display text. The SVG wordmark includes outlined lettering and works offline. Use system sans for body copy and system mono for commands. The Space Grotesk license accompanies the assets.
 
 ## Assets
 
-| File | Use |
-|---|---|
-| `assets/logo.svg` | the mark, ink tile (dark backgrounds, social, favicon at ≥32px) |
-| `assets/logo-reverse.svg` | the mark, paper tile (light-on-dark placements) |
-| `assets/favicon.svg` | the mark redrawn for 16px — thicker bars, larger tile radius |
-| `assets/wordmark.svg` | mark + `artifactkit` lockup, for READMEs and slide corners |
-| `assets/og.svg`, `assets/og.png` | 1280×630 social card |
+| File in `assets/` | Use |
+| --- | --- |
+| `logo.svg`, `logo-reverse.svg` | Transparent mark for light and dark surfaces |
+| `wordmark.svg`, `wordmark-reverse.svg` | Horizontal lockup and GitHub README |
+| `logo-mono.svg` | One-color reproduction with a cutout between the plates |
+| `favicon.svg` | Backed mark for browser tabs |
+| `og.svg`, `og.png` | 1200 × 630 project share artwork |
 
-The mark is three bars: a page, three versions of it, the newest lit. It stays legible at 16px, which
-is the only size that matters for a kit.
-
-## Palette
-
-| Token | Hex | Use |
-|---|---|---|
-| ink | `#141413` | tile, text, primary UI |
-| paper | `#FAF9F5` | page background |
-| orange | `#FF5E00` | the current version, links, one accent per screen |
-| grey | `#6B6862` | secondary text |
-| hairline | `#E7E4DC` | borders |
-
-Orange is a 10% colour. If a layout has two orange elements, one of them is wrong.
-
-## Type
-
-System sans for everything (`ui-sans-serif` → SF Pro / Segoe UI / Inter), `-0.02em` tracking on
-display sizes, mono (`ui-monospace`, SF Mono / Menlo) for ids, tokens, commands. No webfont: the
-assets must render identically in a README, a slide and a terminal-adjacent doc.
-
-## Usage
-
-- Clearspace: half the mark's height on all sides. Minimum mark size 16px, minimum lockup width 120px.
-- Do not recolour the bars, add a gradient, rotate it, outline it, or put it on a busy photo.
-- Wordmark: lowercase `artifactkit`, always one word, never capitalised as "ArtifactKit" in prose
-  except at the start of a sentence.
-- Name in prose: "artifactkit" (the project), "artifact" (the thing it makes).
-
-## Where the assets live in the product
-
-- npm README: `assets/wordmark.svg` at 280–320px, above the badges.
-- GitHub social preview: `assets/og.png`.
-- `artifactkit.dev` favicon: `assets/favicon.svg`.
-- Demo host (`demo-artifacts.artifactkit.dev`): favicon only; demo pages are the author's, not ours.
+Keep the brackets square and the plates at their drawn angles. At 16 pixels the bracket silhouette does most of the work. Use berry or mulberry for text on pale surfaces. Reserve rose for shapes and highlights. Artifact authors can supply their own page design.
