@@ -141,7 +141,8 @@
     "release:verify": "node scripts/verify-publication.mjs",
     "test:package": "npm run build && node scripts/check-package.mjs",
     "test:release": "node --test tests/release.test.mjs",
-    "demo:comments": "npm run build && node --import tsx examples/comment-viewer.ts"
+    "demo:comments": "npm run build && node --import tsx examples/comment-viewer.ts",
+    "example:presentation": "node --import tsx examples/presentation/build.ts"
   },
   "devDependencies": {
     "@changesets/cli": "3.1.0",

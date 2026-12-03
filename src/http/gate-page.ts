@@ -3,8 +3,7 @@
  * system fonts, no script, no external asset, no fetch. It is NOT an artifact — it never passes
  * through `validatePage` and the artifact's CSP does not apply to it.
  *
- * The only orange element is the button (assets/brand.md: orange is a 10% colour). Progressively
- * honest without script: a plain form POST, a required email field, and `type="email"` only as a
+ * The form works without script: a plain form POST, a required email field, and `type="email"` only as a
  * courtesy — the server validates.
  */
 
@@ -37,9 +36,9 @@ export function renderGatePage(input: GatePageInput): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <meta name="referrer" content="no-referrer">
-<title>${title} — artifactkit</title>
+<title>${title} — ArtifactKit</title>
 <style>
-  :root { --ink:#141413; --paper:#FAF9F5; --orange:#FF5E00; --grey:#6B6862; --hairline:#E7E4DC; }
+  :root { --ink:#32132d; --paper:#fdfafd; --berry:#81184f; --grey:#655767; --hairline:#e2d8e4; }
   * { box-sizing: border-box; }
   html, body { margin: 0; min-height: 100%; }
   body {
@@ -67,7 +66,7 @@ export function renderGatePage(input: GatePageInput): string {
   .consent { margin: 1rem 0 1.5rem; font-size: .875rem; color: var(--grey); }
   button {
     appearance: none; border: 0; border-radius: 6px; cursor: pointer;
-    background: var(--orange); color: var(--paper); font: inherit; font-weight: 600;
+    background: var(--berry); color: var(--paper); font: inherit; font-weight: 600;
     padding: .85rem 1.35rem;
   }
   button:hover { filter: brightness(.94); }

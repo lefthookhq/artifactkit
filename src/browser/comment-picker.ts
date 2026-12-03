@@ -95,10 +95,10 @@ export const COMMENT_PICKER_SCRIPT = String.raw`(() => {
   };
   const start = () => {
     overlay = document.createElement('div'); overlay.dataset.artifactkitPicker = ''; overlay.hidden = true;
-    Object.assign(overlay.style,{position:'fixed',pointerEvents:'none',zIndex:'2147483647',outline:'2px solid #c44900',outlineOffset:'2px',background:'rgba(255,94,0,.06)'});
+    Object.assign(overlay.style,{position:'fixed',pointerEvents:'none',zIndex:'2147483647',outline:'2px solid #81184f',outlineOffset:'2px',background:'rgba(129,24,79,.08)'});
     notice = document.createElement('div'); notice.dataset.artifactkitPicker = ''; notice.hidden = true;
     notice.setAttribute('role','status'); notice.textContent = 'Select an element to comment · Esc to cancel';
-    Object.assign(notice.style,{position:'fixed',bottom:'20px',left:'20px',right:'20px',width:'fit-content',maxWidth:'calc(100% - 40px)',padding:'10px 14px',background:'#141413',color:'#faf9f5',borderRadius:'8px',font:'14px/1.4 system-ui',pointerEvents:'none',zIndex:'2147483647'});
+    Object.assign(notice.style,{position:'fixed',bottom:'20px',left:'20px',right:'20px',width:'fit-content',maxWidth:'calc(100% - 40px)',padding:'10px 14px',background:'#32132d',color:'#fdfafd',borderRadius:'8px',font:'14px/1.4 system-ui',pointerEvents:'none',zIndex:'2147483647'});
     document.body.append(overlay,notice);
     document.addEventListener('pointermove',move,true); document.addEventListener('focusin',move,true);
     document.addEventListener('click',click,true); document.addEventListener('keydown',keydown,true);
