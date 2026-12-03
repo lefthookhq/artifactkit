@@ -1,16 +1,19 @@
 <p align="center">
-  <img src="assets/wordmark.svg" alt="artifactkit" width="300">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/wordmark-reverse.svg">
+    <img src="assets/wordmark.svg" alt="ArtifactKit" width="300">
+  </picture>
 </p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/@artifactkitdev/core"><img alt="npm" src="https://img.shields.io/npm/v/@artifactkitdev/core?color=FF5E00&labelColor=141413"></a>
+  <a href="https://www.npmjs.com/package/@artifactkitdev/core"><img alt="npm" src="https://img.shields.io/npm/v/@artifactkitdev/core?color=81184F&labelColor=421238"></a>
   <a href="https://github.com/lefthookhq/artifactkit/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/lefthookhq/artifactkit/actions/workflows/ci.yml/badge.svg"></a>
-  <img alt="license" src="https://img.shields.io/badge/license-MIT-6B6862?labelColor=141413">
+  <img alt="license" src="https://img.shields.io/badge/license-MIT-655767?labelColor=421238">
 </p>
 
-Self-hosted HTML artifacts for agents. An agent publishes one self-contained HTML page, gets a
-versioned URL back, can update it in place, and can share it — and the page is served under a
-policy strict enough that "an agent wrote this HTML" is not a security incident.
+**Your artifacts. Bring your own AI.** Give the pages you make with AI a home on your own domain.
+Connect an agent through MCP, HTTP, or the CLI to publish HTML, then let another agent update
+the same artifact. You control the share link, the stored versions, and the policy that serves the page.
 
 Left Hook runs this shape in production for its staff. `artifactkit` is the same idea, rebuilt as a
 hexagonal core you can extend: swap the store, the signer, the event sink, or the comment backend
