@@ -3,7 +3,8 @@ export { bindAnchor, type ThreadAnchor } from '../domain/anchor/binding.ts';
 export const COMMENT_CHANNEL = 'artifactkit.comments';
 export const COMMENT_HOST_CHANNEL = 'artifactkit.comments.host';
 export interface CommentAnchor { id: string; kind: string; text: string; top: number; left: number; width: number; height: number; visible: boolean }
-export type CommentMessage = { channel: typeof COMMENT_CHANNEL; type: 'cancel' } | { channel: typeof COMMENT_CHANNEL; type: 'anchors'; anchors: CommentAnchor[] } | { channel: typeof COMMENT_CHANNEL; type: 'select'; anchor: CommentAnchor };
+export interface CommentPoint { x: number; y: number }
+export type CommentMessage = { channel: typeof COMMENT_CHANNEL; type: 'cancel' } | { channel: typeof COMMENT_CHANNEL; type: 'anchors'; anchors: CommentAnchor[] } | { channel: typeof COMMENT_CHANNEL; type: 'select'; anchor: CommentAnchor; point?: CommentPoint };
 export function isCommentAnchor(value: unknown): value is CommentAnchor {
   if (!value || typeof value !== 'object') return false;
   const a = value as CommentAnchor;
@@ -12,7 +13,7 @@ export function isCommentAnchor(value: unknown): value is CommentAnchor {
 export function isCommentMessage(value: unknown): value is CommentMessage {
   if (!value || typeof value !== 'object') return false;
   const m = value as CommentMessage;
-  return m.channel === COMMENT_CHANNEL && (m.type === 'cancel' || (m.type === 'anchors' ? Array.isArray(m.anchors) && m.anchors.length <= 1000 && m.anchors.every(isCommentAnchor) : m.type === 'select' && isCommentAnchor(m.anchor)));
+  return m.channel === COMMENT_CHANNEL && (m.type === 'cancel' || (m.type === 'anchors' ? Array.isArray(m.anchors) && m.anchors.length <= 1000 && m.anchors.every(isCommentAnchor) : m.type === 'select' && isCommentAnchor(m.anchor) && (m.point === undefined || !!m.point && ['x','y'].every(k => typeof m.point![k as keyof CommentPoint] === 'number' && Number.isFinite(m.point![k as keyof CommentPoint]) && Math.abs(m.point![k as keyof CommentPoint]) < 1e6))));
 }
 export function commentAnchorId(kind: string, text: string, ordinal: number, key?: string): string {
   if (key) return `${kind}:key:${encodeURIComponent(key).slice(0,200)}:${ordinal}`;
@@ -68,7 +69,7 @@ export function installCommentBridge(view: Window & typeof globalThis = window) 
   let hover: HTMLElement | undefined;
   const clear = () => { hover?.removeAttribute('data-artifact-comment-hover'); hover = undefined; };
   const move = (e: Event) => { if (!mode) return; const next=target(e)?.[1]; if(next!==hover){clear();hover=next;hover?.setAttribute('data-artifact-comment-hover','');} };
-  const click = (e: Event) => { if(!mode)return;const entry=target(e);if(!entry)return;e.preventDefault();e.stopImmediatePropagation();parent.postMessage({channel:COMMENT_CHANNEL,type:'select',anchor:anchor(...entry)},'*'); };
+  const click = (e: Event) => { if(!mode)return;const entry=target(e);if(!entry)return;e.preventDefault();e.stopImmediatePropagation();parent.postMessage({channel:COMMENT_CHANNEL,type:'select',anchor:anchor(...entry),...(e instanceof view.MouseEvent?{point:{x:e.clientX,y:e.clientY}}:{})},'*'); };
   // Prevent native menus, focus and drag actions before click in comment mode.
   const pointerdown = (e: Event) => { if(mode && target(e)){e.preventDefault();e.stopImmediatePropagation();} };
   const message = (e: MessageEvent) => {
@@ -77,7 +78,7 @@ export function installCommentBridge(view: Window & typeof globalThis = window) 
     if(e.data.type === 'rescan') scanNow();
     if(e.data.type === 'focus' && typeof e.data.id === 'string') {const el=nodes.get(e.data.id);if(el){clear();hover=el;el.setAttribute('data-artifact-comment-hover','');el.scrollIntoView({block:'center',behavior:'smooth'});}}
   };
-  const style = doc.createElement('style');style.dataset.artifactCommentUi='';style.textContent=`[data-artifact-comment-mode] :is(${selector}){cursor:crosshair!important}[data-artifact-comment-hover]{outline:2px solid var(--ss-primary,#805416)!important;outline-offset:3px;scroll-margin:80px}`;
+  const style = doc.createElement('style');style.dataset.artifactCommentUi='';style.textContent=`[data-artifact-comment-mode] :is(${selector}){cursor:crosshair!important}[data-artifact-comment-hover]{outline:3px solid var(--artifactkit-comment-accent,var(--ss-primary,#2563eb))!important;outline-offset:3px;scroll-margin:80px}`;
   (doc.head??doc.documentElement).appendChild(style);
   doc.addEventListener('keydown',keydown);doc.addEventListener('pointermove',move);doc.addEventListener('click',click,true);doc.addEventListener('pointerdown',pointerdown,true);view.addEventListener('message',message);view.addEventListener('scroll',send,true);view.addEventListener('resize',send);
   const observer=new view.MutationObserver(send);observer.observe(doc.documentElement,{childList:true,subtree:true,characterData:true});

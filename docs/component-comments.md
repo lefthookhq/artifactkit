@@ -18,3 +18,5 @@ Selection mode captures clicks inside the artifact and Escape returns to browsin
 bridge when unmounting. The trusted host owns all navigation, share policy and agent-chat integration.
 
 Controls are targets too: buttons (including icon buttons), links, inputs, textareas, selects, summaries, labeled images, and common ARIA controls. Control labels use accessible names and associated labels; entered field values and selected option values are not sent as control quotes. Native control IDs provide stable keys when no explicit artifact key is supplied. Comment mode intercepts activation and pointer defaults; normal mode leaves controls interactive. `data-commentable="false"` excludes a subtree.
+
+Selection messages may include a validated `point: { x, y }` in the iframe viewport, allowing a host to anchor its own composer near the click. Older senders without a point remain valid. The bridge owns targeting, geometry, source validation, and target outlines (customizable through `--artifactkit-comment-accent`). Standalone layouts, focus controls, popover placement, comment editors, and visual identity belong to the host; this module supplies no application chrome.
