@@ -1,7 +1,7 @@
 {
   "name": "@artifactkitdev/core",
   "version": "0.1.0",
-  "description": "Self-hosted HTML artifacts for agents: publish, version, share — with a hexagonal core you can extend.",
+  "description": "Self-hosted HTML artifacts for agents: publish, version, share \u2014 with a hexagonal core you can extend.",
   "type": "module",
   "license": "MIT",
   "author": "Left Hook (https://lefthook.com)",
@@ -112,6 +112,10 @@
     "./adapters/webhook/svix": {
       "types": "./dist/adapters/webhook/svix.d.ts",
       "default": "./dist/adapters/webhook/svix.js"
+    },
+    "./browser/comments": {
+      "types": "./dist/browser/comments.d.ts",
+      "default": "./dist/browser/comments.js"
     }
   },
   "publishConfig": {
@@ -136,13 +140,17 @@
     "release:check": "node scripts/release-policy.mjs",
     "release:verify": "node scripts/verify-publication.mjs",
     "test:package": "npm run build && node scripts/check-package.mjs",
-    "test:release": "node --test tests/release.test.mjs"
+    "test:release": "node --test tests/release.test.mjs",
+    "demo:comments": "npm run build && node --import tsx examples/comment-viewer.ts",
+    "example:presentation": "node --import tsx examples/presentation/build.ts"
   },
   "devDependencies": {
     "@changesets/cli": "3.1.0",
     "@electric-sql/pglite": "^0.6.1",
+    "@types/jsdom": "30.0.0",
     "@types/node": "^22.10.0",
     "@types/pg": "^8.23.1",
+    "jsdom": "31.0.1",
     "pg": "^8.23.1",
     "tsx": "^4.19.0",
     "typescript": "^5.7.0",

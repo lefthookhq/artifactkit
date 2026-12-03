@@ -256,3 +256,18 @@ test('webhooks: subscribe, publish, drain, rotate, remove', async () => {
   assert.equal((await call('DELETE', `/api/webhooks/${subscription.id}`)).status, 200);
   assert.equal(((await (await call('GET', '/api/webhooks')).json()) as { subscriptions: unknown[] }).subscriptions.length, 0);
 });
+
+test('comment routes enforce owner isolation and real displayed versions', async () => {
+  const { call } = await api(bearerAuth({ a: 'alice', b: 'bob' }));
+  const alice = { authorization: 'Bearer a' }, bob = { authorization: 'Bearer b' };
+  const created = await (await call('POST', '/api/artifacts', { title: 'Private', html: PAGE }, alice)).json() as { id: string };
+  const path = `/api/artifacts/${created.id}/comments`;
+  assert.equal((await call('GET', path, undefined, bob)).status, 403);
+  assert.equal((await call('POST', path, { body: 'Intrusion', version: 1 }, bob)).status, 403);
+  assert.equal((await call('POST', path, { body: 'Wrong version', version: 99 }, alice)).status, 404);
+  assert.equal((await call('POST', path, { body: 'Bad version', version: -1 }, alice)).status, 400);
+  const thread = await (await call('POST', path, { body: 'Review', version: 1, anchorId: 'h1:hello:1', anchorText: 'Hello' }, alice)).json() as { id: string };
+  assert.equal((await call('POST', `/api/comments/${thread.id}/replies`, { body: 'Intrusion' }, bob)).status, 403);
+  assert.equal((await call('PATCH', `/api/comments/${thread.id}`, { status: 'resolved' }, bob)).status, 403);
+  assert.equal((await call('POST', `/api/comments/${thread.id}/replies`, { body: 'Owner reply' }, alice)).status, 201);
+});

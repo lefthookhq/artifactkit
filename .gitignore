@@ -6,3 +6,6 @@ dist/
 .wrangler/
 release-pack/
 release-plan.json
+
+.impeccable/review/
+.presentation-output/

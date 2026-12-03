@@ -9,6 +9,7 @@
 import { serveArtifact, toCode, type Deps } from '../application/artifacts.ts';
 import { GATE_COOKIE, PASS_TTL_SECONDS, captureLead, inspectEmail, mintPass, readPass, resolveGateTarget, type GateTarget } from '../application/gate.ts';
 import { ERROR_PAGE_CSP } from '../domain/policy/csp.ts';
+import { withCommentPicker } from '../browser/comment-picker.ts';
 import { ARTIFACT_ID_PATTERN } from '../domain/artifact/artifact.ts';
 import { createInProcessRateLimit } from '../adapters/memory/rate-limit.ts';
 import { GATE_CSP, renderGatePage } from './gate-page.ts';
@@ -32,6 +33,8 @@ export interface GateOptions {
 }
 
 export interface HandlerOptions {
+  /** Automatically install element selection in authenticated framed views; raw shares stay unchanged. */
+  readonly comments?: boolean;
   readonly deps: Deps;
   /** Only requests addressed to this host are served. Empty string disables the check (tests, demo). */
   readonly artifactsHost: string;
@@ -133,7 +136,7 @@ export function createArtifactHandler(options: HandlerOptions): (request: Reques
             recordView: method === 'GET',
           },
         );
-        return page(served.html, method, served);
+        return page(options.comments ? withCommentPicker(served.html) : served.html, method, served);
       }
       return notFound();
     } catch (error) {

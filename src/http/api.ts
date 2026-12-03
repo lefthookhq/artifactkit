@@ -262,22 +262,45 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
         }
 
         if (sub === 'comments') {
+          const ownerArtifact = await getArtifact(deps, id);
+          if (ownerArtifact.meta.owner !== principal.id) return fail(403, 'forbidden', 'That artifact belongs to someone else');
           if (method === 'GET') {
             const anchors = url.searchParams.get('anchors');
+            let refs: { id: string; kind: string; text: string }[] | null = null;
+            if (anchors) {
+              try {
+                const parsed: unknown = JSON.parse(anchors);
+                if (!Array.isArray(parsed) || parsed.length > 1500 || !parsed.every(value =>
+                  typeof value === 'object' && value !== null &&
+                  typeof value.id === 'string' && value.id.length <= 200 &&
+                  typeof value.kind === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(value.kind) &&
+                  typeof value.text === 'string' && value.text.length <= 160)) {
+                  return fail(400, 'invalid', 'Supply at most 1500 bounded anchor references');
+                }
+                refs = parsed;
+              } catch { return fail(400, 'invalid', 'Anchors must be a JSON array'); }
+            }
             const threads = await listThreads(deps, {
               artifactId: id,
-              anchors: anchors ? (JSON.parse(anchors) as { id: string; kind: string; text: string }[]) : null,
+              anchors: refs,
             });
             return json({ threads });
           }
           if (method === 'POST') {
             const body = await readJson(request);
+            if ((body.anchorId != null && (typeof body.anchorId !== 'string' || body.anchorId.length > 200)) ||
+                (body.anchorText != null && (typeof body.anchorText !== 'string' || body.anchorText.length > 160))) {
+              return fail(400, 'invalid', 'Comment anchor exceeds its limits');
+            }
             const meta = await getArtifact(deps, id);
+            const version = body.version ?? meta.meta.version;
+            if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1) return fail(400, 'invalid', 'A positive integer version is required');
+            await getArtifact(deps, id, version);
             const thread = await openThread(deps, {
               artifactId: id,
               anchorId: typeof body.anchorId === 'string' ? body.anchorId : null,
               anchorText: typeof body.anchorText === 'string' ? body.anchorText : null,
-              version: typeof body.version === 'number' ? body.version : meta.meta.version,
+              version,
               authorId: principal.id,
               authorName: principal.id,
               body: text(body, 'body'),
@@ -315,6 +338,10 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
 
       const comment = /^\/api\/comments\/([^/]+)(\/replies)?$/.exec(path);
       if (comment?.[1]) {
+        const storedThread = await deps.comments.getThread(comment[1] as Parameters<typeof deps.comments.getThread>[0]);
+        if (!storedThread) return fail(404, 'not_found', 'No such comment thread');
+        const ownerArtifact = await getArtifact(deps, storedThread.artifactId);
+        if (ownerArtifact.meta.owner !== principal.id) return fail(403, 'forbidden', 'That artifact belongs to someone else');
         if (comment[2] === '/replies' && method === 'POST') {
           const body = await readJson(request);
           const thread = await replyToThread(deps, {
