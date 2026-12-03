@@ -53,35 +53,77 @@ export function installCommentBridge(view: Window & typeof globalThis = window) 
   }
   function scanNow() {
     if (disposed) return;
-    view.cancelAnimationFrame(queued); queued = 0; collect();
+    view.cancelAnimationFrame(queued); queued = 0; collect();paint();
     parent.postMessage({channel:COMMENT_CHANNEL,type:'anchors',anchors:Array.from(nodes,([id,el])=>anchor(id,el))},'*');
   }
   function send() {
     if (queued || disposed) return;
     queued = view.requestAnimationFrame(scanNow);
   }
-  function target(event: Event): [string,HTMLElement] | undefined {
-    if (!(event.target instanceof view.Element)) return;
-    let el: Element | null = event.target;
-    while (el) { for (const entry of nodes) if (entry[1] === el) return entry; el = el.parentElement; }
-  }
-  const keydown = (e: KeyboardEvent) => { if(mode && e.key === 'Escape'){ mode=false;clear();doc.documentElement.removeAttribute('data-artifact-comment-mode');parent.postMessage({channel:COMMENT_CHANNEL,type:'cancel'},'*');} };
+  // A sibling of the artifact body intercepts hit testing as well as DOM events:
+  // capture-only listeners cannot suppress CSS :hover or native tooltips.
+  const shield = doc.createElement('div');
+  shield.dataset.artifactCommentUi=''; shield.dataset.artifactCommentShield='';
+  shield.tabIndex=-1; shield.setAttribute('role','region');
+  shield.setAttribute('aria-label','Comment selection. Click a highlighted component. Press Escape to cancel.');
+  shield.style.cssText='position:fixed;inset:0;z-index:2147483647;display:none;cursor:crosshair;touch-action:pan-x pan-y;background:transparent';
+  const highlight = doc.createElement('div');
+  highlight.dataset.artifactCommentHighlight=''; highlight.setAttribute('aria-hidden','true');
+  highlight.style.cssText='position:fixed;pointer-events:none;display:none;box-sizing:border-box';
+  shield.appendChild(highlight); doc.documentElement.appendChild(shield);
   let hover: HTMLElement | undefined;
-  const clear = () => { hover?.removeAttribute('data-artifact-comment-hover'); hover = undefined; };
-  const move = (e: Event) => { if (!mode) return; const next=target(e)?.[1]; if(next!==hover){clear();hover=next;hover?.setAttribute('data-artifact-comment-hover','');} };
-  const click = (e: Event) => { if(!mode)return;const entry=target(e);if(!entry)return;e.preventDefault();e.stopImmediatePropagation();parent.postMessage({channel:COMMENT_CHANNEL,type:'select',anchor:anchor(...entry),...(e instanceof view.MouseEvent?{point:{x:e.clientX,y:e.clientY}}:{})},'*'); };
-  // Prevent native menus, focus and drag actions before click in comment mode.
-  const pointerdown = (e: Event) => { if(mode && target(e)){e.preventDefault();e.stopImmediatePropagation();} };
+  function paint() {
+    const r=hover?.getBoundingClientRect();
+    highlight.style.display=mode && r && r.width>0 && r.height>0?'block':'none';
+    if(r) Object.assign(highlight.style,{left:`${r.left}px`,top:`${r.top}px`,width:`${r.width}px`,height:`${r.height}px`});
+  }
+  const clear = () => { hover?.removeAttribute('data-artifact-comment-hover'); hover=undefined;paint(); };
+  function target(event: Event): [string,HTMLElement] | undefined {
+    const hits=event instanceof view.MouseEvent && event.target instanceof view.Node && shield.contains(event.target)
+      ? doc.elementsFromPoint(event.clientX,event.clientY).filter(el=>!el.closest('[data-artifact-comment-ui]'))
+      : event.target instanceof view.Element?[event.target]:[];
+    for(const hit of hits) {
+      // An excluded subtree must never fall through to its commentable ancestor.
+      if(hit.closest('[data-commentable=false]')) return;
+      let el: Element | null=hit;
+      while(el) {for(const entry of nodes) if(entry[1]===el)return entry;el=el.parentElement;}
+    }
+  }
+  function setMode(enabled: boolean) {
+    mode=enabled;clear();doc.documentElement.toggleAttribute('data-artifact-comment-mode',mode);
+    shield.style.display=mode?'block':'none';
+    if(mode)shield.focus({preventScroll:true});
+  }
+  const interact = (e: Event) => {
+    if(!mode)return;
+    if(e.type==='keydown') {
+      const key=(e as KeyboardEvent).key;
+      if(key==='Escape') {e.preventDefault();e.stopImmediatePropagation();setMode(false);parent.postMessage({channel:COMMENT_CHANNEL,type:'cancel'},'*');return;}
+      // Keep native scrolling and Tab out to the host available, without letting
+      // artifact keyboard handlers activate controls or shortcuts.
+      if(!['Tab','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','PageUp','PageDown','Home','End',' '].includes(key))e.preventDefault();
+    }
+    const entry=target(e);
+    if(['pointermove','pointerover','mousemove','mouseover'].includes(e.type)) {
+      const next=entry?.[1];if(next!==hover){clear();hover=next;hover?.setAttribute('data-artifact-comment-hover','');}paint();
+    }
+    if(e.type==='pointerleave' && e.target===shield)clear();
+    if(e.type==='click' && entry)parent.postMessage({channel:COMMENT_CHANNEL,type:'select',anchor:anchor(...entry),...(e instanceof view.MouseEvent?{point:{x:e.clientX,y:e.clientY}}:{})},'*');
+    if(['click','dblclick','auxclick','contextmenu','pointerdown','mousedown','dragstart','drop'].includes(e.type))e.preventDefault();
+    e.stopImmediatePropagation();
+  };
+  const events=['keydown','keyup','keypress','pointerover','pointerenter','pointerout','pointerleave','pointermove','pointerdown','pointerup','pointercancel','mouseover','mouseenter','mouseout','mouseleave','mousemove','mousedown','mouseup','click','dblclick','auxclick','contextmenu','dragstart','dragover','drop','touchstart','touchmove','touchend','wheel'];
   const message = (e: MessageEvent) => {
     if(e.source !== parent || !e.data || e.data.channel !== COMMENT_HOST_CHANNEL) return;
-    if(e.data.type === 'mode') {mode=e.data.enabled===true;doc.documentElement.toggleAttribute('data-artifact-comment-mode',mode);if(!mode)clear();scanNow();}
+    if(e.data.type === 'mode') {setMode(e.data.enabled===true);scanNow();}
     if(e.data.type === 'rescan') scanNow();
-    if(e.data.type === 'focus' && typeof e.data.id === 'string') {const el=nodes.get(e.data.id);if(el){clear();hover=el;el.setAttribute('data-artifact-comment-hover','');el.scrollIntoView({block:'center',behavior:'smooth'});}}
+    if(e.data.type === 'focus' && typeof e.data.id === 'string') {const el=nodes.get(e.data.id);if(el){clear();hover=el;el.setAttribute('data-artifact-comment-hover','');el.scrollIntoView({block:'center',behavior:'smooth'});paint();}}
   };
-  const style = doc.createElement('style');style.dataset.artifactCommentUi='';style.textContent=`[data-artifact-comment-mode] :is(${selector}){cursor:crosshair!important}[data-artifact-comment-hover]{outline:3px solid var(--artifactkit-comment-accent,var(--ss-primary,#2563eb))!important;outline-offset:3px;scroll-margin:80px}`;
+  const style = doc.createElement('style');style.dataset.artifactCommentUi='';style.textContent=`[data-artifact-comment-mode] :is(${selector}){cursor:crosshair!important}[data-artifact-comment-highlight]{border:2px solid var(--artifactkit-comment-accent,#3b82f6);background:var(--artifactkit-comment-fill,rgba(59,130,246,.16))}[data-artifact-comment-hover]{scroll-margin:80px}:root:not([data-artifact-comment-mode]) [data-artifact-comment-hover]{outline:3px solid var(--artifactkit-comment-accent,#3b82f6)!important;outline-offset:3px}`;
   (doc.head??doc.documentElement).appendChild(style);
-  doc.addEventListener('keydown',keydown);doc.addEventListener('pointermove',move);doc.addEventListener('click',click,true);doc.addEventListener('pointerdown',pointerdown,true);view.addEventListener('message',message);view.addEventListener('scroll',send,true);view.addEventListener('resize',send);
+  for(const type of events)view.addEventListener(type,interact,{capture:true,passive:false});
+  view.addEventListener('message',message);view.addEventListener('scroll',send,true);view.addEventListener('resize',send);
   const observer=new view.MutationObserver(send);observer.observe(doc.documentElement,{childList:true,subtree:true,characterData:true});
   if(doc.readyState==='loading')doc.addEventListener('DOMContentLoaded',scanNow,{once:true});else scanNow();
-  return {dispose(){disposed=true;view.cancelAnimationFrame(queued);observer.disconnect();clear();style.remove();doc.documentElement.removeAttribute('data-artifact-comment-mode');doc.removeEventListener('DOMContentLoaded',scanNow);doc.removeEventListener('keydown',keydown);doc.removeEventListener('pointermove',move);doc.removeEventListener('click',click,true);doc.removeEventListener('pointerdown',pointerdown,true);view.removeEventListener('message',message);view.removeEventListener('scroll',send,true);view.removeEventListener('resize',send);}};
+  return {dispose(){disposed=true;view.cancelAnimationFrame(queued);observer.disconnect();clear();style.remove();shield.remove();doc.documentElement.removeAttribute('data-artifact-comment-mode');doc.removeEventListener('DOMContentLoaded',scanNow);for(const type of events)view.removeEventListener(type,interact,true);view.removeEventListener('message',message);view.removeEventListener('scroll',send,true);view.removeEventListener('resize',send);}};
 }
