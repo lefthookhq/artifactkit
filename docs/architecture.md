@@ -17,7 +17,7 @@ day one of any self-hosted build:
 
 ```
         ┌───────────────────────────────────────────────────────────┐
-        │ driving adapters: http handler, (next) MCP tools, CLI     │
+        │ driving adapters: http handler · MCP tools · CLI          │
         └───────────────────────────┬───────────────────────────────┘
                                     │ calls
         ┌───────────────────────────▼───────────────────────────────┐
@@ -35,7 +35,7 @@ day one of any self-hosted build:
                                            └────────┬───────────────┘
                                                     │ implemented by
         ┌───────────────────────────────────────────▼───────────────┐
-        │ driven adapters: memory · fs · (next) postgres · netlify  │
+        │ driven adapters: memory · fs · KV · Postgres · Supabase    │
         └───────────────────────────────────────────────────────────┘
 ```
 
@@ -65,22 +65,21 @@ not in a constant buried in a query.
 
 ## The comment protocol, in one page
 
-The artifact runs on an opaque origin with `connect-src 'none'`, so it cannot post a comment. It
-therefore contributes exactly two things over `postMessage`:
+The optional browser comments entry implements a host-installed picker and trusted viewer bridge.
+The artifact stays on an opaque origin with `connect-src 'none'`; it cannot call the comment API.
+The picker reports bounded anchor inventories and selected elements over `postMessage` using
+`artifactkit.comments`, protocol `v: 1`. The trusted host replies on
+`artifactkit.comments.host` with connect/mode/focus commands and a per-document session.
+Both sides validate the source window; the host also validates shape, bounds and session.
+Messages never supply authoritative author identity or grant permission to write.
 
-```js
-// artifact → host
-{ source: 'lh-artifact', type: 'anchors',
-  anchors: [{ id, kind, label, top, left, width, height, visible }] }
+The serving adapter's `comments: true` option instruments signed framed views without changing
+stored source. Raw share links remain uninstrumented and deny framing. The default chrome uses
+existing HTTP comment use cases; custom permission models supply a host-owned client.
+See [Element comments and viewer chrome](comments.md) for setup, customization and limitations.
 
-// host → artifact
-{ source: 'lh-host', type: 'set-mode' | 'focus' | 'rescan', id?, mode? }
-```
-
-The host validates `event.source === iframe.contentWindow` and nothing else. Anchor ids are
-content-derived (`tag:hash(first 80 chars of visible text):ordinal`), so they survive re-publishes and
-do not shift when a block is inserted above. Pixel geometry is ephemeral: recomputed on every scroll,
-never stored.
+Anchor ids are content-derived (`tag:hash(first 80 chars of visible text):ordinal`). Pixel geometry
+is transient and never stored. Dynamic layout does not change the comment's saved identity.
 
 Binding on read (see `domain/anchor/binding.ts`):
 
@@ -104,7 +103,11 @@ read-modify-write runs inside the optional `Lock` port.
 built from the same `Limits` the validator used. The HTTP adapter adds `no-store` for staff views and
 a 60-second private cache for share links, so revocation takes effect within a minute.
 
-## Postgres adapter (next)
+## Postgres adapter
+
+The Postgres adapter is implemented in `src/adapters/postgres/`. The SQL below is a
+conceptual excerpt; use the adapter’s exported `SCHEMA_SQL` or returned `schema`
+for its complete current schema, including state and activity tables.
 
 ```sql
 create table artifacts (

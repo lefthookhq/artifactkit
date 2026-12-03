@@ -1,0 +1,10 @@
+# Review release policy and package identity with Sean.
+/.github/ @seanspeaks
+/scripts/ @seanspeaks
+/package.json @seanspeaks
+/package-lock.json @seanspeaks
+/.npmrc @seanspeaks
+/.nvmrc @seanspeaks
+/.changeset/config.json @seanspeaks
+/docs/releases.md @seanspeaks
+/AGENTS.md @seanspeaks

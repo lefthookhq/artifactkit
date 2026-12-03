@@ -1,16 +1,19 @@
 <p align="center">
-  <img src="assets/wordmark.svg" alt="artifactkit" width="300">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/wordmark-reverse.svg">
+    <img src="assets/wordmark.svg" alt="ArtifactKit" width="300">
+  </picture>
 </p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/artifactkit"><img alt="npm" src="https://img.shields.io/npm/v/artifactkit?color=FF5E00&labelColor=141413"></a>
+  <a href="https://www.npmjs.com/package/@artifactkitdev/core"><img alt="npm" src="https://img.shields.io/npm/v/@artifactkitdev/core?color=81184F&labelColor=421238"></a>
   <a href="https://github.com/lefthookhq/artifactkit/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/lefthookhq/artifactkit/actions/workflows/ci.yml/badge.svg"></a>
-  <img alt="license" src="https://img.shields.io/badge/license-MIT-6B6862?labelColor=141413">
+  <img alt="license" src="https://img.shields.io/badge/license-MIT-655767?labelColor=421238">
 </p>
 
-Self-hosted HTML artifacts for agents. An agent publishes one self-contained HTML page, gets a
-versioned URL back, can update it in place, and can share it — and the page is served under a
-policy strict enough that "an agent wrote this HTML" is not a security incident.
+**Your artifacts. Bring your own AI.** Give the pages you make with AI a home on your own domain.
+Connect an agent through MCP, HTTP, or the CLI to publish HTML, then let another agent update
+the same artifact. You control the share link, the stored versions, and the policy that serves the page.
 
 Left Hook runs this shape in production for its staff. `artifactkit` is the same idea, rebuilt as a
 hexagonal core you can extend: swap the store, the signer, the event sink, or the comment backend
@@ -188,7 +191,7 @@ failures. Delivery is a port: `createInProcessSender()` by default,
 - **MCP** — seven tools, mountable in any MCP server (below).
 - **REST** — the same use cases behind `/api/artifacts`, documented by an OpenAPI 3.1 document at
   `/openapi.json` and rendered with Scalar at `/docs`. `npm run openapi` writes `docs/openapi.json`.
-- **CLI** — `npx artifactkit publish ./q1.html --title "Q1 plan"`, plus `list`, `get`, `edit`,
+- **CLI** — `npx --package=@artifactkitdev/core artifactkit publish ./q1.html --title "Q1 plan"`, plus `list`, `get`, `edit`,
   `share`, `unshare`, `rm`. Point it anywhere with `ARTIFACTKIT_URL` + `ARTIFACTKIT_TOKEN`.
 
 ## MCP
@@ -222,16 +225,21 @@ records "would you pay for hosted" votes from the landing page in `site/index.ht
 
 ## Releasing
 
-Changesets on `main`: add one with `npm run changeset`, merge, and the Release workflow opens a
-"Version Packages" PR; merging it publishes to npm with provenance signed by the workflow identity
-(configure trusted publishing for the package, or set `NPM_TOKEN`). No long-lived token in the repo,
-no manual `npm version`.
+The npm package is `@artifactkitdev/core`; its executable remains `artifactkit`.
+Changesets opens version PRs. Publication is a separate manual GitHub Actions workflow using npm
+trusted publishing (OIDC), provenance, and Sean's approval through the `npm-release` environment.
+`main` releases to `latest`; Changesets prereleases on `next` release to `next`.
 
 ```bash
-npm run changeset      # pick the bump, write one line for the changelog
-npm run build          # dist/ + .d.ts, imports rewritten to .js
-npm test               # the full suite
+npm run changeset      # choose @artifactkitdev/core, bump and changelog note
+npm run typecheck
+npm test
+npm run test:package   # actual packed install, public exports/types and CLI
 ```
+
+Sean has secured `artifactkit.dev` and the `artifactkitdev` npm organization. Publishing remains
+disabled pending the approved first publication and trusted-publisher setup. See [the release runbook](docs/releases.md) and [agent instructions](AGENTS.md).
+No npm publishing token is stored in Actions, and merging a version PR does not publish.
 
 ## Status
 
@@ -244,3 +252,9 @@ Not yet: the React viewer chrome (prototype exists outside this repo), a Postgre
 fan-out for comments, notifications. Drafted and next, in that order.
 
 MIT · © Left Hook
+
+## Element comments and viewer chrome
+
+Enable automatic element selection with the host's `comments: true` serving option, then mount the optional framework-independent `@artifactkitdev/core/browser/comments` chrome in your trusted viewer. It provides a quiet top-right comment button, an on-demand drawer, replies/resolution, version-aware anchors and configurable document/mockup/presentation/sales-room defaults. No agent-authored instrumentation is needed. See [the integration guide](docs/comments.md) and run `npm run demo:comments` for a local example. Publishing permissions and credentials stay on the host.
+
+A source-checkout [presentation starter](docs/presentation-template.md) extracts stable slides, reveal steps and separate presenter data from the supplied InSite reference. Build it with `npm run example:presentation`; publish only its public HTML if desired.

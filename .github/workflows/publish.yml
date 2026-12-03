@@ -1,0 +1,172 @@
+name: Publish npm
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: 'latest from main; next from next. Select the matching branch above.'
+        required: true
+        type: choice
+        options: [latest, next]
+      commit:
+        description: 'Full 40-character reviewed release commit, also the selected branch tip'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# Serialize both channels through registry verification and GitHub release recording.
+concurrency:
+  group: artifactkit-npm-publish
+  cancel-in-progress: false
+
+env:
+  RELEASE_CHANNEL: ${{ inputs.channel }}
+  RELEASE_SHA: ${{ inputs.commit }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - name: Check activation and immutable dispatch identity
+        env:
+          RELEASE_ENABLED: ${{ vars.RELEASE_ENABLED }}
+        run: |
+          test "$RELEASE_ENABLED" = true || { echo 'Publishing is disabled; complete docs/releases.md first.'; exit 1; }
+          test "$GITHUB_REPOSITORY" = lefthookhq/artifactkit
+          [[ "$RELEASE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          test "$GITHUB_SHA" = "$RELEASE_SHA"
+          case "$RELEASE_CHANNEL:$GITHUB_REF" in
+            latest:refs/heads/main|next:refs/heads/next) ;;
+            *) echo 'Dispatch from the matching channel branch.'; exit 1 ;;
+          esac
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - name: Check protected environment
+        run: node scripts/check-release-environment.mjs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Require the reviewed commit still be the branch tip
+        run: |
+          git fetch origin "${GITHUB_REF#refs/heads/}"
+          test "$(git rev-parse FETCH_HEAD)" = "$RELEASE_SHA"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Install pinned npm without replacing the running CLI
+        run: |
+          npm install --prefix "$RUNNER_TEMP/artifactkit-npm" npm@12.2.3 --ignore-scripts --no-audit --no-fund
+          echo "$RUNNER_TEMP/artifactkit-npm/node_modules/.bin" >> "$GITHUB_PATH"
+      - run: npm ci --ignore-scripts
+      - run: npm run release:check
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run test:package
+      - name: Prepare the exact Changesets tarball for approval
+        id: plan
+        run: |
+          npm run release:plan -- --output release-plan.json
+          npm run release:check -- --plan release-plan.json
+          npm run release:pack -- --from-publish-plan release-plan.json --out-dir release-pack
+          node scripts/snapshot-tags.mjs
+          npm run release:check -- --packed --summary
+          tar -tzf release-pack/packages/*.tgz > release-pack/CONTENTS.txt
+          { echo '<details><summary>Package contents</summary>'; echo; echo '```'; cat release-pack/CONTENTS.txt; echo '```'; echo '</details>'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        id: upload
+        with:
+          name: npm-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: release-pack/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: plan
+    environment: npm-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: ${{ needs.plan.outputs.artifact }}
+          path: release-pack
+          merge-multiple: true
+      - name: Recheck approval protection and branch tip after approval
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node scripts/check-release-environment.mjs
+          git fetch origin "${GITHUB_REF#refs/heads/}"
+          test "$(git rev-parse FETCH_HEAD)" = "$RELEASE_SHA"
+      - name: Install pinned npm without replacing the running CLI
+        run: |
+          npm install --prefix "$RUNNER_TEMP/artifactkit-npm" npm@12.2.3 --ignore-scripts --no-audit --no-fund
+          echo "$RUNNER_TEMP/artifactkit-npm/node_modules/.bin" >> "$GITHUB_PATH"
+      - run: npm ci --ignore-scripts
+      # Do not rebuild the approved artifact. No npm token or registry auth template.
+      - name: Publish the approved tarball with OIDC and provenance
+        run: npm run release
+        env:
+          NPM_CONFIG_PROVENANCE: 'true'
+          NPM_CONFIG_IGNORE_SCRIPTS: 'true'
+      - name: Verify registry contents, provenance presence and channel
+        run: npm run release:verify
+      - name: Verify registry signatures and attestations using npm
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          consumer="$(mktemp -d)"
+          npm install --prefix "$consumer" --ignore-scripts --no-audit --no-fund "@artifactkitdev/core@$VERSION"
+          npm audit signatures --prefix "$consumer"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: npm-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: release-pack/
+          if-no-files-found: error
+          retention-days: 90
+
+  record:
+    needs: [plan, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: npm-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: release-pack
+      - name: Create GitHub release only after registry verification
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          flags=(--latest)
+          if [ "$RELEASE_CHANNEL" = next ]; then flags=(--prerelease --latest=false); fi
+          existing="$(git ls-remote --tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$TAG")"
+          test -z "$existing" || { echo 'Tag exists; verify its target and use manual recovery.'; exit 1; }
+          gh release create "$TAG" --target "$RELEASE_SHA" --title "@artifactkitdev/core $TAG" \
+            --notes-file release-pack/RELEASE.md "${flags[@]}" \
+            release-pack/receipt.json release-pack/publish-plan.json release-pack/packages/*.tgz

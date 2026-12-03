@@ -6,7 +6,7 @@ that has `rpc(name, args)` — a `@supabase/supabase-js` **service-role** client
 
 ```ts
 import { createClient } from '@supabase/supabase-js';
-import { createSupabaseAdapter } from 'artifactkit/adapters/supabase';
+import { createSupabaseAdapter } from '@artifactkitdev/core/adapters/supabase';
 
 const adapter = createSupabaseAdapter(
   createClient(url, serviceRoleKey, { auth: { persistSession: false, autoRefreshToken: false } }),
@@ -56,7 +56,7 @@ credential; installing needs a *management* credential, any one of:
 After that, runtime needs only the project URL and the service-role key.
 
 ```sh
-node --input-type=module -e "import('artifactkit/adapters/supabase').then(m => console.log(m.SUPABASE_SCHEMA_SQL))" > artifactkit.sql
+node --input-type=module -e "import('@artifactkitdev/core/adapters/supabase').then(m => console.log(m.SUPABASE_SCHEMA_SQL))" > artifactkit.sql
 ```
 
 If the RPCs are missing, calls fail with `artifactkit schema is not installed`.

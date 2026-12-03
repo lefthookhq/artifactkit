@@ -1,0 +1,120 @@
+/**
+ * Self-contained runtime installed by the host at serve time, never authored by an agent.
+ * A literal script avoids runtime bundlers, filesystem access and CSP changes in Worker hosts.
+ * Keep all communication bounded and verify the parent WindowProxy, since origin is opaque.
+ */
+export const COMMENT_PICKER_SCRIPT = String.raw`(() => {
+  if (window.__artifactkitCommentPicker || window.parent === window) return;
+  window.__artifactkitCommentPicker = true;
+  const CHANNEL = 'artifactkit.comments';
+  const HOST = 'artifactkit.comments.host';
+  let session = '', mode = false, selected = null, targets = new Map(), anchors = [], originals = new Map();
+  let overlay, notice, scheduled = false, previousCursor = '';
+  const send = (data) => window.parent.postMessage({channel: CHANNEL, v: 1, session, ...data}, '*');
+  const label = el => {
+    const named = el.getAttribute('aria-label') || el.getAttribute('alt');
+    if (named) return named.replace(/\s+/g,' ').trim().slice(0,160);
+    if (el.matches('input,textarea,select,[contenteditable]')) return el.tagName.toLowerCase();
+    const walker = document.createTreeWalker(el,NodeFilter.SHOW_TEXT);
+    let text = '', node;
+    while ((node = walker.nextNode()) && text.length < 320) {
+      const parent = node.parentElement;
+      if (!parent || parent.closest('script,style,textarea,select,input,[contenteditable],[hidden],[aria-hidden="true"]')) continue;
+      if (getComputedStyle(parent).display === 'none' || getComputedStyle(parent).visibility === 'hidden') continue;
+      text += ' ' + node.textContent;
+    }
+    return text.replace(/\s+/g,' ').trim().slice(0,160) || el.tagName.toLowerCase();
+  };
+  const usable = el => el instanceof Element && !el.closest('[data-artifactkit-picker]') &&
+    !['HTML','BODY','SCRIPT','STYLE','HEAD','META','LINK','TEMPLATE','NOSCRIPT','OPTION','BR','IFRAME'].includes(el.tagName) &&
+    !el.closest('[hidden],[aria-hidden="true"]') && !['password','hidden'].includes(el.getAttribute('type')) &&
+    getComputedStyle(el).display !== 'none' && getComputedStyle(el).visibility !== 'hidden' &&
+    (el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0);
+  const hash = text => { let h = 2166136261; for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619); return (h >>> 0).toString(36); };
+  const scan = () => {
+    targets.clear(); anchors = []; const counts = new Map();
+    for (const el of document.body.querySelectorAll('*')) {
+      if (anchors.length >= 1500) break;
+      if (!usable(el)) continue;
+      const kind = el.tagName.toLowerCase(), text = label(el), key = kind + ':' + hash(text.slice(0,80));
+      const n = (counts.get(key) || 0) + 1; counts.set(key,n);
+      const anchor = {id: key + ':' + n, kind, text};
+      anchors.push(anchor); targets.set(anchor.id, el);
+    }
+    send({type:'anchors', anchors});
+  };
+  const hide = () => { if (overlay) overlay.hidden = true; };
+  const draw = el => {
+    selected = el;
+    if (!overlay) return;
+    if (!el || !usable(el)) { hide(); return; }
+    const r = el.getBoundingClientRect();
+    overlay.hidden = false; Object.assign(overlay.style,{top:r.top+'px',left:r.left+'px',width:r.width+'px',height:r.height+'px'});
+  };
+  const setMode = enabled => {
+    const wasMode = mode;
+    if (enabled && !mode) previousCursor = document.documentElement.style.cursor;
+    mode = enabled; hide(); selected = null;
+    if (notice) notice.hidden = !mode;
+    if (mode || wasMode) document.documentElement.style.cursor = mode ? 'crosshair' : previousCursor;
+    for (const [el, old] of originals) { if (old === null) el.removeAttribute('tabindex'); else el.setAttribute('tabindex',old); }
+    originals.clear();
+    if (mode) {
+      scan();
+      for (const el of targets.values()) { originals.set(el,el.getAttribute('tabindex')); el.setAttribute('tabindex','0'); }
+      const first = targets.values().next().value; if (first) first.focus({preventScroll:true});
+    }
+  };
+  const pick = el => {
+    if (!mode || !usable(el)) return;
+    scan();
+    const entry = [...targets.entries()].find(([,target]) => target === el);
+    if (!entry) return;
+    const anchor = anchors.find(a => a.id === entry[0]);
+    setMode(false); send({type:'selected', anchor});
+  };
+  const move = event => { if (mode) draw(event.target); };
+  const click = event => { if (!mode) return; event.preventDefault(); event.stopImmediatePropagation(); pick(event.target); };
+  const keydown = event => {
+    if (!mode) return;
+    if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); setMode(false); send({type:'cancelled'}); }
+    else if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopImmediatePropagation(); pick(document.activeElement); }
+  };
+  const schedule = () => {
+    if (scheduled || !session) return; scheduled = true;
+    setTimeout(() => { scheduled = false; scan(); if (mode) draw(selected); },200);
+  };
+  const message = event => {
+    const m = event.data;
+    if (event.source !== window.parent || !m || m.channel !== HOST || m.v !== 1 || typeof m.session !== 'string' || !m.session || m.session.length > 64) return;
+    if (m.type === 'connect') { session = m.session; scan(); return; }
+    if (m.session !== session) return;
+    if (m.type === 'mode' && typeof m.enabled === 'boolean') setMode(m.enabled);
+    if (m.type === 'rescan') scan();
+    if (m.type === 'focus' && typeof m.id === 'string') { const el = targets.get(m.id); if (el) { el.scrollIntoView({block:'center',behavior:'auto'}); draw(el); setTimeout(hide,1600); } }
+  };
+  const start = () => {
+    overlay = document.createElement('div'); overlay.dataset.artifactkitPicker = ''; overlay.hidden = true;
+    Object.assign(overlay.style,{position:'fixed',pointerEvents:'none',zIndex:'2147483647',outline:'2px solid #81184f',outlineOffset:'2px',background:'rgba(129,24,79,.08)'});
+    notice = document.createElement('div'); notice.dataset.artifactkitPicker = ''; notice.hidden = true;
+    notice.setAttribute('role','status'); notice.textContent = 'Select an element to comment · Esc to cancel';
+    Object.assign(notice.style,{position:'fixed',bottom:'20px',left:'20px',right:'20px',width:'fit-content',maxWidth:'calc(100% - 40px)',padding:'10px 14px',background:'#32132d',color:'#fdfafd',borderRadius:'8px',font:'14px/1.4 system-ui',pointerEvents:'none',zIndex:'2147483647'});
+    document.body.append(overlay,notice);
+    document.addEventListener('pointermove',move,true); document.addEventListener('focusin',move,true);
+    document.addEventListener('click',click,true); document.addEventListener('keydown',keydown,true);
+    window.addEventListener('message',message); window.addEventListener('scroll',() => { if (mode) draw(selected); },true); window.addEventListener('resize',schedule);
+    const observer = new MutationObserver(records => { if (records.some(r => !r.target.closest?.('[data-artifactkit-picker]'))) schedule(); });
+    observer.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class','style','hidden','aria-hidden','aria-label','alt']});
+    send({type:'ready'});
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded',start,{once:true}); else start();
+})();`;
+
+/** Stored HTML remains unchanged. Existing runtime is not duplicated in composed views. */
+export function withCommentPicker(html: string): string {
+  const marker = 'id="artifactkit-comment-picker"';
+  if (html.includes(marker)) return html;
+  const script = `<script ${marker}>${COMMENT_PICKER_SCRIPT}</script>`;
+  // Browsers process a trailing script in the body, without regex-rewriting authored scripts/comments.
+  return html + '\n' + script;
+}

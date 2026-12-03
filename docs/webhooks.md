@@ -72,7 +72,7 @@ so ordering per artifact holds). On a serverless host, point a scheduled functio
 ## Swapping in Svix
 
 ```ts
-import { createSvixSender } from 'artifactkit/adapters/webhook/svix';
+import { createSvixSender } from '@artifactkitdev/core/adapters/webhook/svix';
 
 const webhooks = createWebhookService({
   subscriptions, log, runtime,

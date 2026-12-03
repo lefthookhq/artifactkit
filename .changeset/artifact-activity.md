@@ -1,5 +1,5 @@
 ---
-"artifactkit": minor
+"@artifactkitdev/core": minor
 ---
 
 Activity cursor: every mutation is recorded with a global sequence, and

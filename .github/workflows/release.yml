@@ -1,52 +1,43 @@
-name: Release
+name: Version packages
 
 on:
   push:
-    branches: [main]
-
-concurrency:
-  group: release
-  cancel-in-progress: false
+    branches: [main, next]
+  workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
-  id-token: write # npm provenance via OIDC
+  contents: read
+
+concurrency:
+  group: version-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  release:
+  version:
+    if: ${{ github.repository == 'lefthookhq/artifactkit' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/next') }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 22
-          cache: npm
-          registry-url: https://registry.npmjs.org
-      - run: npm ci
-      - run: npm run typecheck && npm test
-
-      # Opens/updates a "Version Packages" PR from the changesets on main; publishes when that PR
-      # merges. Provenance is signed by the workflow identity.
-      #
-      # Gated on a repository variable so a fork or a fresh clone never fails the build for lack of
-      # publish credentials: set RELEASE_ENABLED=true and either configure trusted publishing for
-      # the package on npmjs.com (preferred, no token) or add an NPM_TOKEN secret.
-      - uses: changesets/action@v1
-        if: ${{ vars.RELEASE_ENABLED == 'true' }}
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Install pinned npm without replacing the running CLI
+        run: |
+          npm install --prefix "$RUNNER_TEMP/artifactkit-npm" npm@12.2.3 --ignore-scripts --no-audit --no-fund
+          echo "$RUNNER_TEMP/artifactkit-npm/node_modules/.bin" >> "$GITHUB_PATH"
+      - run: npm ci --ignore-scripts
+      # Omitting `publish` makes this a version-only action. Approve CI on its PR if held.
+      - uses: changesets/action@a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d # v1
         with:
-          version: npx changeset version
-          publish: npm run release
+          version: npm run release:version
           commit: 'chore: version packages'
           title: 'chore: version packages'
+          createGithubReleases: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
-      - name: Release disabled
-        if: ${{ vars.RELEASE_ENABLED != 'true' }}
-        run: |
-          echo "Publishing is off. Set the repository variable RELEASE_ENABLED=true and configure"
-          echo "npm trusted publishing (or an NPM_TOKEN secret) to let this workflow publish."

@@ -3,16 +3,16 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Artifact Kit — HTML artifacts for agents, served by you</title>
+<title>ArtifactKit — Your artifacts. Bring your own AI.</title>
 <link rel="icon" href="/assets/favicon.svg">
 <meta name="description" content="Publish one self-contained HTML page from any agent, get a versioned link back. Sandboxed, commented, shareable — behind your own domain and your own storage.">
-<meta property="og:title" content="Artifact Kit">
+<meta property="og:title" content="ArtifactKit">
 <meta property="og:description" content="HTML artifacts for agents, served by you.">
 <meta property="og:image" content="/assets/og.png">
 <style>
   :root{
-    --ink:#141413; --paper:#FAF9F5; --surface:#FFFFFF; --orange:#FF5E00; --grey:#6B6862;
-    --faint:#97938B; --hair:#E7E4DC; --hair-strong:#D9D5CB; --code:#F1EFE8;
+    --ink:#32132d; --paper:#fdfafd; --surface:#FFFFFF; --brand-accent:#81184f; --grey:#655767;
+    --faint:#766477; --hair:#e2d8e4; --hair-strong:#d8c6d9; --code:#f4edf5;
     --sans:ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif;
     --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,monospace;
   }
@@ -36,9 +36,9 @@
   .eyebrow{display:inline-flex;align-items:center;gap:8px;font:500 12px/1 var(--mono);letter-spacing:.06em;
            text-transform:uppercase;color:var(--grey);border:1px solid var(--hair-strong);border-radius:999px;
            padding:7px 12px;background:var(--surface)}
-  .eyebrow b{width:6px;height:6px;border-radius:50%;background:var(--orange)}
+  .eyebrow b{width:6px;height:6px;border-radius:50%;background:var(--brand-accent)}
   h1{font-size:clamp(38px,5.4vw,62px);line-height:1.04;letter-spacing:-0.035em;font-weight:650;margin:22px 0 18px;max-width:20ch}
-  h1 em{font-style:normal;color:var(--orange)}
+  h1 em{font-style:normal;color:var(--brand-accent)}
   .lede{font-size:19px;line-height:1.55;color:var(--grey);max-width:56ch;margin:0 0 30px}
   .cta{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
   .btn{display:inline-flex;align-items:center;gap:8px;padding:11px 18px;border-radius:9px;font-size:15px;
@@ -59,19 +59,19 @@
   .card{background:var(--surface);border:1px solid var(--hair);border-radius:14px;padding:22px}
   .card h3{margin:0 0 6px;font-size:16px;font-weight:600;letter-spacing:-0.01em}
   .card p{margin:0;color:var(--grey);font-size:14.5px;line-height:1.55}
-  .card .tag{font:500 11px/1 var(--mono);letter-spacing:.05em;text-transform:uppercase;color:var(--orange);
+  .card .tag{font:500 11px/1 var(--mono);letter-spacing:.05em;text-transform:uppercase;color:var(--brand-accent);
              display:block;margin-bottom:12px}
   .card code{font:12.5px var(--mono);background:var(--code);padding:2px 6px;border-radius:5px;color:#2B2A28}
 
   .steps{display:grid;gap:1px;background:var(--hair);border:1px solid var(--hair);border-radius:14px;overflow:hidden}
   .step{background:var(--surface);padding:24px 26px;display:grid;grid-template-columns:44px 1fr;gap:18px;align-items:start}
-  .step .num{font:600 13px/1 var(--mono);color:var(--orange);padding-top:4px}
+  .step .num{font:600 13px/1 var(--mono);color:var(--brand-accent);padding-top:4px}
   .step h3{margin:0 0 4px;font-size:16.5px;font-weight:600}
   .step p{margin:0;color:var(--grey);font-size:14.5px;max-width:70ch}
 
-  pre{overflow:auto;background:#141413;color:#EDEBE4;border-radius:12px;padding:18px 20px;font:13px/1.7 var(--mono);margin:0}
+  pre{overflow:auto;background:#32132d;color:#EDEBE4;border-radius:12px;padding:18px 20px;font:13px/1.7 var(--mono);margin:0}
   pre .c{color:#8E8A80}
-  pre .k{color:#FF9E66}
+  pre .k{color:#ffacc4}
   .split{display:grid;grid-template-columns:1.1fr .9fr;gap:28px;align-items:start}
 
   .guarantees{display:grid;grid-template-columns:repeat(2,1fr);gap:14px}
@@ -79,7 +79,7 @@
      border-radius:12px;padding:16px 18px}
   .g b{font-size:14.5px;font-weight:600;display:block;margin-bottom:2px}
   .g span{color:var(--grey);font-size:13.5px;line-height:1.5}
-  .g .dot{width:7px;height:7px;border-radius:50%;background:var(--orange);margin-top:7px;flex:none}
+  .g .dot{width:7px;height:7px;border-radius:50%;background:var(--brand-accent);margin-top:7px;flex:none}
 
   .ask{background:var(--ink);color:var(--paper);border-radius:18px;padding:38px 36px;display:grid;
        grid-template-columns:1.15fr .85fr;gap:34px}
@@ -90,7 +90,7 @@
   .vote button{flex:1;padding:10px 8px;border-radius:9px;border:1px solid rgba(255,255,255,.16);
                background:transparent;color:var(--paper);font:560 14px var(--sans);cursor:pointer;transition:.14s}
   .vote button:hover{background:rgba(255,255,255,.08)}
-  .vote button[aria-pressed=true]{background:var(--orange);border-color:var(--orange);color:#fff}
+  .vote button[aria-pressed=true]{background:var(--brand-accent);border-color:var(--brand-accent);color:#fff}
   .vote input{width:100%;padding:10px 12px;border-radius:9px;border:1px solid rgba(255,255,255,.16);
               background:rgba(255,255,255,.04);color:var(--paper);font:14px var(--sans)}
   .vote input::placeholder{color:#8E8A80}
@@ -119,11 +119,11 @@
 
 <nav>
   <div class="wrap">
-    <a href="/"><img src="/assets/wordmark.svg" alt="Artifact Kit"></a>
+    <a href="/"><img src="/assets/wordmark.svg" alt="ArtifactKit"></a>
     <div class="links">
       <a href="/docs">API</a>
       <a href="https://github.com/lefthookhq/artifactkit">GitHub</a>
-      <a href="https://www.npmjs.com/package/artifactkit">npm</a>
+      <a href="https://www.npmjs.com/package/@artifactkitdev/core">npm</a>
       <a class="nav-cta" href="#hosted">Would you pay for hosting?</a>
     </div>
   </div>
@@ -132,7 +132,7 @@
 <header class="hero">
   <div class="wrap">
     <span class="eyebrow"><b></b> Open source · MIT · self-hosted</span>
-    <h1>HTML artifacts for agents. <em>Served by you.</em></h1>
+    <h1>Your artifacts. <em>Bring your own AI.</em></h1>
     <p class="lede">
       An agent publishes one self-contained page and gets a versioned link back. Sandboxed so it cannot
       phone home, versioned so nothing is overwritten, shareable without a login, commentable by the
@@ -141,7 +141,7 @@
     <div class="cta">
       <a class="btn btn-primary" href="#quickstart">Get started</a>
       <a class="btn btn-ghost" href="/docs">Read the API</a>
-      <span class="install">$ npm i artifactkit</span>
+      <span class="install">$ npm i @artifactkitdev/core</span>
     </div>
   </div>
 </header>
@@ -199,7 +199,7 @@
       <div class="card">
         <span class="tag">CLI</span>
         <h3>One command to ship a page</h3>
-        <p><code>npx artifactkit publish ./q1.html --title "Q1 plan"</code>. Edit in place with literal replacements, share, revoke, list. Built for the terminal and for CI.</p>
+        <p><code>npx --package=@artifactkitdev/core artifactkit publish ./q1.html --title "Q1 plan"</code>. Edit in place with literal replacements, share, revoke, list. Built for the terminal and for CI.</p>
       </div>
     </div>
   </div>
@@ -217,11 +217,11 @@
       </div>
     </div>
     <pre><span class="c"># run it locally</span>
-npm i artifactkit
+npm i @artifactkitdev/core
 npm run demo          <span class="c"># :8788, API + docs + artifacts</span>
 
 <span class="c"># publish from the CLI</span>
-npx artifactkit publish ./report.html \
+npx --package=@artifactkitdev/core artifactkit publish ./report.html \
   --title <span class="k">"Q1 plan"</span>
 
 <span class="c"># or mount the tools in your own MCP server</span>
@@ -259,7 +259,7 @@ registerArtifactTools(server, deps, {
         </p>
       </div>
       <form class="vote" id="vote">
-        <div class="row" role="group" aria-label="Would you pay for hosted Artifact Kit?">
+        <div class="row" role="group" aria-label="Would you pay for hosted ArtifactKit?">
           <button type="button" data-verdict="yes" aria-pressed="false">Yes, I'd pay</button>
           <button type="button" data-verdict="maybe" aria-pressed="false">Maybe</button>
           <button type="button" data-verdict="no" aria-pressed="false">Self-host is fine</button>
@@ -278,7 +278,7 @@ registerArtifactTools(server, deps, {
     <span>MIT · built by Left Hook</span>
     <a href="https://github.com/lefthookhq/artifactkit">GitHub</a>
     <a href="/docs">API</a>
-    <a href="https://www.npmjs.com/package/artifactkit">npm</a>
+    <a href="https://www.npmjs.com/package/@artifactkitdev/core">npm</a>
     <span class="spacer">artifactkit.dev</span>
   </div>
 </footer>
