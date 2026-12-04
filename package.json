@@ -1,6 +1,6 @@
 {
   "name": "@artifactkitdev/core",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Self-hosted HTML artifacts for agents: publish, version, share \u2014 with a hexagonal core you can extend.",
   "type": "module",
   "license": "MIT",
