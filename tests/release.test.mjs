@@ -6,6 +6,99 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { validateRelease, validatePlan, validatePublishEnvironment, REGISTRY, REPOSITORY, PACKAGE } from '../scripts/release-policy.mjs';
 import { validateEnvironment } from '../scripts/check-release-environment.mjs';
+import { verifyPublication } from '../scripts/publication-verification.mjs';
+
+const published = { name: PACKAGE, version: '0.2.3-next.1', channel: 'next', integrity: 'sha512-approved' };
+const beforeTags = { latest: '0.2.3-next.0', next: '0.2.3-next.0' };
+const registryMetadata = () => ({ version: published.version, dist: {
+  integrity: published.integrity, attestations: { url: `${REGISTRY}/-/attestations/test` },
+} });
+const jsonResponse = (body, status = 200) => new Response(JSON.stringify(body), { status });
+const registryFixture = (read, options = {}) => {
+  let time = 0;
+  const calls = [];
+  return { calls, options: {
+    now: () => time,
+    sleep: async (ms) => { time += ms; },
+    fetch: async (url, request) => {
+      calls.push({ url, request });
+      return read(url, time, calls.length);
+    },
+    ...options,
+  } };
+};
+
+test('registry verification waits minutes for version, provenance and tag visibility without writes', async () => {
+  const fixture = registryFixture((url, time) => {
+    if (url.endsWith(published.version)) {
+      if (time < 60_000) return jsonResponse({}, 404);
+      const metadata = registryMetadata();
+      if (time < 90_000) delete metadata.dist.attestations;
+      return jsonResponse(metadata);
+    }
+    return jsonResponse({ 'dist-tags': time < 120_000 ? beforeTags : { ...beforeTags, next: published.version } });
+  });
+  const result = await verifyPublication(published, beforeTags, fixture.options);
+  assert.equal(result.tags.next, published.version);
+  assert.equal(result.tags.latest, beforeTags.latest);
+  assert(fixture.calls.length > 6);
+  assert(fixture.calls.every(({ request }) => !request.method && !request.body && request.cache === 'no-store'));
+});
+
+test('registry verification retries transient reads but fails closed on forbidden responses', async () => {
+  const fixture = registryFixture((url, time, call) => {
+    if (call === 1) throw new TypeError('fetch failed');
+    if (call === 2) throw new DOMException('timeout', 'TimeoutError');
+    if (call === 3) return jsonResponse({}, 429);
+    if (call === 4) return jsonResponse({}, 503);
+    return jsonResponse(url.endsWith(published.version) ? registryMetadata() : {
+      'dist-tags': { ...beforeTags, next: published.version },
+    });
+  });
+  await verifyPublication(published, beforeTags, fixture.options);
+  const forbidden = registryFixture(() => jsonResponse({}, 403));
+  await assert.rejects(verifyPublication(published, beforeTags, forbidden.options), /Unexpected registry status: 403/);
+  assert.equal(forbidden.calls.length, 1);
+});
+
+test('registry verification rejects integrity, version and provenance host mismatches immediately', async () => {
+  for (const [metadata, message] of [
+    [{ ...registryMetadata(), version: 'other' }, /Unexpected registry version/],
+    [{ ...registryMetadata(), dist: { ...registryMetadata().dist, integrity: 'sha512-tampered' } }, /integrity differs/],
+    [{ ...registryMetadata(), dist: { ...registryMetadata().dist, attestations: { url: 'https://evil.example/proof' } } }, /Unexpected attestation host/],
+  ]) {
+    const fixture = registryFixture(() => jsonResponse(metadata));
+    await assert.rejects(verifyPublication(published, beforeTags, fixture.options), message);
+    assert.equal(fixture.calls.length, 1);
+  }
+});
+
+test('a preview preserves any existing latest baseline but cannot introduce or move latest', async () => {
+  for (const previous of [undefined, '0.2.2', '0.2.3-next.0']) {
+    const before = previous ? { latest: previous } : {};
+    const fixture = registryFixture((url) => jsonResponse(url.endsWith(published.version) ? registryMetadata() : {
+      'dist-tags': { ...before, next: published.version },
+    }));
+    await verifyPublication(published, before, fixture.options);
+    const changed = registryFixture((url) => jsonResponse(url.endsWith(published.version) ? registryMetadata() : {
+      'dist-tags': { latest: published.version, next: published.version },
+    }));
+    await assert.rejects(verifyPublication(published, before, changed.options), /leave latest unchanged/);
+  }
+});
+
+test('registry verification has a bounded deadline and never accepts absent provenance or stale tags', async () => {
+  for (const pending of ['version', 'provenance', 'tags']) {
+    const fixture = registryFixture((url) => {
+      if (pending === 'version') return jsonResponse({}, 404);
+      const metadata = registryMetadata();
+      if (pending === 'provenance') delete metadata.dist.attestations;
+      return jsonResponse(url.endsWith(published.version) ? metadata : { 'dist-tags': beforeTags });
+    }, { timeoutMs: 25_000 });
+    await assert.rejects(verifyPublication(published, beforeTags, fixture.options), /recover without republishing/);
+    assert(fixture.calls.length <= 6);
+  }
+});
 
 const sha = 'a'.repeat(40);
 const stable = () => ({
