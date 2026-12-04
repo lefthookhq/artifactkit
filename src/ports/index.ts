@@ -239,5 +239,7 @@ export interface Runtime extends Clock {
 export * from './grant-store.ts';
 export * from './principal-directory.ts';
 export * from './doc-store.ts';
+export * from './asset-store.ts';
+export * from './file-source.ts';
 
 export const NO_EVENTS: EventSink = { publish: async () => {} };
