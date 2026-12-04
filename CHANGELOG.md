@@ -1,0 +1,142 @@
+# @artifactkitdev/core
+
+## 0.2.0
+
+### Minor Changes
+
+- 93e9169: Activity cursor: every mutation is recorded with a global sequence, and
+  `GET /api/artifacts/{id}/events?after=<seq>` reads from it — long-polling with `wait`, no websocket.
+  Memory, filesystem and Postgres logs; telemetry is a downstream side channel that cannot fail a
+  publish.
+- d32e3d3: Add an optional AnalyticsStore with memory and Supabase adapters, idempotent audience visits,
+  unique viewer and live comment summaries. Exclude owner previews, HEAD and failed requests,
+  and support signed visit identities so host iframe renewals do not inflate counts.
+- a807314: Export browser storage bridges; add optional access policies and a Supabase state, access and lead adapter. Bind guest frame tokens to link/policy revisions, support authorized editor versions, and check ownership on REST state/comment routes. Existing deployments retain viewer-only public links unless configured otherwise.
+- 3aac98f: Artifact state: a `window.storage`-style key-value store a published page can use without network
+  access, written by the viewer chrome over `postMessage` and served from `/api/artifacts/{id}/state`.
+  Memory and Postgres adapters (with compare-and-set), Cloudflare KV without it, and the caps —
+  256 KB a value, 20 MB an artifact — enforced in one place.
+- d1d88ab: Webhook subscriptions: signed, filtered, at-least-once deliveries of artifact and state events, with
+  backoff, dead letters and auto-disable. Delivery is a port — in-process sender by default, Svix
+  adapter for hosted retries and replay.
+- 1741595: Capability runtime (ADR 0007, steps 1-3): a page written for Claude's published-artifact runtime
+  (`claude.use('db' | 'user' | 'artifact' | 'comments' | 'permissions' | 'downloads')`) runs on artifactkit.
+  Publishers declare `capabilities` and a `contract` pin (omit keeps, `{}` clears, non-empty is the full set;
+  unknown names and bad config are refused with a reason). Access is graded `view` < `interact` < `admin` < `owner`
+  through new `GrantStore` and `PrincipalDirectory` ports, and a new `DocStore` port backs `db` (documents,
+  queries, rules, live snapshots driven by `artifact.data.changed`). Every capability rides one postMessage
+  channel (`artifactkit.cap`) through the viewer chrome; `artifactkit.storage` stays as an alias. New REST
+  `/api/artifacts/{id}/cap` and `/data`, and an `artifact_data` MCP tool. Single-owner deployments are unchanged
+  by default. Postgres and Supabase refuse capability declarations until their native adapters land.
+- 1fcd6e9: Land the collaboration work on top of element comments: `browser/comments` now also exports the artifact-side
+  component bridge (`installCommentBridge`, `isCommentMessage`, `commentAnchorId`, `bindAnchor`; its geometry anchor is
+  `ComponentAnchor` / `isComponentAnchor` so the picker's `CommentAnchor` is unchanged). The analytics cookie and the
+  injected comment picker compose on the audience route. Adds the `browser/protocol`, `application/state` and
+  `domain/access` entry points, and `application/access` and `adapters/posthog` entry points for hosts that consume them.
+- 4cde021: Collaboration roles now map onto capability levels (ADR 0006). New `contributor` role (level `interact`) between
+  `commenter` and `editor`: signed in, may write where a page's `db` rules allow, may not republish. `domain/access` gains
+  `levelFor` (returns `{ level, comment }`), `levelOfRole`, `readAccess` and `ACCESS_ROLES`; `accessFor` keeps its four booleans
+  and is derived from `levelFor`. The capability service resolves level and the new `comment` permission from an artifact's
+  access settings when it has them (link role capped at `view` for visitors without a verified email; highest of link and
+  email grant wins), otherwise as before. `comments.create|reply|resolve` need `comment`; `user.can('comment')` and the `/cap`
+  manifest's `comment` report it. New `grantStoreOverAccess` (`artifactkit/adapters/grants`) projects the settings as a
+  `GrantStore` read model. `setAccessSettings` refuses a link role above `viewer` when the deployment cannot identify
+  visitors (wire a `PrincipalDirectory` or set `Deps.verifiesVisitors`), and `getAccessSettings` returns
+  `canIdentifyVisitors`. No SQL migration: `contributor` is a new value in an existing jsonb document. Before rolling back to a
+  build without it, set any `contributor` grant back to `commenter`. The capability-runtime ADR is renumbered 0007.
+- 1a3fa13: Serving and publishing for the capability runtime: the serving handler installs the `claude.use` shim into pages that
+  declare capabilities (a build-time, self-contained script; pages that declare none are unchanged and the CSP is
+  unchanged), `mountCapabilities` mounts the viewer-side broker in one call, `normalizeFragment` and a `normalize`
+  option wrap an HTML fragment into the complete document the contract requires, and the CLI gains
+  `publish`/`update` options (`--normalize`, `--capabilities`, `--contract`, `--expected-version`, `--upload`).
+  New `artifact_upload_url` MCP tool and `POST /api/uploads` mint one-time upload tickets; `PUT
+  /api/artifacts/{id|new}/upload/{ticket}` accepts the page without it passing through an agent's context.
+- f5e280a: Native Postgres and Supabase stores for the capability runtime (ADR 0007, step 5): `GrantStore` and
+  `DocStore` (`adapter.grants`, `adapter.docs`) with SQL where/order/limit/cursor pushdown, atomic batches and
+  conditional writes, and the artifact store now keeps a page's runtime `capabilities` and `contract`, so
+  publishing a declaration is no longer refused there. The schema is additive and idempotent; run `adapter.schema`
+  (Postgres) or `SUPABASE_SCHEMA_SQL` before deploying, see `docs/native-stores.md` for order, upgrade and rollback.
+  `DocStore` gains an optional `countIn`.
+- 77432a4: New `artifactkit/adapters/supabase`: store, bodies and comments over the Supabase Data API with an
+  injected service-role client and narrow, service_role-only RPCs (atomic expected-version writes, bodies
+  committed with metadata). Installing from git now builds `dist/` (`prepare` script), and
+  `registerArtifactTools` gains `schemaAdapter` (McpServer needs Zod, not JSON Schema) and `only`.
+  
+  The optional `ArtifactStore.putWithBodies` commit keeps concurrent Supabase updates paired with their
+  operation-owned HTML; metadata-only writes cannot flush staged content, and reads expose committed bodies only.
+  
+  Unsharing now persists the cleared share token, allowing a subsequent ordinary share to mint a working link.
+- f45eb76: View events, a PostHog exemplar deployment, and an optional email gate in front of share links, so a
+  published artifact can be handed out as a lead magnet.
+- c254e7f: Add an optional PostHog audience adapter with stable visit identities, a parameterized saved endpoint,
+  bounded caching and request deadlines. Allow unavailable audience counts to be represented as null,
+  so deployments can still show live database comment counts when their analytics provider is down.
+- 24c478d: Add optional, customizable browser comment chrome with automatic element selection, a quiet comment button and an on-demand discussion drawer. Include framework-independent clients/protocol helpers, host-enabled picker injection for framed views, and experience presets. Enforce owner isolation and displayed-version existence on HTTP comment routes.
+- 11422e9: Adopt the @artifactkitdev/core package name while preserving the artifactkit CLI. Repair the domain entry point, ship sources for declaration maps, and verify public exports from an installed tarball. Releases use Changesets, approved GitHub Actions OIDC publishing with provenance, and separate latest/next channels.
+  
+  Align the supported toolchain with Node 22.22.2+, Node 24.15+ or Node 26+, and npm 12.2.3+. Export the documented browser bridge, web runtime and Svix adapter entry points.
+- 008d834: Capability runtime, Tier 2 (ADR 0007): `assets` and `files`. `assets` stores images, SVG (sanitised through a
+  strict allowlist on upload), video, PDF, fonts and text files for an artifact (20 MiB, CSS/JS 16 MiB, SVG 2 MiB,
+  per-artifact quota with `usage`), writer-only, served at `/_blob/<id>` with `nosniff`, a sandboxing CSP and
+  SVG-as-image-only, behind a new `AssetStore` port (memory and filesystem adapters). `files` gives a page
+  read-only `list`/`read`/`download` of a host-registered source as the viewer, behind a new `FileSource` port and
+  a `FileAuthorizer` (local directory with a symlink-safe jail, git at a ref, memory), with `asSampleTools()`;
+  an unauthorised viewer gets `not_found`, never a prompt. A page that declares `assets`, `files`, `mcp` or
+  `sample` can no longer be shared by public link. View tokens now verify their prefix.
+- 2e54edd: Capability runtime, Tier 3: `room`, `sample`, `mcp` and `dictation` are served (ADR 0007 §7, claude-0.2.75).
+  `room` is realtime moments and presence over a long-polled `RoomHub` (in-process adapter), with topic sends
+  gated by the viewer's current level; `sample` streams a model answer with page-supplied tools through a
+  `Sampler` (Anthropic Messages adapter, host key, per-viewer consent, rate limits and the contract's cache);
+  `mcp` calls tools on host-registered servers through a `ToolGateway` (streamable-HTTP client) under the page's
+  manifest allowlist, with host-held credentials, so a page that declares it can never be public; `dictation` is
+  chrome-only with a pluggable recognizer. New adapter exports `adapters/room`, `adapters/anthropic`,
+  `adapters/mcp`. A capability whose port is not wired is not served and resolves `null`.
+- 8c8edeb: Adapter authors: `StateStore.put` now returns the `StateEntry` it committed, and the store assigns
+  `rev` (previous rev + 1) atomically with the write; the `rev` on the argument is ignored.
+  `putIfRev` is unchanged. `StateService.write` returns that entry instead of re-reading, so concurrent
+  writers can no longer be handed each other's value or revision. Memory and filesystem serialise per
+  key in-process, Postgres and Supabase bump `rev` inside the write statement, and Cloudflare KV keeps
+  its documented last-write-wins limit. Redeploy the Supabase collaboration schema: `artifactkit_state`
+  now returns the committed row on a put.
+
+### Patch Changes
+
+- a2445d0: Adopt the Bracketed Overprint identity for project artwork, the standalone site, and the default comment and email-gate colors. Existing comment theme properties continue to work.
+- 090e555: Capability runtime review fixes, round 4. The `room` chrome provider keeps its poll cursor across a transient
+  poll failure (it rewound to 0 and re-delivered what the page already had); the cursor resets only when the hub
+  no longer knows the peer or the label changed. The SVG sanitiser declares `xmlns:xlink` on the root whenever any
+  retained descendant uses an `xlink:` attribute (a `<use xlink:href>` otherwise came out as invalid XML). The
+  Anthropic sampler treats a stream that closes cleanly before `message_stop` as an interrupted answer
+  (`upstream_error` with the partial text) instead of a successful, cacheable one, and reads a final SSE frame that
+  has no trailing blank line. `db` watches also re-read on `artifact.updated` and `artifact.published`, so a rules
+  change that makes a path private is reported instead of leaving a stale snapshot.
+- 438550e: Capability runtime review fixes. `db` writes commit against the version they read and retry on a lost race
+  (bounded; a pinned write still conflicts), so parallel writers no longer lose a merge or reuse a version; a store
+  without compare-and-set is serialised with the runtime lock (`createDbService({ lock })`). A `db` query cursor is the
+  last row's sort tuple (`{ id, value }` or `{ id, missing: true }`) and resumes strictly after it, so deleting or
+  editing the cursor's document, or ties on the ordered value, no longer repeat or skip rows; a native `DocStore.query`
+  must start strictly after that tuple. File-listing cursors are UTF-8 safe. The viewer chrome (`mountCapabilities`)
+  polls the new `GET /api/artifacts/{id}/cap/events` with the viewer's own credential (events limited to what that
+  viewer may see), reports a refused poll through `onActivityError` and `activity.state()`, wraps `assets`, `mcp` and
+  `room` in their converting providers, and advertises chrome-only capabilities (`downloads`, `dictation`, `sample`)
+  only when a provider was supplied.
+- a0ffe7a: Review fixes for the capability runtime. `db.acquire()` now stores the new lease, so a renewal extends the expiry and a
+  rival is refused until it ends (previously the old lease was restored and several holders could win in a row). A `db`
+  query on a native `DocStore` that has to hide unreadable documents asks the store for a wider window until the page is
+  full, so a limit no longer loses readable rows behind unreadable ones; a `DocStore.query` may therefore be called again
+  with a larger `limit` and the same cursor, and must keep its ordering. A batch is checked against
+  `maxDocsPerCollection` per collection (net of its own deletes), and a conditional delete that loses mid-batch on a
+  non-atomic store is a `conflict` carrying the `applied` count. The browser `sample` provider ends every subscription
+  when a run finishes, joins one, or answers from cache, so a page no longer runs out of its 64 host subscription slots.
+- cd2c46f: Viewer chrome: an artifact page can no longer reach what it was not given. `createCapabilityHost` now enforces the
+  manifest on every request (a capability absent from it is refused with `not_granted`, with no provider call, and
+  lookups ignore `Object.prototype`), accepts only the operations a page's own namespace defines (`PAGE_OPS`; `ops`
+  extends it for a custom capability), and refuses cyclic, over-deep or over-large arguments. `mountCapabilities`
+  registers a chrome-supplied provider only when the server's manifest lists it for the viewer, so a guest cannot
+  start member-only dictation. A page can no longer send `permissions.record` to fabricate a consent (the chrome's own
+  dialog writes it), overlapping `permissions.request` calls ask once, `artifact.publish` never takes the page's
+  `loadedVersion`, and the comments provider validates what it hands to the shell's UI. Subscriptions: a provider that
+  refuses synchronously frees its slot and answers, a reused subscription id is refused instead of orphaning the first
+  stream, and `unsubscribe` is scoped to its capability. `mcp` cache identities cannot collide through crafted server or
+  tool names. A `db` batch's artifact-wide document cap counts net growth, so deleting one document to create another
+  at the limit is allowed.
