@@ -78,6 +78,9 @@ export function buildDocument(base: string): Record<string, unknown> {
                     title: { type: 'string', maxLength: 120 },
                     html: { type: 'string' },
                     description: { type: 'string', maxLength: 500 },
+                    capabilities: { type: 'object', description: 'Runtime capabilities the page uses, e.g. {"db":{}}' },
+                    contract: { type: 'string', example: 'claude-0.2.75' },
+                    normalize: { type: 'boolean', description: 'Opt in: wrap an HTML fragment into a complete document' },
                   },
                 },
                 example: { title: 'Q1 plan', html: '<!doctype html><html><body><h1>Q1</h1></body></html>' },
@@ -318,6 +321,34 @@ export function buildDocument(base: string): Record<string, unknown> {
             'the viewer chrome over postMessage, and the chrome makes this call with the session. `shared` needs the ' +
             'artifact to have a share link.',
           responses: { '200': { description: 'Keys with rev, bytes and updatedAt' }, ...replies() },
+        },
+      },
+      '/api/uploads': {
+        post: {
+          tags: ['artifacts'],
+          summary: 'Mint a one-time upload ticket',
+          description:
+            'For a page too large to pass through an agent\'s context. Body: `{ operation: "publish"|"update", title?, id?, ' +
+            'expectedVersion?, description?, capabilities?, contract?, normalize?, ttlSeconds? }`. Returns a single-use URL scoped ' +
+            'to one artifact and one operation, valid for minutes. Everything the ticket may do is fixed here, not by the uploader.',
+          requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['operation'], properties: { operation: { type: 'string', enum: ['publish', 'update'] } }, additionalProperties: true } } } },
+          responses: { '201': { description: 'ticket, url, method (PUT), expiresAt, maxBytes' }, ...replies() },
+        },
+      },
+      '/api/artifacts/{id}/upload/{ticket}': {
+        parameters: [
+          { name: 'id', in: 'path', required: true, schema: { type: 'string' }, description: 'The artifact id, or `new` for a publish' },
+          { name: 'ticket', in: 'path', required: true, schema: { type: 'string' } },
+        ],
+        put: {
+          tags: ['artifacts'],
+          summary: 'Upload a page with a one-time ticket',
+          description:
+            'The body is the HTML. No Authorization header: the ticket is the credential, and it works once. 413 past the page ' +
+            'size limit, 403 for an expired, spent, forged or wrong-artifact ticket, 409 for a stale version.',
+          security: [],
+          requestBody: { required: true, content: { 'text/html': { schema: { type: 'string' } } } },
+          responses: { '200': { description: 'Updated' }, '201': { description: 'Published' }, '413': { description: 'Over the size limit' }, ...replies() },
         },
       },
       '/api/artifacts/{id}/cap': {

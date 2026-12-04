@@ -9,7 +9,7 @@ import { DEFAULT_LIMITS, type Limits } from '../domain/policy/contract.ts';
 import { artifactCsp } from '../domain/policy/csp.ts';
 import { normalizeFragment } from '../domain/policy/fragment.ts';
 import { unsupported } from '../domain/errors.ts';
-import type { ArtifactStore, BodyStore, CommentStore, DocStore, GrantStore, PrincipalDirectory, Runtime, StateStore } from '../ports/index.ts';
+import type { ArtifactStore, BodyStore, CommentStore, DocStore, GrantStore, PrincipalDirectory, Runtime, StateStore, UploadTicketLedger } from '../ports/index.ts';
 
 export interface Deps {
   readonly store: ArtifactStore;
@@ -42,6 +42,8 @@ export interface RuntimePorts {
   readonly grants?: GrantStore;
   readonly directory?: PrincipalDirectory;
   readonly docs?: DocStore;
+  /** One-time upload tickets; absent means `artifact_upload_url` and the upload route are `unsupported`. */
+  readonly tickets?: UploadTicketLedger;
 }
 
 const limitsOf = (deps: Deps): Limits => deps.limits ?? DEFAULT_LIMITS;

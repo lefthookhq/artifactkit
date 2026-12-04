@@ -18,6 +18,7 @@ import {
   type Deps,
 } from '../application/artifacts.ts';
 import { createStateService } from '../application/state.ts';
+import { mintUploadTicket } from '../application/upload.ts';
 import { createCapabilityService } from '../application/capabilities/service.ts';
 import { dbActorOf } from '../application/capabilities/db.ts';
 import { isLevel } from '../domain/level/level.ts';
@@ -77,6 +78,11 @@ const SPECS: readonly ToolSpec[] = [
           additionalProperties: true,
         },
         contract: { type: 'string', description: 'Pin the runtime contract the page was written against, e.g. "claude-0.2.75", or "latest".' },
+        normalize: {
+          type: 'boolean',
+          description:
+            'Opt in: if html is a fragment (a <title>, <style>, markup, <script>; no doctype), wrap it into a complete document with the standard skeleton. A complete document is never changed.',
+        },
       },
       additionalProperties: false,
     },
@@ -114,6 +120,36 @@ const SPECS: readonly ToolSpec[] = [
           additionalProperties: true,
         },
         contract: { type: 'string', description: 'Re-pin the runtime contract; omit to keep it.' },
+        normalize: {
+          type: 'boolean',
+          description:
+            'Opt in: if html is a fragment (a <title>, <style>, markup, <script>; no doctype), wrap it into a complete document with the standard skeleton. A complete document is never changed.',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'artifact_upload_url',
+    title: 'Get a one-time upload URL',
+    description:
+      'For a page or data seed too large to pass through your context: returns a short-lived, single-use URL ' +
+      'that accepts the HTML as the body of a PUT (curl -T page.html "<url>"), then publishes or updates exactly as ' +
+      'artifact_publish / artifact_update would, with the same version guard and permission checks. The ticket is ' +
+      'scoped to one artifact and one operation, expires in minutes, and is capped at the page size limit.',
+    inputSchema: {
+      type: 'object',
+      required: ['operation'],
+      properties: {
+        operation: { type: 'string', enum: ['publish', 'update'] },
+        title: { type: 'string', description: 'Required for publish; optional new title for update' },
+        id: { type: 'string', description: 'Required for update: the artifact id' },
+        expectedVersion: { type: 'number', description: 'Required for update: the version you read' },
+        description: { type: 'string' },
+        capabilities: { type: 'object', description: 'As artifact_publish; fixed now, not by the uploader', additionalProperties: true },
+        contract: { type: 'string' },
+        normalize: { type: 'boolean', description: 'Wrap an HTML fragment into a complete document on arrival' },
+        ttlSeconds: { type: 'number', description: 'Default 300, max 900' },
       },
       additionalProperties: false,
     },
@@ -310,6 +346,7 @@ export function createArtifactTools(deps: Deps, options: ToolOptions): ArtifactT
           ...(typeof args.description === 'string' ? { description: args.description } : {}),
           ...('capabilities' in args ? { capabilities: args.capabilities } : {}),
           ...('contract' in args ? { contract: args.contract } : {}),
+          ...(args.normalize === true ? { normalize: true } : {}),
           owner: principal.id,
         });
         return view(meta);
@@ -325,8 +362,32 @@ export function createArtifactTools(deps: Deps, options: ToolOptions): ArtifactT
           ...(typeof args.description === 'string' ? { description: args.description } : {}),
           ...('capabilities' in args ? { capabilities: args.capabilities } : {}),
           ...('contract' in args ? { contract: args.contract } : {}),
+          ...(args.normalize === true ? { normalize: true } : {}),
         });
         return view(meta);
+      }
+      case 'artifact_upload_url': {
+        const minted = await mintUploadTicket(deps, {
+          operation: str(args, 'operation') as 'publish' | 'update',
+          by: principal.id,
+          ...(typeof args.id === 'string' ? { id: args.id } : {}),
+          ...(typeof args.title === 'string' ? { title: args.title } : {}),
+          ...(typeof args.description === 'string' ? { description: args.description } : {}),
+          ...('capabilities' in args ? { capabilities: args.capabilities } : {}),
+          ...('contract' in args ? { contract: args.contract } : {}),
+          ...(args.normalize === true ? { normalize: true } : {}),
+          ...(typeof args.expectedVersion === 'number' ? { expectedVersion: args.expectedVersion } : {}),
+          ...(typeof args.ttlSeconds === 'number' ? { ttlSeconds: args.ttlSeconds } : {}),
+        });
+        return {
+          operation: args.operation,
+          method: 'PUT',
+          url: link(minted.path),
+          expiresAt: new Date(minted.expiresAt * 1000).toISOString(),
+          maxBytes: minted.maxBytes,
+          singleUse: true,
+          hint: 'curl -sS -X PUT -H "content-type: text/html" --data-binary @page.html "<url>"',
+        };
       }
       case 'artifact_get': {
         const read = await getArtifact(deps, str(args, 'id'), typeof args.version === 'number' ? args.version : undefined);

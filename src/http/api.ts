@@ -34,6 +34,8 @@ import { createCapabilityService, type CapabilityServiceOptions } from '../appli
 import { createCapabilityRoutes, isCapabilityPath, unversioned } from './cap.ts';
 import { errorResponse, fail, json } from './json.ts';
 import { buildDocument } from './openapi.ts';
+import { UPLOAD_PATH, handleUpload } from './upload.ts';
+import { mintUploadTicket } from '../application/upload.ts';
 
 export interface ApiOptions {
   readonly deps: Deps;
@@ -73,6 +75,8 @@ const ROUTES = [
   { method: 'PATCH', path: '/api/artifacts/{id}/data/{path}', summary: 'Update (merge into) a document' },
   { method: 'DELETE', path: '/api/artifacts/{id}/data/{path}', summary: 'Delete a document' },
   { method: 'POST', path: '/api/artifacts/{id}/data', summary: 'Apply a batch of up to 50 writes' },
+  { method: 'POST', path: '/api/uploads', summary: 'Mint a one-time upload ticket (publish or update)' },
+  { method: 'PUT', path: '/api/artifacts/{id}/upload/{ticket}', summary: 'Upload a page with a ticket ({id} is "new" for a publish)' },
   { method: 'GET', path: '/api/webhooks', summary: 'List your webhook subscriptions' },
   { method: 'POST', path: '/api/webhooks', summary: 'Subscribe to events' },
   { method: 'DELETE', path: '/api/webhooks/{id}', summary: 'Remove a subscription' },
@@ -100,6 +104,10 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
       if (routed) return routed;
     }
 
+    // The ticket in the URL is the credential here, so this route runs before authentication.
+    const upload = UPLOAD_PATH.exec(path);
+    if (upload) return handleUpload(deps, request, upload, (meta) => view(meta, base));
+
     const authorization = request.headers.get('authorization');
     const context: AuthContext = authorization ? { authorization } : {};
 
@@ -111,6 +119,23 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
     }
 
     try {
+      if (path === '/api/uploads' && method === 'POST') {
+        const body = await readJson(request);
+        const ticket = await mintUploadTicket(deps, {
+          operation: body.operation as 'publish' | 'update',
+          by: principal.id,
+          ...(typeof body.id === 'string' ? { id: body.id } : {}),
+          ...(typeof body.title === 'string' ? { title: body.title } : {}),
+          ...(typeof body.description === 'string' ? { description: body.description } : {}),
+          ...('capabilities' in body ? { capabilities: body.capabilities } : {}),
+          ...('contract' in body ? { contract: body.contract } : {}),
+          ...(body.normalize === true ? { normalize: true } : {}),
+          ...(typeof body.expectedVersion === 'number' ? { expectedVersion: body.expectedVersion } : {}),
+          ...(typeof body.ttlSeconds === 'number' ? { ttlSeconds: body.ttlSeconds } : {}),
+        });
+        return json({ ...ticket, url: `${base || new URL(request.url).origin}${ticket.path}`, method: 'PUT' }, 201);
+      }
+
       const published = /^\/api\/artifacts$/.exec(path);
       if (published) {
         if (method === 'POST') {
@@ -121,6 +146,7 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
             ...(typeof body.description === 'string' ? { description: body.description } : {}),
             ...('capabilities' in body ? { capabilities: body.capabilities } : {}),
             ...('contract' in body ? { contract: body.contract } : {}),
+            ...(body.normalize === true ? { normalize: true } : {}),
             owner: principal.id,
           });
           return json(view(result.meta, base), 201);
@@ -339,6 +365,7 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
               ...(typeof body.description === 'string' ? { description: body.description } : {}),
               ...('capabilities' in body ? { capabilities: body.capabilities } : {}),
               ...('contract' in body ? { contract: body.contract } : {}),
+              ...(body.normalize === true ? { normalize: true } : {}),
             });
             return json(view(meta, base));
           }
