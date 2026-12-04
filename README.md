@@ -159,12 +159,12 @@ pretending. See [`docs/state.md`](docs/state.md).
 
 A page written for Claude's published-artifact runtime (`claude.use('db')`, `claude.use('user')`, …) runs here
 unchanged for the capabilities that are served: `user`, `db`, `artifact` (alias `self`), `comments`,
-`permissions`, `downloads`. A publisher declares them (`capabilities: { db: {}, user: { scopes: ['profile'] } }`;
+`permissions`, `downloads`, `assets` (uploads served at `/_blob/<id>`), `files` (read-only project files as the viewer). A publisher declares them (`capabilities: { db: {}, user: { scopes: ['profile'] } }`;
 omit to keep, `{}` to clear, non-empty is the full set), access is graded `view` < `interact` < `admin` < `owner`,
 and everything still travels one `postMessage` channel through the viewer chrome: the page learns no URL and no
 credential. `db` has live snapshots, per-path rules and `data/users/<id>` private even from the owner; agents reach
 the same documents through the `artifact_data` MCP tool and `/api/artifacts/{id}/data`. Anything not served
-(`assets`, `files`, `room`, `sample`, `mcp`, `dictation`) is refused at publish with the reason, never a silent `null`.
+(`room`, `sample`, `mcp`, `dictation`) is refused at publish with the reason, never a silent `null`.
 Every limit and every difference from Claude is stated in [`docs/capabilities.md`](docs/capabilities.md);
 the design is [ADR 0005](docs/adr/0005-capability-runtime.md).
 

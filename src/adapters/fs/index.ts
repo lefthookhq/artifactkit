@@ -9,12 +9,13 @@ import { dirname, join } from 'node:path';
 import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts';
 import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
 import { docStoreOverState } from '../docstore/over-state.ts';
-import type { ArtifactStore, BodyStore, CommentStore, DocStore, GrantStore, LeadStore, StateStore } from '../../ports/index.ts';
+import type { ArtifactStore, BodyStore, CommentStore, AssetStore, DocStore, GrantStore, LeadStore, StateStore } from '../../ports/index.ts';
 import { createFsStateStore } from './state.ts';
 import { createFsEventLog } from './events.ts';
 import { createFsLeadStore } from './lead.ts';
 import { createFsGrantStore } from './grants.ts';
 import { conflict } from '../../domain/errors.ts';
+import { createFsAssetStore } from './assets.ts';
 
 export interface FsAdapter {
   readonly store: ArtifactStore;
@@ -27,6 +28,8 @@ export interface FsAdapter {
   readonly grants: GrantStore;
   /** The `db` capability's documents, as a state-backed store with its limits declared. */
   readonly docs: DocStore;
+  /** The `assets` capability's bytes (ADR 0005, Tier 2). */
+  readonly assets: AssetStore;
   readonly events: ReturnType<typeof createFsEventLog>;
 }
 
@@ -162,6 +165,7 @@ export function createFsAdapter(root: string): FsAdapter {
     comments,
     state,
     docs: docStoreOverState(state),
+    assets: createFsAssetStore(root),
     leads: createFsLeadStore(root),
     grants: createFsGrantStore(root),
     events: createFsEventLog(root),
