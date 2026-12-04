@@ -10,6 +10,7 @@ import { serveArtifact, toCode, type Deps } from '../application/artifacts.ts';
 import { GATE_COOKIE, PASS_TTL_SECONDS, captureLead, inspectEmail, mintPass, readPass, resolveGateTarget, type GateTarget } from '../application/gate.ts';
 import { ERROR_PAGE_CSP } from '../domain/policy/csp.ts';
 import { withCommentPicker } from '../browser/comment-picker.ts';
+import { allowShimInCsp, injectCompatShim } from '../browser/shim.ts';
 import { ARTIFACT_ID_PATTERN } from '../domain/artifact/artifact.ts';
 import { createInProcessRateLimit } from '../adapters/memory/rate-limit.ts';
 import { GATE_CSP, renderGatePage } from './gate-page.ts';
@@ -44,6 +45,12 @@ export interface HandlerOptions {
   readonly nowSeconds?: () => number;
   /** Opt-in email capture in front of share links. Omitted = the old behaviour, exactly. */
   readonly gate?: GateOptions;
+  /**
+   * Install the capability shim (`claude.use`) into pages that declare capabilities. Default true;
+   * set false when the embedding app bundles `./browser/compat` itself. Pages that declare nothing
+   * are never touched either way.
+   */
+  readonly injectShim?: boolean;
 }
 
 const COMMON: Record<string, string> = {
@@ -63,6 +70,10 @@ export function createArtifactHandler(options: HandlerOptions): (request: Reques
   // the one that stops a script working through a list, and the artifact's, which is the blunt cap.
   const readerLimit = gate?.enabled ? (gate.limiter ?? createInProcessRateLimit({ limit: 5, windowMs: 10 * 60 * 1000 })) : undefined;
   const artifactLimit = gate?.enabled ? createInProcessRateLimit({ limit: 50, windowMs: 60 * 60 * 1000 }) : undefined;
+
+  const shimWanted = (served: { declaresCapabilities: boolean }) => options.injectShim !== false && served.declaresCapabilities;
+  const withShim = (html: string, served: { declaresCapabilities: boolean }) => (shimWanted(served) ? injectCompatShim(html) : html);
+  const cspFor = (served: { csp: string; declaresCapabilities: boolean }) => (shimWanted(served) ? allowShimInCsp(served.csp) : served.csp);
 
   return async (request) => {
     if (options.artifactsHost) {
@@ -113,10 +124,10 @@ export function createArtifactHandler(options: HandlerOptions): (request: Reques
           recordView: method === 'GET',
         });
         return page(
-          served.html,
+          withShim(served.html, served),
           method,
           // A gated artifact must not be replayable from a cache after the pass expires.
-          { ...served, frameAncestors: [], cacheControl: gate?.enabled ? 'private, no-store' : served.cacheControl },
+          { ...served, csp: cspFor(served), frameAncestors: [], cacheControl: gate?.enabled ? 'private, no-store' : served.cacheControl },
           gate?.enabled ? { Vary: 'Cookie' } : {},
         );
       }
@@ -136,7 +147,8 @@ export function createArtifactHandler(options: HandlerOptions): (request: Reques
             recordView: method === 'GET',
           },
         );
-        return page(options.comments ? withCommentPicker(served.html) : served.html, method, served);
+        const shimmed = withShim(served.html, served);
+        return page(options.comments ? withCommentPicker(shimmed) : shimmed, method, { ...served, csp: cspFor(served) });
       }
       return notFound();
     } catch (error) {

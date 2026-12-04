@@ -7,6 +7,7 @@ import { Artifact, asArtifactId, bodyKey, type ArtifactMeta } from '../domain/ar
 import { DomainError, conflict, forbidden, notFound, invalid, type DomainErrorCode } from '../domain/errors.ts';
 import { DEFAULT_LIMITS, type Limits } from '../domain/policy/contract.ts';
 import { artifactCsp } from '../domain/policy/csp.ts';
+import { normalizeFragment } from '../domain/policy/fragment.ts';
 import { unsupported } from '../domain/errors.ts';
 import type { ArtifactStore, BodyStore, CommentStore, DocStore, GrantStore, PrincipalDirectory, Runtime, StateStore } from '../ports/index.ts';
 
@@ -59,13 +60,15 @@ export async function publishArtifact(
     /** The runtime capabilities the page declares (ADR 0005); validated against the registry. */
     capabilities?: unknown;
     contract?: unknown;
+    /** Opt in to wrapping an HTML fragment into the complete document the contract requires. */
+    normalize?: boolean;
   },
 ): Promise<PublishResult> {
   const artifact = Artifact.create({
     id: deps.runtime.ids.artifactId(),
     title: input.title,
     ...(input.description === undefined ? {} : { description: input.description }),
-    html: input.html,
+    html: input.normalize === true ? normalizeFragment(input.html) : input.html,
     owner: input.owner,
     now: deps.runtime.now(),
     limits: limitsOf(deps),
@@ -90,6 +93,8 @@ export interface UpdateArtifactInput {
   /** Omit to carry the stored set forward, `{}` to clear, non-empty for the full new set. */
   readonly capabilities?: unknown;
   readonly contract?: unknown;
+  /** Opt in to wrapping a replacement `html` fragment into a complete document (edits are never normalized). */
+  readonly normalize?: boolean;
   /** The caller's level already authorises writing (an `admin` grant); see `Artifact.update`. */
   readonly authorised?: boolean;
 }
@@ -108,7 +113,7 @@ export async function updateArtifact(deps: Deps, input: UpdateArtifactInput): Pr
       by: input.by,
       now: deps.runtime.now(),
       limits: limitsOf(deps),
-      ...(input.html === undefined ? {} : { html: input.html }),
+      ...(input.html === undefined ? {} : { html: input.normalize === true ? normalizeFragment(input.html) : input.html }),
       ...(input.edits === undefined ? {} : { edits: input.edits }),
       ...(input.title === undefined ? {} : { title: input.title }),
       ...(input.description === undefined ? {} : { description: input.description }),
@@ -186,6 +191,8 @@ export interface ServedArtifact {
   readonly csp: string;
   readonly cacheControl: string;
   readonly frameAncestors: readonly string[];
+  /** The page declares runtime capabilities, so a serving adapter should install the capability shim. */
+  readonly declaresCapabilities: boolean;
 }
 
 export interface ViewTokenClaims {
@@ -253,6 +260,7 @@ async function served(
     csp: artifactCsp({ limits: limitsOf(deps), frameAncestors }),
     cacheControl,
     frameAncestors,
+    declaresCapabilities: Object.keys(artifact.meta.capabilities ?? {}).length > 0,
   };
 }
 
