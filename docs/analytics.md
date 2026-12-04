@@ -149,5 +149,31 @@ that catches the "deployed without the secret" case before you wonder why nothin
 - If nothing arrives: check `/health`, check the Worker log for `telemetry capture failed`,
   and check the host (`eu.` keys do not work against `us.i.posthog.com`).
 
-PostHog ingests with a small delay and deduplicates nothing, so a test view may take a few seconds to
-appear in Live events and a refresh will show two rows. That is the correct behaviour, not a bug.
+PostHog ingestion has a delay. The legacy telemetry adapter emits a fresh event per refresh.
+For idempotent audience counting and unique viewers, use the adapter below.
+
+## Pluggable audience summaries
+
+`artifactkit/adapters/posthog` exports `createPosthogAudienceAnalytics`, `AudienceAnalytics` and
+`POSTHOG_AUDIENCE_QUERY`. This adapter is optional: ArtifactKit does not select a deployment's
+analytics provider. A host composes its audience counts with its current comments from application
+storage. `ArtifactAnalytics.views` and `.uniqueViewers` may be null when an external provider is
+unavailable; clients should display an unavailable state, never substitute zeros or old SQL counts.
+
+Capture uses a dedicated `artifact_audience_viewed` event so existing `artifact_viewed` telemetry,
+which can include owner previews and placeholder identities, cannot contaminate audience counts.
+It exports only opaque viewer/visit/artifact IDs, version, installation and the share channel.
+No person profiles are created. Capture is awaited and has a deadline for serverless hosts;
+failures remain best effort, with no durable retry queue. Stable UUIDs and `uniqExact(visit_id)`
+prevent replay/renewal inflation. The SQL also counts distinct viewer keys, not merged PostHog
+person profiles. These remain estimates across browsers, cookie resets and identity changes.
+
+Provision `POSTHOG_AUDIENCE_QUERY` as a saved endpoint named `artifactkit-audience` with String
+variables `installation` and `artifact_ids`. IDs are comma-separated and validated before sending.
+The caller must authorize those IDs first. The backend supplies the private endpoint-read API key;
+never expose it to browser code. Default hosts are US Cloud; configure both hosts for EU/self-hosted
+PostHog (HTTPS origin only). Existing supported legacy capture API is used for compatibility.
+
+Audience summaries cache for 60 seconds per adapter instance, up to 1,000 artifact IDs. PostHog
+also has ingestion/caching delay. Comment counts should be fetched fresh on each summary request.
+Incomplete, failed, or malformed provider responses are never cached as zero counts.

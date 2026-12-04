@@ -71,6 +71,16 @@ if (url) {
       assert.ok(['A', 'B'].includes((await service.read(base))!.value));
     });
 
+    it('hands each concurrent last-write-wins writer the entry it committed', async () => {
+      const ART = ARTIFACT();
+      const scope = { kind: 'personal', principal: 'p1' } as const;
+      const base = { artifactId: ART, scope, key: 'race', principal: 'p1', artifactShared: false };
+      const values = ['a', 'b', 'c', 'd', 'e', 'f'];
+      const results = await Promise.all(values.map((value) => service.write({ ...base, value })));
+      assert.deepEqual(results.map((r) => r.value), values);
+      assert.deepEqual(results.map((r) => r.rev).sort((x, y) => x - y), [1, 2, 3, 4, 5, 6]);
+    });
+
     it('supports create-only with expectRev null', async () => {
       const ART = ARTIFACT();
       const scope = { kind: 'personal', principal: 'p1' } as const;

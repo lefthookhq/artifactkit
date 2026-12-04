@@ -14,8 +14,7 @@ const adapter = createSupabaseAdapter(
 const deps = { store: adapter.store, bodies: adapter.bodies, comments: adapter.comments, runtime };
 ```
 
-Provides `ArtifactStore`, `BodyStore` and `CommentStore`. Artifact state and the event log are not
-part of this adapter (leave `deps.state` unset). Capabilities are all true, because each write is one
+Provides `ArtifactStore`, `BodyStore` and `CommentStore`. Optional collaboration ports add state, access and leads after the additive migration below. The event log is not part of this adapter. Capabilities are all true, because each write is one
 RPC and therefore one transaction.
 
 The core commits each operation through the optional `ArtifactStore.putWithBodies` method. Its body
@@ -68,3 +67,10 @@ WASM), calling each RPC as `service_role`, and check `anon`/`authenticated` are 
 version conflicts, rollback on a failed body write, comments, share/delete, and the permission model.
 PGlite serialises statements, so these show the guard is correct, not behaviour under a real
 multi-connection load.
+
+## Optional collaboration migration
+
+For persistent artifact state, link access settings, and the existing `LeadStore` port, apply
+`SUPABASE_COLLABORATION_SCHEMA_SQL` after the base schema, then wire the adapter's `state`, `access`,
+and `leads` ports as needed. `adapter.schema` includes both migrations for new installs. See
+[collaboration.md](collaboration.md). These tables and RPCs keep the same service-role-only model.
