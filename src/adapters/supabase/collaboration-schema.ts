@@ -23,7 +23,7 @@ grant select, insert, update, delete on artifactkit.artifact_state, artifactkit.
 
 create or replace function public.artifactkit_state(p_op text, p_id text, p_scope text default '', p_key text default '', p_entry jsonb default null, p_expect_rev integer default null, p_conditional boolean default false)
 returns jsonb language plpgsql security invoker set search_path = '' as $fn$
-declare v_current integer; v_rows integer; v_bytes integer; v_total bigint; v_count integer;
+declare v_current integer; v_rows integer; v_bytes integer; v_total bigint; v_count integer; v_result jsonb;
 begin
  if p_op = 'get' then
   return (select jsonb_build_object('artifactId',artifact_id,'scope',scope,'key',key,'value',value,'rev',rev,'bytes',bytes,'updatedAt',updated_at) from artifactkit.artifact_state where artifact_id=p_id and scope=p_scope and key=p_key);
@@ -49,8 +49,9 @@ begin
  select count(*) into v_count from artifactkit.artifact_state where artifact_id=p_id and scope=p_scope;
  if v_total+v_bytes > 20971520 or (v_current is null and v_count>=1000) then raise exception 'Artifact state quota exceeded'; end if;
  insert into artifactkit.artifact_state values(p_id,p_scope,p_key,p_entry->>'value',coalesce(v_current,0)+1,v_bytes,(p_entry->>'updatedAt')::timestamptz)
- on conflict(artifact_id,scope,key) do update set value=excluded.value,rev=excluded.rev,bytes=excluded.bytes,updated_at=excluded.updated_at;
- return 'true'::jsonb;
+ on conflict(artifact_id,scope,key) do update set value=excluded.value,rev=excluded.rev,bytes=excluded.bytes,updated_at=excluded.updated_at
+ returning jsonb_build_object('artifactId',artifact_id,'scope',scope,'key',key,'value',value,'rev',rev,'bytes',bytes,'updatedAt',updated_at) into v_result;
+ return v_result;
 end $fn$;
 
 create or replace function public.artifactkit_access(p_id text, p_settings jsonb default null, p_expect_rev integer default null)

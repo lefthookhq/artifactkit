@@ -19,6 +19,7 @@
 import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts';
 import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
 import { conflict } from '../../domain/errors.ts';
+import type { StateEntry } from '../../domain/state/state.ts';
 import type { ArtifactStore, BodyStore, CommentStore, StateStore, AccessStore, LeadStore, AnalyticsStore } from '../../ports/index.ts';
 import { SUPABASE_ANALYTICS_SCHEMA_SQL } from './analytics-schema.ts';
 export { SUPABASE_ANALYTICS_SCHEMA_SQL } from './analytics-schema.ts';
@@ -222,8 +223,10 @@ export function createSupabaseAdapter(client: SupabaseLike): SupabaseAdapter {
     usage: (id) => stateCall('usage', id),
     remove: (id, scope, key) => stateCall('remove', id, scope, key),
     removeArtifact: (id) => stateCall('removeArtifact', id),
-    async put(entry) { await stateCall('put', entry.artifactId, entry.scope, entry.key, { p_entry: entry }); },
-    putIfRev: (entry, rev) => stateCall('put', entry.artifactId, entry.scope, entry.key, { p_entry: entry, p_expect_rev: rev, p_conditional: true }),
+    put: (entry) => stateCall<StateEntry>('put', entry.artifactId, entry.scope, entry.key, { p_entry: entry }),
+    async putIfRev(entry, rev) {
+      return (await stateCall<StateEntry | false>('put', entry.artifactId, entry.scope, entry.key, { p_entry: entry, p_expect_rev: rev, p_conditional: true })) !== false;
+    },
   };
   const access: AccessStore = {
     get: (id) => rpc('artifactkit_access', { p_id: id }),

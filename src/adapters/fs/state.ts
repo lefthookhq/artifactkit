@@ -30,6 +30,19 @@ const readEntry = async (path: string): Promise<StateEntry | null> => {
 };
 
 export function createFsStateStore(root: string): StateStore {
+  // Read-modify-write per key is serialised within this process, so two concurrent writers cannot both
+  // read rev N and both commit N + 1. Across processes it is still a race, as the header says.
+  const tails = new Map<string, Promise<unknown>>();
+  const serial = <T>(path: string, task: () => Promise<T>): Promise<T> => {
+    const run = (tails.get(path) ?? Promise.resolve()).then(task, task);
+    const tail = run.catch(() => undefined);
+    tails.set(path, tail);
+    void tail.then(() => {
+      if (tails.get(path) === tail) tails.delete(path);
+    });
+    return run;
+  };
+
   const scopedDir = (artifactId: string, scope: string) =>
     join(root, 'state', artifactId, encodeURIComponent(scope));
 
@@ -41,16 +54,23 @@ export function createFsStateStore(root: string): StateStore {
       return readEntry(pathFor(artifactId, scope, key));
     },
 
-    async put(entry) {
-      await writeAtomic(pathFor(entry.artifactId, entry.scope, entry.key), JSON.stringify(entry));
+    put(entry) {
+      const path = pathFor(entry.artifactId, entry.scope, entry.key);
+      return serial(path, async () => {
+        const committed: StateEntry = { ...entry, rev: ((await readEntry(path))?.rev ?? 0) + 1 };
+        await writeAtomic(path, JSON.stringify(committed));
+        return committed;
+      });
     },
 
-    async putIfRev(entry, expectRev) {
+    putIfRev(entry, expectRev) {
       const path = pathFor(entry.artifactId, entry.scope, entry.key);
-      const current = await readEntry(path);
-      if ((current?.rev ?? null) !== expectRev) return false;
-      await writeAtomic(path, JSON.stringify(entry));
-      return true;
+      return serial(path, async () => {
+        const current = await readEntry(path);
+        if ((current?.rev ?? null) !== expectRev) return false;
+        await writeAtomic(path, JSON.stringify(entry));
+        return true;
+      });
     },
 
     async remove(artifactId, scope, key) {

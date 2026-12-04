@@ -21,6 +21,10 @@ test('Supabase collaboration: state CAS, access CAS, lead consent, revocation an
   const race = await Promise.allSettled([state.write({ ...input, value: '2', expectRev: 1 }), state.write({ ...input, value: '3', expectRev: 1 })]);
   assert.equal(race.filter(r=>r.status==='fulfilled').length, 1);
   assert.equal((await state.read(input))?.rev, 2);
+  // Last-write-wins writers each get the entry they committed, with a rev nobody else was handed.
+  const lww = await Promise.all(['x', 'y', 'z', 'w'].map((value) => state.write({ ...input, key: 'lww', value })));
+  assert.deepEqual(lww.map((r) => r.value), ['x', 'y', 'z', 'w']);
+  assert.deepEqual(lww.map((r) => r.rev).sort(), [1, 2, 3, 4]);
   assert.equal(await adapter.state.get(meta.id, 'personal:someone-else', 'count'), null);
   const settings = { ...DEFAULT_ACCESS, linkRole: 'editor' as const };
   await setAccessSettings(deps, { id: meta.id, owner: 'owner', settings, expectRev: null });

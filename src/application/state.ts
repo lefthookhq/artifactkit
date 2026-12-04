@@ -92,11 +92,13 @@ export function createStateService(deps: StateDeps): StateService {
         scope: id,
         key,
         value: checked.value,
-        rev: (existing?.rev ?? 0) + 1,
+        // Only a hint for last-write-wins (the store assigns the real rev); exact for a CAS.
+        rev: (expectRev === undefined ? (existing?.rev ?? 0) : (expectRev ?? 0)) + 1,
         bytes: checked.bytes,
         updatedAt: deps.clock.now().toISOString(),
       };
 
+      let committed: StateEntry = entry;
       if (expectRev !== undefined) {
         const won = await deps.state.putIfRev(entry, expectRev);
         if (!won) {
@@ -105,7 +107,8 @@ export function createStateService(deps: StateDeps): StateService {
           throw conflict('This key changed since you read it', { key, expectedRev: expectRev, currentRev: current?.rev ?? null });
         }
       } else {
-        await deps.state.put(entry);
+        // The store's own answer: a re-read here could return another writer's value and revision.
+        committed = await deps.state.put(entry);
       }
 
       if (events) {
@@ -121,7 +124,7 @@ export function createStateService(deps: StateDeps): StateService {
           },
         ]);
       }
-      return await deps.state.get(artifactId, id, key) ?? entry;
+      return committed;
     },
 
     async remove({ artifactId, scope, key, principal }) {

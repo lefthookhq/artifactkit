@@ -67,8 +67,17 @@ export interface BodyStore {
 export interface StateStore {
   removeArtifact?(artifactId: ArtifactId): Promise<number>;
   get(artifactId: ArtifactId, scope: string, key: string): Promise<StateEntry | null>;
-  put(entry: StateEntry): Promise<void>;
-  /** CAS on `rev`. `expectRev: null` means "only if absent". False when it lost. */
+  /**
+   * Last-write-wins write. The store assigns `rev` (previous rev + 1, or 1) atomically with the write
+   * and returns the entry it committed; the `rev` on the argument is only a hint and is ignored. The
+   * caller must hand back the returned entry, never a later `get`, which may already be someone
+   * else's write.
+   */
+  put(entry: StateEntry): Promise<StateEntry>;
+  /**
+   * CAS on `rev`. `expectRev: null` means "only if absent". False when it lost. On a win the stored
+   * entry is the argument as given, so the caller supplies `rev: expectRev + 1` (or 1) itself.
+   */
   putIfRev(entry: StateEntry, expectRev: number | null): Promise<boolean>;
   remove(artifactId: ArtifactId, scope: string, key: string): Promise<boolean>;
   list(artifactId: ArtifactId, scope: string, prefix: string): Promise<StateSummary[]>;
