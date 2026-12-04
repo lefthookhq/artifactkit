@@ -55,8 +55,8 @@ kit never learns passwords or sessions. Grants are a port, `GrantStore`.
 | a non-empty object | **the full new set**, not a merge |
 
 Names are checked against the registry and refused with a message an agent can act on: an unknown name ("did you
-mean `db`?"), a capability that is part of Claude's contract but not served here yet (`assets`, `files`, `room`,
-`sample`, `mcp`, `dictation`: refused rather than silently resolving to `null`), a bad option, a malformed rule.
+mean `db`?"), a capability that is part of Claude's contract but not served here yet (`room`, `sample`, `mcp`,
+`dictation`: refused rather than silently resolving to `null`), a bad option, a malformed rule.
 `self` is the former name of `artifact` and is stored as `artifact`. A page that declares anything is pinned to a
 contract (default: ours).
 
@@ -145,6 +145,119 @@ Differences: `canSendToClaude` is `'off'`, `sendToClaude` rejects `claude_unavai
 custom anchors are minimal (`areas` is `false`), and anchors are selector paths, so they orphan under the existing
 content-derived binding until the host maps them.
 
+### `assets`
+
+`upload(blob, {type?})` -> `{id, url, sizeBytes, contentType}`, `list()` -> `{assets, usage}`, `delete(ref)` -> `{deleted}`,
+plus a kit extension `read(ref)` -> `{bytes, contentType, sizeBytes}`. Declare `assets: {}` (and `db`, to hold the ids).
+**Writer-only**: `admin` and up resolve the namespace; a contributor or viewer gets `null` and still sees the images
+(the blob route needs no capability). `user.can("assets.write")` follows the same rule.
+
+| rule | value |
+|---|---|
+| types (closed, exact, no parameters) | png jpeg gif webp svg+xml, mp4 webm, pdf, woff2 woff ttf otf, text/csv text/markdown application/json text/plain text/css text/javascript |
+| size | 20 MiB; CSS and JavaScript 16 MiB; SVG 2 MiB (measured after sanitising) |
+| per artifact | 500 assets and 256 MiB by default (`createAssetsModule({maxFiles, maxBytes})`); `usage` reports both |
+| text | must be UTF-8 (a BOM is fine; UTF-16/32 and legacy encodings are `invalid_request`); CSS/JS must not open with markup or carry control bytes |
+| markup under a binary type | `unsupported_type`; markup is accepted only as `image/svg+xml` |
+| ids | 32 lowercase hex characters, random, never derived from content |
+| errors | the contract's codes: `invalid_request`, `too_large`, `unsupported_type`, `quota_or_state`, `rate_limited`, `not_granted`, ... (the kit's transport codes are mapped back through `detail.assetCode`) |
+
+**SVG** is parsed and re-written through a strict allowlist, never filtered as text: scripts, event handlers, `<foreignObject>`,
+`<style>`/`<link>`, animation elements, `<a>`, `<feImage>`, namespaced and unknown elements are dropped with their subtree;
+`href`/`xlink:href` survive only as `#fragment`; `url()` must be a fragment; `style` attributes keep only presentation
+properties with local references; DOCTYPE with an internal subset, undefined entities, unquoted attributes and a wrong root
+or namespace refuse the file. `<image>` keeps its element but loses its `href`, so embedded raster data renders blank, as
+in Claude. Style with attributes, not `<style>` blocks.
+
+**Transfer.** The page reads the blob into an `ArrayBuffer` and posts it to the chrome by structured clone (no limit
+beyond the type's cap, checked in the page first, then in the chrome, then on the server). The chrome sends it to the
+host as base64 in one JSON call (about 27 MiB on the wire for 20 MiB, length-checked before decoding). Uploads and
+downloads get a 120 s / 10 min wait instead of the 10 s default. There is no chunked protocol: a deployment behind a
+body-size limit under ~28 MiB cannot take a full-size file and should say so in its own docs.
+
+**Serving.** `GET /_blob/<id>` on the artifacts host. Authority is a token in the query, because an `<img>` cannot send
+a header and a sandboxed frame's cookies do not cross sites reliably:
+
+- `url` from `upload`/`list` is `/_blob/<id>?b=<token>`, a signed, expiring (24 h default), artifact-scoped token. It opens
+  that artifact's assets only; it is not a page view token (and a view token never parses as one: the prefix is checked).
+- A page that rebuilds `/_blob/<id>` from an id read out of `db` appends the `t` view token it was itself loaded with
+  (`location.search`). **Difference from Claude:** the bare root-relative path `/_blob/<id>` does not resolve on its own here.
+- Every failure is the same bare 404. The artifact must still declare `assets`.
+- `Content-Type` is the recorded type with `nosniff`; every response carries `Content-Security-Policy: default-src 'none'; sandbox`
+  so a file opened as a document has no script and no origin; SVG refuses `Sec-Fetch-Dest` document/frame/embed/object and
+  `navigate` (an image only); text types are attachments; `ETag` is the id, `Cache-Control: private, max-age=300`, 304s,
+  HEAD and a single `Range` (206/416) work; CORP `cross-origin` and `ACAO: *` because the sandboxed page is a foreign
+  origin and fonts need CORS. A deleted asset is gone at once (a viewer's cache may show it for up to five minutes).
+- The page's own CSP gains `'self'` on `img-src`, `media-src`, `font-src`, `style-src` and `script-src` when it declares
+  `assets`. `connect-src` stays `'none'`, so **a page cannot `fetch()` its own CSV** (Claude can). That is what the `read`
+  extension is for: the chrome fetches, the page gets the bytes. Stylesheet and script assets work as `<link>`/`<script src>`.
+- Embedders must route `/_blob/*` to the artifact handler (it does so when `deps.caps.assets` is set).
+
+**A declaring page is never public.** Declaring `assets`, `files`, `mcp` or `sample` makes the artifact internal: sharing
+it by link is `forbidden`, and declaring one on an artifact that already has a link is refused until it is unshared. The
+rule lives in the aggregate (`Artifact.share`, `Artifact.update`), so MCP, REST and the CLI all hit it.
+
+**Events.** `artifact.asset.uploaded {assetId, contentType, bytes, by}` and `artifact.asset.deleted {assetId, by}` (webhook
+kinds of the same names). Never a byte.
+
+**Pruning.** `createAssetService(deps).prune(artifactId, by, {referenced, graceMs})` deletes assets older than `graceMs` (1 h
+default) that are not in `referenced`; collect the set with `referencedAssetIds(document)` over your `db` documents. It is a
+hook, not a job: the host decides when and which collections. A writer deletes with `delete`; deleting the artifact removes all.
+
+Stores: `AssetStore` (`put`, `get`, `head`, `list`, `delete`, `usage`, `removeArtifact`), memory and filesystem adapters
+(`adapter.assets`), Postgres/Supabase later. Quota check-and-put is serialised per artifact through `runtime.lock` when
+there is one (`nodeRuntime` has an in-process lock); without a lock concurrent uploads can overshoot the quota slightly.
+Not served: a REST/MCP surface for agents to upload (the page and the host's own code are the writers).
+
+### `files`
+
+`list({path, recursive, cursor})` -> `{entries, cursor?}` (500 per page), `read(path, {offset, length})` -> `{bytes, size, revision}`
+(25 MiB per call, ranges), `download(path)` -> `{status: 'saved'}`, `asSampleTools()` -> `[list_project_files, read_project_file]`.
+Declare `files: {source: "<name>"}`; Claude's `project` spelling is accepted and stored as `source`.
+
+The host registers named sources and who may read each:
+
+```ts
+const files = createFileSourceRegistry({
+  docs: { source: createLocalFileSource({ root: '/srv/project' }), authorizer: levelAuthorizer('interact') },
+  repo: { source: createGitFileSource({ repo: '/srv/repo.git', ref: 'main', pin: false }), authorizer: principalAuthorizer(['u_ada']) },
+});
+const deps: Deps = { …, caps: { …, files } };           // and modules: [filesModule]
+```
+
+- **A viewer who may not read the source** gets `not_found` from every call (the namespace still resolves; the contract hides the
+  files, not the capability). "No such source", "not allowed", "no such file" and "secret" are indistinguishable. Never a prompt.
+- **Publishing** an artifact that declares a source requires the publisher to hold access (the authorizer is asked with the
+  publisher and their level), the source to be registered, and the host to have a registry at all. A throwing authorizer is "no".
+  The page never names a source on a call, so it cannot reach another one by changing a string.
+- **Paths** are relative, `/`-separated, no `.`/`..`, no empty segment, no backslash, no NUL or control character, no drive
+  letter, at most 1,024 bytes (255 per segment): `bad_request`. They are never percent-decoded or globbed.
+- **Hidden everywhere** (omitted from listings, `not_found` on read and download): `.env*` (not `.env.example`), `.git`, `.ssh`,
+  `.aws`, `.gnupg`, `.npmrc`, `.netrc`, `id_rsa`-style keys, `*.pem *.key *.p12 *.pfx *.jks *.keystore *.kdbx`, `terraform.tfstate`,
+  credentials files, and any file whose first bytes are a PEM/OpenSSH private key. A heuristic seatbelt, not a scanner: the root and
+  the authorizer are the real boundary.
+- **Download** vets the file (`bad_request` for programs: `.exe .sh .js .py ...`, an executable mode bit, or magic bytes `MZ`/ELF/Mach-O/`#!`;
+  `too_large` over 512 MiB), then the *chrome* shows the name and size, reads the bytes in ranges through `read` (watching the
+  `revision`, `changed` if it moves), and saves through the same `confirm`/`save` the `downloads` provider uses. The page gets
+  `{status: 'saved'}`, never bytes; one prompt at a time (`rate_limited`); a "no" is `declined`. Reading a script's text is allowed;
+  saving it is not.
+- **Differences from Claude:** no first-call consent prompt (`not_granted` is only the missing capability, never a viewer's choice);
+  the source is a host-registered name, not a Claude Code project; `revision` of the local source is size+mtime+inode (not content),
+  git's is the blob id; there is no rate limiter (wrap the provider or the authorizer for one).
+
+Adapters (`artifactkit/adapters/files`), all read-only and all run through one conformance suite:
+
+| adapter | boundary |
+|---|---|
+| `createLocalFileSource({root})` | `realpath` of root and of every request, must stay under the root (compared with a trailing separator); a link out of the root is `not_found` and omitted from listings; recursion never descends through a link; `O_NOFOLLOW` open plus an inode check; sockets, FIFOs and devices are skipped; the deny-list is applied to the requested **and** the resolved path. Residual: a directory swapped for a link between resolve and open is narrowed, not eliminated, so the root must not be writable by anyone the viewers do not trust; hard links look like files; listing scan cap 20,000 entries (`too_large`) |
+| `createGitFileSource({repo, ref, pin})` | reads objects at a ref via the `git` CLI (`execFile`, no shell, clean env, no config, no filters/textconv, no checkout); the ref is validated and resolved with `--end-of-options`; a page path is never a pathspec (`<commit>:<dir>` tree-ish, files found by exact name); symlinks and submodules are omitted; blobs over 64 MiB are `too_large` to read |
+| `createMemoryFileSource(files)` | the reference; tests and docs |
+
+`createFileSourceRegistry`, `levelAuthorizer(min)` and `principalAuthorizer(ids)` are the reference registry and authorizers; both fail
+closed for an anonymous visitor and there is deliberately no "allow everyone" helper. S3 or a GitHub-API source is the same port.
+`asSampleTools()` returns plain descriptors; the `sample` capability that consumes them is a separate piece. `read_project_file` returns
+text up to 12 KB per call with `nextOffset`, and an `error` for a binary file.
+
 ### `storage` (built in)
 
 `window.storage` and `artifactkit.storage` are an alias over the same channel (`cap: 'storage'`); the host also
@@ -157,6 +270,11 @@ const adapter = createMemoryAdapter();            // or createFsAdapter(root)
 const deps: Deps = { …, caps: { grants: adapter.grants, docs: adapter.docs, directory } };
 const api = createApiHandler({ deps, auth, capabilities: { consentRequired: [] } });
 ```
+
+Tier 2 plugs in by module and by port: `caps: { …, assets: adapter.assets, files: createFileSourceRegistry({…}) }` and
+`createApiHandler({ …, capabilities: { modules: [createAssetsModule({ maxFiles, maxBytes, limiter }), filesModule] } })`. In the chrome,
+wrap the HTTP provider: `createAssetsProvider(inner)` and `createFilesProvider(inner, { confirm, save })` (the same `confirm`/`save` as
+`createDownloadsProvider`). The artifact handler serves `/_blob/<id>` by itself when `caps.assets` is set.
 
 `caps` is optional piece by piece: no `docs` means `db` is not served; no `directory` means the deployment's
 `AuthPolicy` identifies callers (owner, or whoever the grants name); no `grants` means owner only. The application
@@ -184,6 +302,8 @@ conformance entry for every adapter.
 | `GrantStore` | yes | yes | not yet | not yet |
 | `DocStore` | state-backed | state-backed | state-backed (no conditional put) | not yet (native `documents` table is a later slice) |
 | `PrincipalDirectory` | reference (tokens in config) | same | same | yours (seanspeaks.me supplies a Supabase-backed one) |
+| `AssetStore` | yes (`adapter.assets`) | yes (`<root>/assets/<artifact>/<id>`) | not yet | not yet |
+| `FileSource` | memory, local directory, git (`artifactkit/adapters/files`) | same | same | same (a source is not a store) |
 
 ## Known gaps
 
@@ -192,4 +312,6 @@ conformance entry for every adapter.
   here: the contract is not loosened.
 - **Shim injection.** The served page needs the compat bundle before its own script. The package exports the source
   (`./browser/compat`); a literal that the serving handler injects (as it does for the comment picker) is a follow-up.
-- Not served: `assets`, `files`, `room`, `sample`, `mcp`, `dictation`.
+- Not served: `room`, `sample`, `mcp`, `dictation`.
+- **Assets over a size-limited body.** A full 20 MiB upload is one ~27 MiB JSON request; there is no chunked protocol yet.
+- **Bare `/_blob/<id>`.** Claude resolves it from every page; here it needs a token (see `assets`).

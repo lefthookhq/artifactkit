@@ -136,6 +136,22 @@
     "./capabilities": {
       "types": "./dist/application/capabilities/service.d.ts",
       "default": "./dist/application/capabilities/service.js"
+    },
+    "./capabilities/assets": {
+      "types": "./dist/application/capabilities/assets.d.ts",
+      "default": "./dist/application/capabilities/assets.js"
+    },
+    "./capabilities/files": {
+      "types": "./dist/application/capabilities/files.d.ts",
+      "default": "./dist/application/capabilities/files.js"
+    },
+    "./adapters/files": {
+      "types": "./dist/adapters/files/index.d.ts",
+      "default": "./dist/adapters/files/index.js"
+    },
+    "./http/blob": {
+      "types": "./dist/http/blob.d.ts",
+      "default": "./dist/http/blob.js"
     }
   },
   "publishConfig": {

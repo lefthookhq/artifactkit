@@ -1,6 +1,6 @@
 # ADR 0005 — A capability runtime, so an artifact page written for Claude runs here
 
-**Status:** accepted; steps 1-3 implemented (see Amendments) · **Date:** 2026-12-04
+**Status:** accepted; steps 1-3 and the Tier 2 half of step 3 (`assets`, `files`) implemented (see Amendments) · **Date:** 2026-12-04
 
 ## Context
 
@@ -251,3 +251,36 @@ Where reality forced a change, or where the ADR left a gap, in the order they ca
     handler (the package exports the source for an embedder to bundle), HTML fragments are not accepted as pages
     (Claude wraps them; the page contract is unchanged), and `GrantStore`/`DocStore` have memory and filesystem
     adapters only.
+
+## Amendments (2026-12-04, from implementing Tier 2: `assets` and `files`)
+
+12. **`/_blob/<id>` is authorised by a token in the query, not by ambient credentials.** The ADR said "the same view or
+    share token". An `<img>` cannot send a header and a sandboxed frame's cookies do not cross sites reliably, so the `url` that
+    `upload`/`list` return is `/_blob/<id>?b=<token>`, a signed, expiring (24 h), artifact-scoped token (`blob1.<artifact>.<exp>`);
+    the page's own `t` view token is accepted too. There is no share-token path, because a declaring page is never public (below).
+    **Difference from Claude:** the bare root-relative `/_blob/<id>` does not resolve by itself; a page rebuilding it from a stored id
+    appends the `t` it was loaded with.
+13. **View tokens now check their `v1` prefix.** `verifyViewToken` ignored the first payload segment, so any signed
+    `<anything>.<id>.<exp>` string (the new blob token) would have parsed as a page view token. The prefix is now required.
+14. **A declaring page is never public is a rule of the aggregate, both ways.** `assets`, `files`, `mcp` and `sample` forbid a share
+    link (`domain/capability/visibility.ts`); `Artifact.share` refuses an artifact that declares one and `Artifact.update` refuses to
+    declare one on an artifact that has a link, so the order of the two gestures cannot get around it. `db` stays shareable.
+15. **The page's CSP gains `'self'` when it declares `assets`; `connect-src` does not move.** `img-src`, `media-src`, `font-src`,
+    `style-src` and `script-src` allow `'self'` for such a page. Consequence, stated: a page cannot `fetch()` its own CSV from an asset
+    url (Claude can). A kit extension `assets.read(ref)` returns the bytes through the chrome instead. Nothing in the contract is
+    removed by it.
+16. **Bytes cross the JSON route as base64 in one call; there is no chunked protocol.** The page posts an `ArrayBuffer` to the chrome by
+    structured clone, the chrome base64s it (about 27 MiB for 20 MiB, length-checked before decoding). `CapBridge.call` gained an optional
+    per-call `timeoutMs` so an upload or a download is not held to the 10 s that suits a lookup.
+17. **`files.download` is a preflight plus chrome-driven range reads.** The port's `download(path)` returns `{name, size, revision}` after the
+    download rules (no programs, 512 MiB); the chrome shows the confirmation, reads through `read` ranges (aborting with `changed` if the
+    `revision` moves) and saves through the same `confirm`/`save` as `downloads`. The page never sees bytes.
+18. **`files` config accepts Claude's `project` as an alias of `source`**, stored as `source`. The publish-time check also requires the
+    source to be registered and the host to have a registry at all (`unsupported`), and asks the authorizer with the publisher's level
+    (`owner` at creation, `admin` for an editor republishing a changed declaration).
+19. **Secrets are hidden everywhere, programs only from download.** The deny-list (`.env*`, `.git`, keys, `*.pem` ...) applies to list, read and
+    download for every adapter and to the resolved path of a link; programs (extension, mode bit, magic bytes) are refused from `download`
+    only, so a script's text can still be read. Heuristic by design; the root and the authorizer are the boundary.
+20. **Two new activity events and webhook kinds**, `artifact.asset.uploaded` and `artifact.asset.deleted` (ids, type and size, never bytes).
+21. **Not in this pass:** a REST or MCP surface for agents to upload assets; Postgres/Supabase `AssetStore`; per-viewer consent prompts for
+    `files`; a rate limiter on `files` (the assets module takes an optional `limiter`).
