@@ -1,5 +1,5 @@
 /**
- * `room` on the server: the rules in front of a `RoomHub` (ADR 0005 §7).
+ * `room` on the server: the rules in front of a `RoomHub` (ADR 0007 §7).
  *
  * The hub keeps state and moves messages; this module decides who may do what, because that must hold
  * whichever hub is wired:

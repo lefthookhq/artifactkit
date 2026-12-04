@@ -2,7 +2,7 @@
 "@artifactkitdev/core": minor
 ---
 
-Capability runtime (ADR 0005, steps 1-3): a page written for Claude's published-artifact runtime
+Capability runtime (ADR 0007, steps 1-3): a page written for Claude's published-artifact runtime
 (`claude.use('db' | 'user' | 'artifact' | 'comments' | 'permissions' | 'downloads')`) runs on artifactkit.
 Publishers declare `capabilities` and a `contract` pin (omit keeps, `{}` clears, non-empty is the full set;
 unknown names and bad config are refused with a reason). Access is graded `view` < `interact` < `admin` < `owner`

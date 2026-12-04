@@ -41,7 +41,7 @@ export interface ApiOptions {
   readonly deps: Deps;
   readonly auth: AuthPolicy;
   readonly baseUrl?: string;
-  /** Capability runtime options (ADR 0005): extra modules, or capabilities that read `prompt` until consented. */
+  /** Capability runtime options (ADR 0007): extra modules, or capabilities that read `prompt` until consented. */
   readonly capabilities?: CapabilityServiceOptions;
 }
 

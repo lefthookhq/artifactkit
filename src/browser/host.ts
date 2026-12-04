@@ -74,7 +74,7 @@ export function createStorageHost(options: StorageHostOptions): StorageHost {
   };
 }
 
-/* ── The capability host (ADR 0005) ───────────────────────────────────────
+/* ── The capability host (ADR 0007) ───────────────────────────────────────
  *
  * Takes ONE provider per capability and speaks the single `artifactkit.cap` channel. Where
  * `createStorageHost` has one `call` for everything, this routes by capability name, so each

@@ -1,5 +1,5 @@
 /**
- * Identity, kept outside the kit (ADR 0005). A deployment supplies how a session becomes a person,
+ * Identity, kept outside the kit (ADR 0007). A deployment supplies how a session becomes a person,
  * how ids become profiles and how people are searched; the kit never learns passwords, sessions or
  * where names live.
  *

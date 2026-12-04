@@ -2,7 +2,7 @@
 "@artifactkitdev/core": minor
 ---
 
-Capability runtime, Tier 3: `room`, `sample`, `mcp` and `dictation` are served (ADR 0005 §7, claude-0.2.75).
+Capability runtime, Tier 3: `room`, `sample`, `mcp` and `dictation` are served (ADR 0007 §7, claude-0.2.75).
 `room` is realtime moments and presence over a long-polled `RoomHub` (in-process adapter), with topic sends
 gated by the viewer's current level; `sample` streams a model answer with page-supplied tools through a
 `Sampler` (Anthropic Messages adapter, host key, per-viewer consent, rate limits and the contract's cache);

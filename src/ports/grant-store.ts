@@ -1,5 +1,5 @@
 /**
- * Who besides the owner may use an artifact, and at what level (ADR 0005).
+ * Who besides the owner may use an artifact, and at what level (ADR 0007).
  *
  * Deliberately tiny: a grant is `(artifact, subject) -> level`, `put` replaces the level for that
  * subject, and `remove` is idempotent. What a set of grants *means* for a visitor is domain logic

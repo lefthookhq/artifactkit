@@ -1,5 +1,5 @@
 /**
- * `sample` on the server: runs a `Sampler` for one viewer and relays the page's tools (ADR 0005 §7).
+ * `sample` on the server: runs a `Sampler` for one viewer and relays the page's tools (ADR 0007 §7).
  *
  * The wire is a run you start and then poll, not one long request, because the capability door is a
  * request/reply and the answer streams. `start` validates and queues; the run executes in this

@@ -1,5 +1,5 @@
 /**
- * `sample`: what a page may ask a model, and what it hears back (ADR 0005 §7).
+ * `sample`: what a page may ask a model, and what it hears back (ADR 0007 §7).
  *
  * The rules here are the ones that must hold whoever runs the model: the shape of an input, the size
  * ceilings, which tool specs are acceptable, the closed set of error codes. They run twice on purpose,

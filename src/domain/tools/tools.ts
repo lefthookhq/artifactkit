@@ -1,5 +1,5 @@
 /**
- * `mcp`: the rules for calling tools on servers the host registered (ADR 0005 §7).
+ * `mcp`: the rules for calling tools on servers the host registered (ADR 0007 §7).
  *
  * The page's manifest is an ALLOWLIST: `{servers: [{server, tools: [...]}]}`. It is checked on every
  * call, on `describeTool` and on `listTools`, never trusted from the page (a page never even sends it:

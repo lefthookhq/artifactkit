@@ -1,5 +1,5 @@
 /**
- * `room`: the rules that hold wherever the hub runs (ADR 0005 §7).
+ * `room`: the rules that hold wherever the hub runs (ADR 0007 §7).
  *
  * The room is everyone viewing an artifact RIGHT NOW. Two arms: moments on topics (never stored, never
  * replayed) and presence (one object per peer, cleared when the peer leaves). Everything a page may

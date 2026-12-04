@@ -1,4 +1,4 @@
-# ADR 0005 — A capability runtime, so an artifact page written for Claude runs here
+# ADR 0007 — A capability runtime, so an artifact page written for Claude runs here
 
 **Status:** accepted; steps 1-3 and the Postgres/Supabase part of step 5 implemented, including every capability in the target contract (Tier 1, Tier 2 `assets` and `files`, Tier 3 `room`, `sample`, `mcp`, `dictation`) and serve-time delivery (see Amendments) · **Date:** 2026-12-04
 

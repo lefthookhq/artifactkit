@@ -36,7 +36,7 @@ create table if not exists artifactkit.artifact_meta (
   created_at   timestamptz not null,
   updated_at   timestamptz not null
 );
--- ADR 0005: the runtime declaration a page published (nullable: older rows have none).
+-- ADR 0007: the runtime declaration a page published (nullable: older rows have none).
 alter table artifactkit.artifact_meta add column if not exists capabilities jsonb;
 alter table artifactkit.artifact_meta add column if not exists contract text;
 create unique index if not exists artifact_meta_share_token
@@ -169,7 +169,7 @@ begin
        set title = p_meta->>'title', description = coalesce(p_meta->>'description', ''),
            version = (p_meta->>'version')::integer, share_token = p_meta->>'share_token',
            updated_at = (p_meta->>'updated_at')::timestamptz,
-           -- A caller that does not send the key (an adapter from before ADR 0005) leaves the
+           -- A caller that does not send the key (an adapter from before ADR 0007) leaves the
            -- stored declaration alone; one that sends null clears it.
            capabilities = case when p_meta ? 'capabilities' then nullif(p_meta->'capabilities', 'null'::jsonb) else capabilities end,
            contract = case when p_meta ? 'contract' then p_meta->>'contract' else contract end
@@ -340,7 +340,7 @@ grant execute on function public.artifactkit_put_thread(jsonb)                to
 
 /**
  * The whole migration: the original artifact tables and RPCs, then grants and documents for the
- * ADR 0005 runtime (rendered from the same definitions the Postgres adapter uses), then the
+ * ADR 0007 runtime (rendered from the same definitions the Postgres adapter uses), then the
  * PostgREST reload so the new functions are callable at once.
  */
 export const SUPABASE_SCHEMA_SQL = `${BASE_SQL}
@@ -351,7 +351,7 @@ notify pgrst, 'reload schema';
 `;
 
 /**
- * The RPCs `SUPABASE_SCHEMA_SQL` itself defines: the base artifact surface plus the ADR 0005 native
+ * The RPCs `SUPABASE_SCHEMA_SQL` itself defines: the base artifact surface plus the ADR 0007 native
  * stores. The collaboration and analytics migrations add the rest (`SUPABASE_RPC_NAMES`).
  */
 export const SUPABASE_CORE_RPC_NAMES = [

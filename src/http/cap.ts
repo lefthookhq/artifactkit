@@ -1,5 +1,5 @@
 /**
- * Driving adapter: the capability surface and the data surface (ADR 0005).
+ * Driving adapter: the capability surface and the data surface (ADR 0007).
  *
  *   GET  /api/artifacts/{id}/cap                   what this viewer can run (the chrome's manifest)
  *   POST /api/artifacts/{id}/cap/{cap}             one capability call { op, args } -> { result }

@@ -178,7 +178,7 @@ test('capabilities are declared, not assumed', async () => {
   assert.equal(kv.deps.runtime.lock, undefined);
 });
 
-/* ── ADR 0005 ports: GrantStore and DocStore ─────────────────────────────
+/* ── ADR 0007 ports: GrantStore and DocStore ─────────────────────────────
  * Same promise as above: every adapter runs exactly these. Postgres and Supabase run against PGlite
  * (real Postgres, no Docker), so the native stores are always in the list; ARTIFACTKIT_PG_URL adds a
  * server. What differs between adapters is declared in `DocStoreCapabilities` and asserted below, not

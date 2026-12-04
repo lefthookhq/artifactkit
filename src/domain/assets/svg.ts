@@ -1,5 +1,5 @@
 /**
- * SVG sanitiser for `assets` uploads (ADR 0005): a strict ALLOWLIST that parses the document and
+ * SVG sanitiser for `assets` uploads (ADR 0007): a strict ALLOWLIST that parses the document and
  * writes a new one, instead of trying to strip known-bad strings out of the old one.
  *
  * Why parse and re-serialise: a filter over the raw text loses to every encoding trick (entities,

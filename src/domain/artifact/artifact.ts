@@ -54,7 +54,7 @@ export interface ArtifactMeta {
   readonly createdAt: string;
   readonly updatedAt: string;
   /**
-   * The runtime capabilities the page declared (ADR 0005), keyed by canonical name. Optional because
+   * The runtime capabilities the page declared (ADR 0007), keyed by canonical name. Optional because
    * metadata written before the runtime existed has none, and a store that cannot keep it says so
    * through `StoreCapabilities.keepsRuntimeDeclaration` instead of dropping it silently.
    */
@@ -102,7 +102,7 @@ export type ArtifactEvent =
       readonly by: string;
     }
   /**
-   * An asset was stored or removed (ADR 0005, `assets`). Names the asset, its type and its size and
+   * An asset was stored or removed (ADR 0007, `assets`). Names the asset, its type and its size and
    * never carries a byte: the log is for "what happened", the blob route is for the content.
    */
   | {
@@ -150,7 +150,7 @@ export interface UpdateInput {
   readonly html?: string;
   readonly edits?: readonly { readonly oldStr: string; readonly newStr: string }[];
   /**
-   * The three gestures (ADR 0005): `undefined` carries the stored set forward, `{}` clears it, and a
+   * The three gestures (ADR 0007): `undefined` carries the stored set forward, `{}` clears it, and a
    * non-empty object is the full new set.
    */
   readonly capabilities?: unknown;
@@ -247,7 +247,7 @@ export class Artifact {
    */
   update(input: UpdateInput): VersionEntry {
     // Two routes prove the caller may write without being the owner: an `admin` capability grant
-    // (`authorised`, ADR 0005) and a collaboration editor (`editorAuthorized`, ADR 0006). Both are set only
+    // (`authorised`, ADR 0007) and a collaboration editor (`editorAuthorized`, ADR 0006). Both are set only
     // by the application layer after it derived the level; the aggregate never trusts request data.
     if (input.authorised !== true && input.editorAuthorized !== true) this.assertOwner(input.by);
     if (input.expectedVersion !== this.#state.version) {

@@ -1,5 +1,5 @@
 /**
- * The native Postgres and Supabase stores for ADR 0005 (grants, documents, the runtime declaration),
+ * The native Postgres and Supabase stores for ADR 0007 (grants, documents, the runtime declaration),
  * on real Postgres (PGlite). The conformance suite holds them to the shared port contract; this file
  * covers what is specific to them: that SQL and the application's evaluator agree, atomic batches,
  * the upgrade path from the previous schema, and the Supabase lockdown.

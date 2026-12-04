@@ -1,5 +1,5 @@
 /**
- * ACCEPTANCE (ADR 0005, order of work step 2): a page written for Claude's runtime runs here.
+ * ACCEPTANCE (ADR 0007, order of work step 2): a page written for Claude's runtime runs here.
  *
  * The calls below are the ones the Application Queue page makes, found by grepping the real page:
  *   claude.use('user'); user.can('data.write'); claude.use('db');

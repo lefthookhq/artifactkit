@@ -1,5 +1,5 @@
 /**
- * The ledger behind one-time upload tickets (ADR 0005 section 8).
+ * The ledger behind one-time upload tickets (ADR 0007 section 8).
  *
  * A ticket lets a caller who cannot, or should not, pass a large page through an agent's context
  * `PUT` it directly. The signed token only says "ticket `id`, for `scope`, until `exp`"; everything

@@ -14,7 +14,7 @@ const adapter = createSupabaseAdapter(
 const deps = { store: adapter.store, bodies: adapter.bodies, comments: adapter.comments, runtime };
 ```
 
-Provides `ArtifactStore`, `BodyStore`, `CommentStore` and, for the ADR 0005 runtime, `GrantStore` (`adapter.grants`)
+Provides `ArtifactStore`, `BodyStore`, `CommentStore` and, for the ADR 0007 runtime, `GrantStore` (`adapter.grants`)
 and `DocStore` (`adapter.docs`); wire the last two as `deps.caps = { grants: adapter.grants, docs: adapter.docs }`.
 The optional collaboration ports (`adapter.state`, `adapter.access`, `adapter.leads`, `adapter.analytics`) need the
 additive collaboration and analytics migrations below. The event log is not part of this adapter. Capabilities are
@@ -46,7 +46,7 @@ for concurrent writes.
   function, and `grant ... to service_role` on the tables.
 
 `artifactkit_put` writes the metadata, enforces the expected version (`create` / `cas` / `replace`) and
-inserts the new version bodies in one call (and, since ADR 0005, the page's declaration: a caller that does not send it
+inserts the new version bodies in one call (and, since ADR 0007, the page's declaration: a caller that does not send it
 leaves the stored one alone). A stale write returns a conflict and changes nothing; a
 failure while storing a body rolls the metadata write back.
 
@@ -81,7 +81,7 @@ multi-connection load.
 
 For persistent artifact state, link access settings, the `LeadStore` port and view analytics, apply
 `SUPABASE_COLLABORATION_SCHEMA_SQL` and then `SUPABASE_ANALYTICS_SCHEMA_SQL` **after** `SUPABASE_SCHEMA_SQL`
-(which already includes the ADR 0005 native stores), then wire the adapter's `state`, `access`, `leads` and
+(which already includes the ADR 0007 native stores), then wire the adapter's `state`, `access`, `leads` and
 `analytics` ports as needed. `adapter.schema` is exactly those three in that order, for new installs. The exact
 operator order for an existing install, and why it is safe, is in [native-stores.md](native-stores.md#applying-it-next-to-the-collaboration-schema).
 See [collaboration.md](collaboration.md). These tables and RPCs keep the same service-role-only model: the

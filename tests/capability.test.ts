@@ -1,5 +1,5 @@
 /**
- * The capability foundation (ADR 0005): levels, grants, the registry's three declaration gestures,
+ * The capability foundation (ADR 0007): levels, grants, the registry's three declaration gestures,
  * and that publish/update carry them through every store that can keep them.
  */
 

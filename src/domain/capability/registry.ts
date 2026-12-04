@@ -1,6 +1,6 @@
 /**
  * The capability registry: what a page may declare, what each one needs, and the three gestures a
- * publisher uses to change the set (ADR 0005).
+ * publisher uses to change the set (ADR 0007).
  *
  *   omit `capabilities`      carry the stored set forward
  *   `capabilities: {}`       clear it

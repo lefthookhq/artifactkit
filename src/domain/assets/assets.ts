@@ -1,5 +1,5 @@
 /**
- * The `assets` capability's rules (ADR 0005, Tier 2): what may be stored for an artifact, how big, and
+ * The `assets` capability's rules (ADR 0007, Tier 2): what may be stored for an artifact, how big, and
  * what is checked about the bytes before they are kept. Pure; the store is the `AssetStore` port and
  * the sanitizer for SVG is `svg.ts`.
  *

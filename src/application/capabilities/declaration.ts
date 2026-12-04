@@ -1,5 +1,5 @@
 /**
- * Publish-time checks that depend on how THIS host is wired (ADR 0005). The domain registry knows what
+ * Publish-time checks that depend on how THIS host is wired (ADR 0007). The domain registry knows what
  * a declaration means in general; only the application layer knows whether the deployment has an asset
  * store, which file sources it registered, and whether the person publishing may read one.
  *

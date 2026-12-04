@@ -1,5 +1,5 @@
 /**
- * `dictation` in the chrome and nowhere else (ADR 0005 §7): the chrome holds the microphone and the
+ * `dictation` in the chrome and nowhere else (ADR 0007 §7): the chrome holds the microphone and the
  * recognizer, and hands the page words, never sound.
  *
  * The recognizer is injected. `webSpeechRecognizer()` wraps the browser's Web Speech API where it

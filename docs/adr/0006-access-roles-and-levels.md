@@ -13,14 +13,14 @@ document: a `linkRole` (`viewer`, `commenter`, `editor`, or `null` for named-ema
 four booleans: `view`, `comment`, `edit`, `manage`. Comment and edit need a **verified email**; `manage` is
 the owner only. The settings are revisioned (`AccessStore.put(id, settings, expectRev)`).
 
-**Capability levels (ADR 0005, on the runtime branch).** A reader holds one ordered level,
+**Capability levels (ADR 0007, on the runtime branch).** A reader holds one ordered level,
 `view` < `interact` < `admin` < `owner`, and every capability declares the minimum level it needs. A share
 link carries a level capped at `view` unless the owner raises it and the host can identify the visitor; an
 anonymous visitor never gets `interact`. Grants are `(artifactId, subject, level)` with subject a principal
 id, an email or `link`.
 
 They overlap but do not line up. Collaboration has a role with no level (`commenter`: more than viewing, less
-than writing) and no role for the level ADR 0005 calls `interact` (a signed-in contributor who may write
+than writing) and no role for the level ADR 0007 calls `interact` (a signed-in contributor who may write
 where a page's `db` rules allow). Reconciling by guesswork would either let a commenter write page data or
 leave contributors with no way to be granted anything. This ADR fixes the mapping before either side moves.
 
@@ -49,7 +49,7 @@ So **viewer = `view`**, **commenter = `view` plus `comment`**, **editor = `admin
 comment permission alone.
 
 `manage` (change access settings, rotate or revoke the link, transfer, delete) belongs to `owner` only. An
-`admin` is not the owner; ADR 0005 amendment 5 already gives the aggregate a flag so an `admin` can update
+`admin` is not the owner; ADR 0007 amendment 5 already gives the aggregate a flag so an `admin` can update
 without being the owner, and `manage` is deliberately not behind it.
 
 ### 3. The link role is a cap, and identity lowers it further
@@ -78,9 +78,9 @@ Consequences, all deliberate:
 
 ### 4. Email grants are subject grants
 
-A named-email grant `{email, role}` is the `Grant(subject = email, level = mapped(role))` of ADR 0005, with the
+A named-email grant `{email, role}` is the `Grant(subject = email, level = mapped(role))` of ADR 0007, with the
 same verified-email requirement (an unverified claim of the address earns nothing). The `link` subject is the
-link role, mapped by section 2 and capped by section 3. A principal-id subject, which ADR 0005 allows and the
+link role, mapped by section 2 and capped by section 3. A principal-id subject, which ADR 0007 allows and the
 collaboration model does not have, is a later addition and maps level for level with no `comment` flag change
 (every level at or above `view` held through a principal grant carries `comment`, because a principal is by
 definition identified).
@@ -91,7 +91,7 @@ identity matches, never a sum. `owner` short-circuits all of it.
 ### 5. `AccessSettings` is the source of truth; levels are derived
 
 There is one stored document per artifact and it stays `AccessSettings` in `AccessStore`. `GrantStore` (ADR
-0005) is **a read model projected from it**, not a second place to write:
+0007) is **a read model projected from it**, not a second place to write:
 
 - `levelFor({owner, validLink, identity, settings})` is a new pure function in `domain/access`, next to
   `accessFor`, returning `{level, comment}`. `accessFor` becomes a thin wrapper that derives its four
@@ -99,7 +99,7 @@ There is one stored document per artifact and it stays `AccessSettings` in `Acce
   two cannot disagree and every existing test of `accessFor` keeps passing unchanged.
 - `GrantStore.list(artifactId)` returns the grants implied by the stored settings (link, then one per email).
   Its Supabase and in-memory adapters read from the existing access document; they do not own a table in
-  this slice. A native `grants` table (ADR 0005 step 5) can replace the projection later without changing
+  this slice. A native `grants` table (ADR 0007 step 5) can replace the projection later without changing
   the port, because writes still go through `setAccessSettings` with its revision check.
 - Writers of grants go through `setAccessSettings(settings, expectRev)`. There is no second write path, so
   there is no dual-write drift to reconcile.
@@ -146,11 +146,11 @@ There is one stored document per artifact and it stays `AccessSettings` in `Acce
   every capability's minimum-level table for one permission, and it still would not say what a commenter on a
   `db` rule of "interact and up write" may do. A permission keeps the level axis about writes.
 - **Collapse `contributor` into `editor`.** Rejected: that gives a person who should only tick a checklist the
-  power to republish the page. The two are different on purpose, and ADR 0005 already separates `interact`
+  power to republish the page. The two are different on purpose, and ADR 0007 already separates `interact`
   from `admin`.
 - **Store both documents and sync.** Rejected for the drift this invites; one document with a derived read
   model has no state to reconcile.
-- **Let an anonymous link carry `interact`.** Rejected for the reason ADR 0005 gives: a write needs a principal.
+- **Let an anonymous link carry `interact`.** Rejected for the reason ADR 0007 gives: a write needs a principal.
 
 ## Consequences
 

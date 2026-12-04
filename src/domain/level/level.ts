@@ -1,6 +1,6 @@
 /**
  * Access levels, ordered. Every capability call is judged against the viewer's level and the
- * capability's declared minimum (ADR 0005), so the order lives in one place and nothing else
+ * capability's declared minimum (ADR 0007), so the order lives in one place and nothing else
  * compares level strings.
  *
  *   view < interact < admin < owner

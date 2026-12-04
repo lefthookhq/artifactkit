@@ -1,5 +1,5 @@
 /**
- * Paths inside a file source (ADR 0005, `files`). The page names a path as a string; this is the ONE
+ * Paths inside a file source (ADR 0007, `files`). The page names a path as a string; this is the ONE
  * place that string becomes something an adapter may use, and everything it refuses is refused for
  * every adapter alike, so a new source cannot forget a rule.
  *

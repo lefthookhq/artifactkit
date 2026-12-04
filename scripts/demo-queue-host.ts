@@ -35,7 +35,7 @@ if (!pagePath) {
 // memory rather than fail, so the demo exercises the runtime and not the page's own build.
 const raw = (await readFile(pagePath, 'utf8')).replace(/\b__CONTACTS__\b/g, '[]');
 // Claude publishes HTML fragments and wraps them; artifactkit's page contract is one complete document
-// (ADR 0005 known gap), so the demo host does the wrapping the publisher would.
+// (ADR 0007 known gap), so the demo host does the wrapping the publisher would.
 const html = /<html[\s>]|<!doctype\s+html/i.test(raw) ? raw : `<!doctype html><html><head><meta charset="utf-8"></head><body>${raw}</body></html>`;
 
 const bundle = async (entry: string, name: string): Promise<string> => {

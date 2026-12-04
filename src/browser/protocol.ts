@@ -57,7 +57,7 @@ export function isStorageReply(value: unknown): value is StorageReply {
   );
 }
 
-/* ── The one capability channel (ADR 0005) ────────────────────────────────
+/* ── The one capability channel (ADR 0007) ────────────────────────────────
  *
  * Every capability rides one pair of channels instead of one per feature. Same discipline as the
  * storage channel above, because the reply is also just a message: the page accepts a reply only from

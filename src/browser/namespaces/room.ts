@@ -1,5 +1,5 @@
 /**
- * `claude.use("room")` in the page (ADR 0005 §7).
+ * `claude.use("room")` in the page (ADR 0007 §7).
  *
  * The page holds the parts a page can be trusted with: its own merged presence, listeners, and the
  * frozen snapshots it hands to render code. Everything that decides access (who may send on a topic,

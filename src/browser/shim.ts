@@ -1,5 +1,5 @@
 /**
- * Serve-time injection of the capability shim (ADR 0005 section 8).
+ * Serve-time injection of the capability shim (ADR 0007 section 8).
  *
  * The page contract is network-less and the chrome is the only broker, so a page that declares
  * `capabilities` needs `claude.use` installed BEFORE its own script runs. The handler does that here,

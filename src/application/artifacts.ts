@@ -37,7 +37,7 @@ export interface Deps {
   readonly runtime: Runtime;
   readonly limits?: Limits;
   /**
-   * The capability runtime's ports (ADR 0005). All optional: a deployment that wires none of them is
+   * The capability runtime's ports (ADR 0007). All optional: a deployment that wires none of them is
    * the single-owner deployment it always was. `docs` defaults to a state-backed store when `state`
    * is present; `grants` and `directory` default to "owner only".
    */
@@ -75,7 +75,7 @@ export async function publishArtifact(
     html: string;
     description?: string;
     owner: string;
-    /** The runtime capabilities the page declares (ADR 0005); validated against the registry. */
+    /** The runtime capabilities the page declares (ADR 0007); validated against the registry. */
     capabilities?: unknown;
     contract?: unknown;
     /** Opt in to wrapping an HTML fragment into the complete document the contract requires. */
@@ -164,7 +164,7 @@ function assertStoreKeepsDeclaration(deps: Deps, meta: ArtifactMeta): void {
   if (declares && deps.store.capabilities.keepsRuntimeDeclaration !== true) {
     throw unsupported(
       'This deployment\'s artifact store does not keep runtime capabilities (memory, filesystem, Cloudflare KV, Postgres and Supabase do; ' +
-        'see ADR 0005). Publish without `capabilities`, or use a store that does.',
+        'see ADR 0007). Publish without `capabilities`, or use a store that does.',
       { capabilities: Object.keys(meta.capabilities ?? {}) },
     );
   }

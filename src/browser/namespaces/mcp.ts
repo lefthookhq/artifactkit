@@ -1,5 +1,5 @@
 /**
- * `claude.use("mcp")` in the page (ADR 0005 §7): `callTool`, `watchTool`, `invalidate`, `listTools`,
+ * `claude.use("mcp")` in the page (ADR 0007 §7): `callTool`, `watchTool`, `invalidate`, `listTools`,
  * `server`, `describeTool`.
  *
  * The page holds no token and no URL; each call is a message to the chrome, which holds the cache,

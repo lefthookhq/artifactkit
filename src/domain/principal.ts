@@ -1,5 +1,5 @@
 /**
- * Who is looking. Identity stays outside the kit (ADR 0005): a deployment's `PrincipalDirectory`
+ * Who is looking. Identity stays outside the kit (ADR 0007): a deployment's `PrincipalDirectory`
  * resolves a session into this, and the kit never learns how. `guest` is the directory's own
  * statement that the person was invited from outside; it is display data, never authority.
  */

@@ -1,6 +1,6 @@
 /**
  * The assets use cases: store, list, delete and read an artifact's assets, and decide who may fetch one
- * (ADR 0005, `assets`). Orchestration only: the rules are in `domain/assets`, the bytes behind
+ * (ADR 0007, `assets`). Orchestration only: the rules are in `domain/assets`, the bytes behind
  * `AssetStore`. Level checks (writer-only) are the capability service's job before a module runs; what
  * is here is the per-artifact accounting that no single adapter should own.
  *

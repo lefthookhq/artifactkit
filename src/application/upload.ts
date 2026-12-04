@@ -1,5 +1,5 @@
 /**
- * One-time upload tickets (ADR 0005 section 8): publish or update a page without the page travelling
+ * One-time upload tickets (ADR 0007 section 8): publish or update a page without the page travelling
  * through an agent's context.
  *
  *   mint   an authenticated caller (MCP `artifact_upload_url`, REST `POST /api/uploads`) says what the

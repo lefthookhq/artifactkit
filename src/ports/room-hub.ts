@@ -1,5 +1,5 @@
 /**
- * The realtime hub under the `room` capability (ADR 0005 §7). It keeps who is here and moves
+ * The realtime hub under the `room` capability (ADR 0007 §7). It keeps who is here and moves
  * moments between them. It keeps nothing durable: a restart empties every room, which is the contract
  * ("never stored, never replayed").
  *

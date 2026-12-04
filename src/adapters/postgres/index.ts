@@ -34,9 +34,9 @@ export interface PgAdapter {
   readonly comments: CommentStore;
   readonly state: StateStore;
   readonly events: ReturnType<typeof createPostgresEventLog>;
-  /** Who besides the owner may use an artifact (ADR 0005). */
+  /** Who besides the owner may use an artifact (ADR 0007). */
   readonly grants: GrantStore;
-  /** The `db` capability's documents, with native queries and atomic batches (ADR 0005). */
+  /** The `db` capability's documents, with native queries and atomic batches (ADR 0007). */
   readonly docs: DocStore;
   /** Run once at boot (idempotent). Exported as a string so deployments can paste it into a migration. */
   readonly schema: string;
@@ -94,13 +94,13 @@ create table if not exists comment (
 );
 create index if not exists comment_thread_id on comment (thread_id, created_at);
 
--- ADR 0005: the runtime declaration a page published. Nullable, so rows written before it are valid
+-- ADR 0007: the runtime declaration a page published. Nullable, so rows written before it are valid
 -- and an older adapter that never names these columns neither fails nor erases them.
 alter table artifact_meta add column if not exists capabilities jsonb;
 alter table artifact_meta add column if not exists contract text;
 `;
 
-/** Grants and documents (ADR 0005 step 5): tables, helper functions and the entry points the adapter calls. */
+/** Grants and documents (ADR 0007 step 5): tables, helper functions and the entry points the adapter calls. */
 export const RUNTIME_SCHEMA_SQL = runtimeSchemaSql(POSTGRES_DIALECT);
 
 const iso = (value: unknown): string => new Date(value as string | Date).toISOString();
@@ -359,7 +359,7 @@ function toMeta(row: Record<string, unknown>, versions: Record<string, unknown>[
     shareToken: (row.share_token as string | null) ?? null,
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
-    // A row with no declaration stays exactly as it was before ADR 0005 (no keys), so metadata read
+    // A row with no declaration stays exactly as it was before ADR 0007 (no keys), so metadata read
     // from here equals what memory returns for the same publish.
     ...(row.capabilities == null
       ? {}

@@ -1,5 +1,5 @@
 /**
- * Read-only access to a tree of files, as a port (ADR 0005, `files`). A page declares
+ * Read-only access to a tree of files, as a port (ADR 0007, `files`). A page declares
  * `files: {source: "<name>"}`; the host registers sources by name and says, per source, who may read it.
  *
  * A source is READ-ONLY by construction: there is no write, delete, rename or mkdir on this interface

@@ -1,5 +1,5 @@
 /**
- * Type-check our page-side shim against Anthropic's published runtime typings (ADR 0005).
+ * Type-check our page-side shim against Anthropic's published runtime typings (ADR 0007).
  *
  *   ARTIFACTKIT_CONTRACT_DIR=/path/to/claude-contract/0.2.75 npm run check:contract
  *

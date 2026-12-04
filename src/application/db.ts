@@ -1,5 +1,5 @@
 /**
- * The `db` use cases (ADR 0005): documents and collections for one artifact, with the access rules,
+ * The `db` use cases (ADR 0007): documents and collections for one artifact, with the access rules,
  * the limits and the version guard in one place so every surface (the page's capability call, the
  * REST `/data` routes, the `artifact_data` MCP tool) enforces exactly the same thing.
  *

@@ -1,6 +1,6 @@
 /**
  * Driving adapter: `GET /_blob/<id>`, the one root-relative path the artifacts host serves for an
- * artifact's uploaded assets (ADR 0005, `assets`).
+ * artifact's uploaded assets (ADR 0007, `assets`).
  *
  * WHO may fetch is decided by a token in the query, because an `<img>` cannot send a header and a
  * sandboxed frame's cookies are not dependable across sites: `?b=` (the artifact-scoped blob token the

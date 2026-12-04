@@ -1,5 +1,5 @@
 /**
- * The document layer under the `db` capability (ADR 0005). One store per artifact: JSON documents at
+ * The document layer under the `db` capability (ADR 0007). One store per artifact: JSON documents at
  * slash-separated paths, each with a monotonic `version`.
  *
  * Like `ArtifactStore`, an implementation declares what it can actually promise instead of

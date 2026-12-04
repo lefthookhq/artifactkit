@@ -1,5 +1,5 @@
 /**
- * A `DocStore` over any `StateStore` (ADR 0005): a document is the state entry `db:<encoded path>` in
+ * A `DocStore` over any `StateStore` (ADR 0007): a document is the state entry `db:<encoded path>` in
  * the reserved scope `db`, and the document's `version` is the entry's `rev`. Memory, filesystem and
  * KV therefore get `db` on day one, with the limits below stated rather than hidden.
  *

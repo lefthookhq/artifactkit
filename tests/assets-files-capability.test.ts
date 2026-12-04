@@ -1,5 +1,5 @@
 /**
- * `assets` and `files` end to end (ADR 0005, Tier 2): a page script in a fake window talks to the REAL
+ * `assets` and `files` end to end (ADR 0007, Tier 2): a page script in a fake window talks to the REAL
  * bridge, capability host and providers, which call the REAL API and blob handlers over a REAL (memory)
  * store. Only `postMessage` between the two windows is simulated. Levels, publish-time gates, the HTTP
  * blob route, events and the download confirmation path are all exercised through that stack.

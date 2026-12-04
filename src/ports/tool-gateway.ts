@@ -1,5 +1,5 @@
 /**
- * The tools behind the `mcp` capability (ADR 0005 §7): named MCP servers the HOST registered.
+ * The tools behind the `mcp` capability (ADR 0007 §7): named MCP servers the HOST registered.
  *
  * Credentials live inside the gateway implementation and nowhere else. The page never sees a token,
  * the chrome never sees one, and no method here returns one. That is also the stated difference from

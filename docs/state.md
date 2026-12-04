@@ -95,7 +95,7 @@ globalThis.artifactkit = { storage };
 ## Related capabilities
 
 - **The capability runtime.** `artifactkit.storage` is now an alias over the single capability channel
-  (`artifactkit.cap`, [ADR 0005](adr/0005-capability-runtime.md)); `window.storage` is installed beside it. Key-value
+  (`artifactkit.cap`, [ADR 0007](adr/0007-capability-runtime.md)); `window.storage` is installed beside it. Key-value
   state is for a page's own bits; documents, queries, live snapshots and per-person private data are the `db`
   capability. See [capabilities](capabilities.md).
 

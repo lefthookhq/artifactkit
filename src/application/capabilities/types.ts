@@ -1,5 +1,5 @@
 /**
- * The shape of a server-side capability module (ADR 0005). One module per capability, each in its own
+ * The shape of a server-side capability module (ADR 0007). One module per capability, each in its own
  * file, so another agent can add `assets` or `files` by writing a file and registering it, without
  * touching the others.
  *

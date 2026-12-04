@@ -1,5 +1,5 @@
 /**
- * `claude.use("sample")` in the page (ADR 0005 §7): one function, one promise, with `.json` and
+ * `claude.use("sample")` in the page (ADR 0007 §7): one function, one promise, with `.json` and
  * `.limits`.
  *
  * What the page does and does not own. It validates the call (so a malformed one never costs a round

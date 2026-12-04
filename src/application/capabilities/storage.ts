@@ -1,5 +1,5 @@
 /**
- * `storage`: the older `window.storage` surface, now one capability on the same channel (ADR 0005 §1).
+ * `storage`: the older `window.storage` surface, now one capability on the same channel (ADR 0007 §1).
  * It is built in rather than declared, so a page written for `artifactkit.storage` keeps working
  * without a manifest. It needs a principal because personal state belongs to someone.
  */

@@ -16,7 +16,7 @@
  * State, access settings, leads and analytics are opt-in through the additive collaboration and analytics
  * migrations (exact operator order: docs/native-stores.md). Event logs are not included.
  *
- * ADR 0005: `grants` and `docs` are the native GrantStore and DocStore over the same kind of RPC, and
+ * ADR 0007: `grants` and `docs` are the native GrantStore and DocStore over the same kind of RPC, and
  * the artifact store keeps the runtime declaration (`capabilities`, `contract`). The first write that
  * carries a declaration checks the installed schema version, because an older `artifactkit_put`
  * would accept the call and silently drop the declaration.
@@ -54,9 +54,9 @@ export interface SupabaseAdapter {
   readonly store: ArtifactStore;
   readonly bodies: BodyStore;
   readonly comments: CommentStore;
-  /** Who besides the owner may use an artifact (ADR 0005). */
+  /** Who besides the owner may use an artifact (ADR 0007). */
   readonly grants: GrantStore;
-  /** The `db` capability's documents, with native queries and atomic batches (ADR 0005). */
+  /** The `db` capability's documents, with native queries and atomic batches (ADR 0007). */
   readonly docs: DocStore;
   readonly state: StateStore;
   readonly access: AccessStore;
@@ -94,7 +94,7 @@ export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStore
       try {
         version = Number(await rpc<number | null>('artifactkit_schema_version', {}));
       } catch {
-        // the function does not exist: a schema from before ADR 0005
+        // the function does not exist: a schema from before ADR 0007
       }
       if (!(version >= RUNTIME_SCHEMA_VERSION)) {
         throw unsupported(
@@ -341,7 +341,7 @@ function toMeta(row: Row): ArtifactMeta {
     shareToken: row.share_token ?? null,
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
-    // No declaration stays as it was before ADR 0005 (no keys), matching what memory returns.
+    // No declaration stays as it was before ADR 0007 (no keys), matching what memory returns.
     ...(row.capabilities == null ? {} : { capabilities: row.capabilities, contract: row.contract ?? null }),
   };
 }

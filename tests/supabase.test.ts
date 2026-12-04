@@ -39,7 +39,7 @@ test('capabilities are the strong ones, because the RPCs are single transactions
     atomicConditionalWrite: true,
     consistentListings: true,
     transactionalBodies: true,
-    keepsRuntimeDeclaration: true, // ADR 0005 step 5: capabilities and contract are columns now
+    keepsRuntimeDeclaration: true, // ADR 0007 step 5: capabilities and contract are columns now
   });
 });
 

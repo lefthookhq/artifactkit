@@ -66,7 +66,7 @@ const MAX_FORM_BYTES = 4096;
 export function createArtifactHandler(options: HandlerOptions): (request: Request) => Promise<Response> {
   const nowSeconds = options.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
   const gate = options.gate;
-  // `/_blob/<id>` exists only where the deployment wired an asset store (ADR 0005, `assets`).
+  // `/_blob/<id>` exists only where the deployment wired an asset store (ADR 0007, `assets`).
   const blobs = options.deps.caps?.assets ? createBlobHandler(options.deps) : undefined;
 
   // Created once per handler, so the windows outlive a request. Two budgets: the reader's, which is

@@ -1,6 +1,6 @@
 /**
  * `files`: read-only list / read / download of a host-registered file source, as the viewer
- * (ADR 0005, Tier 2).
+ * (ADR 0007, Tier 2).
  *
  *   list     { path?, recursive?, cursor? } -> { entries, cursor? }
  *   read     { path, offset?, length? }     -> { data: base64, size, revision }

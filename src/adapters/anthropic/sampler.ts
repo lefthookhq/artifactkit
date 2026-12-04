@@ -1,5 +1,5 @@
 /**
- * `Sampler` over the Anthropic Messages API, with a key the HOST supplies (ADR 0005 §7).
+ * `Sampler` over the Anthropic Messages API, with a key the HOST supplies (ADR 0007 §7).
  *
  * Differences from Claude's own `sample`, which spends the viewer's Claude plan: here the host's key
  * pays, so the capability module rate-limits per viewer and a deployment decides who may use it. Model

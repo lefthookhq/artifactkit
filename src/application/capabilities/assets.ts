@@ -1,5 +1,5 @@
 /**
- * `assets`: store and serve an artifact's files (ADR 0005, Tier 2).
+ * `assets`: store and serve an artifact's files (ADR 0007, Tier 2).
  *
  *   upload { type?, data: base64 } -> { id, url, sizeBytes, contentType }
  *   list                           -> { assets: [{ id, url, contentType, sizeBytes, createdAt }], usage }

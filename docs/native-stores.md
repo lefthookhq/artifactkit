@@ -1,4 +1,4 @@
-# Native Postgres and Supabase stores (ADR 0005, step 5)
+# Native Postgres and Supabase stores (ADR 0007, step 5)
 
 Three things landed together for Postgres (`artifactkit/adapters/postgres`) and Supabase
 (`artifactkit/adapters/supabase`):
@@ -93,7 +93,7 @@ conformance suite checks the database holds exactly those, and eleven tables in 
 with row level security on.
 
 `GrantStore` and the collaboration `AccessStore` are different stores today: `grants` (this page) holds
-ADR 0005 capability grants, `access` holds the collaboration `AccessSettings` document. ADR 0007 section 5
+ADR 0007 capability grants, `access` holds the collaboration `AccessSettings` document. ADR 0007 section 5
 (mapping of access roles onto levels) makes `AccessSettings` the single source of truth when an artifact has
 access settings; the capability service reads the level from it and `artifact_grant` rows remain for grants
 that settings cannot express.

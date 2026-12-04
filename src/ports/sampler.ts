@@ -1,5 +1,5 @@
 /**
- * The model behind the `sample` capability (ADR 0005 §7). One verb: ask, stream the answer, optionally
+ * The model behind the `sample` capability (ADR 0007 §7). One verb: ask, stream the answer, optionally
  * run the page's tools between rounds.
  *
  * This is the one capability that cannot work without an external model, so a deployment that has no

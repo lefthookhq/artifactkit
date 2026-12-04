@@ -1,5 +1,5 @@
 /**
- * The artifact side of the capability runtime (ADR 0005): installs `window.claude = { use }` so a page
+ * The artifact side of the capability runtime (ADR 0007): installs `window.claude = { use }` so a page
  * written for Claude's published-artifact runtime runs here unchanged, and `window.storage` as an alias
  * of the older `artifactkit.storage`.
  *

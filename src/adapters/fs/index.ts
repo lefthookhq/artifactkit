@@ -24,11 +24,11 @@ export interface FsAdapter {
   readonly state: StateStore;
   /** The email gate's list (ADR 0004). Unused unless a deployment enables the gate. */
   readonly leads: LeadStore;
-  /** Who besides the owner may use an artifact (ADR 0005). */
+  /** Who besides the owner may use an artifact (ADR 0007). */
   readonly grants: GrantStore;
   /** The `db` capability's documents, as a state-backed store with its limits declared. */
   readonly docs: DocStore;
-  /** The `assets` capability's bytes (ADR 0005, Tier 2). */
+  /** The `assets` capability's bytes (ADR 0007, Tier 2). */
   readonly assets: AssetStore;
   readonly events: ReturnType<typeof createFsEventLog>;
 }

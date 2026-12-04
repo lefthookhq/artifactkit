@@ -65,7 +65,7 @@ can see an `import` crossing that boundary the other way, it is a bug.
 | Port | What the core needs | Reference implementations |
 |---|---|---|
 | `ArtifactStore` | metadata + share index, with capabilities | memory, fs, Cloudflare KV, Postgres, Supabase |
-| `GrantStore`, `DocStore` | grants and the `db` capability's documents (ADR 0005; [native stores](docs/native-stores.md)) | memory, fs, KV (docs, state-backed), Postgres, Supabase |
+| `GrantStore`, `DocStore` | grants and the `db` capability's documents (ADR 0007; [native stores](docs/native-stores.md)) | memory, fs, KV (docs, state-backed), Postgres, Supabase |
 | `BodyStore` | version bodies, keyed `<id>/<version>` | memory, fs, KV, Postgres, Supabase |
 | `CommentStore` | threads and comments | memory, fs, KV, Postgres, Supabase |
 | `Clock`, `IdSource` | time and ids, injectable | node runtime |
@@ -167,7 +167,7 @@ credential. `db` has live snapshots, per-path rules and `data/users/<id>` privat
 the same documents through the `artifact_data` MCP tool and `/api/artifacts/{id}/data`. Anything not served
 (`room`, `sample`, `mcp`, `dictation`) is refused at publish with the reason, never a silent `null`.
 Every limit and every difference from Claude is stated in [`docs/capabilities.md`](docs/capabilities.md);
-the design is [ADR 0005](docs/adr/0005-capability-runtime.md).
+the design is [ADR 0007](docs/adr/0007-capability-runtime.md).
 
 ## Activity
 

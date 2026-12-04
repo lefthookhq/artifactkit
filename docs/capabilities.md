@@ -8,7 +8,7 @@ if (!db) return renderWithoutDb();      // design for absence
 db.collection('roles').onSnapshot(render);
 ```
 
-artifactkit serves that door ([ADR 0005](adr/0005-capability-runtime.md)). The page is still network-less and
+artifactkit serves that door ([ADR 0007](adr/0007-capability-runtime.md)). The page is still network-less and
 still talks only to the viewer chrome; what changed is that every capability rides **one** `postMessage`
 channel (`artifactkit.cap`) and the kit has a registry that knows what each capability needs.
 

@@ -1,5 +1,5 @@
 /**
- * The SQL behind the native `GrantStore` and `DocStore` (ADR 0005, step 5), written once and rendered
+ * The SQL behind the native `GrantStore` and `DocStore` (ADR 0007, step 5), written once and rendered
  * for two homes:
  *
  *  - plain Postgres: unqualified names in the connection's search path, called as `select fn(...)`;
@@ -484,7 +484,7 @@ const HELPER_SIGNATURES = ['doc_rank(jsonb)', 'doc_cmp(jsonb, jsonb)', 'doc_in(j
 
 /** The idempotent schema for grants and documents, rendered for one home. */
 export function runtimeSchemaSql(d: SqlDialect): string {
-  const parts = [`-- artifactkit runtime stores (ADR 0005): grants and documents. Idempotent.`, tableDefinitions(d), helpers(d)];
+  const parts = [`-- artifactkit runtime stores (ADR 0007): grants and documents. Idempotent.`, tableDefinitions(d), helpers(d)];
   for (const entry of entries(d)) parts.push(render(d, entry));
   if (d.lockDown) {
     parts.push(`

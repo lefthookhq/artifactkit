@@ -1,5 +1,5 @@
 /**
- * `mcp` on the server: the page's manifest, enforced, in front of a `ToolGateway` (ADR 0005 §7).
+ * `mcp` on the server: the page's manifest, enforced, in front of a `ToolGateway` (ADR 0007 §7).
  *
  * The manifest is read from the artifact's STORED declaration, never from the call, so a page cannot
  * widen it. It is checked on every `callTool`, on `describeTool` and on `listTools` (which shows only

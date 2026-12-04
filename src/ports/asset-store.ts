@@ -1,5 +1,5 @@
 /**
- * Where an artifact's uploaded assets live (ADR 0005, `assets`). Keyed `<artifactId>/<assetId>`: an
+ * Where an artifact's uploaded assets live (ADR 0007, `assets`). Keyed `<artifactId>/<assetId>`: an
  * asset belongs to exactly one artifact and dies with it. The store keeps bytes and the four facts a
  * listing reports; it decides nothing. What may be stored (types, sizes, SVG sanitising, quota) is the
  * domain and the application layer, so every adapter gets the same rules for free.

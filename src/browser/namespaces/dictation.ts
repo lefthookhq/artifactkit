@@ -1,5 +1,5 @@
 /**
- * `claude.use("dictation")` in the page (ADR 0005 §7): the viewer speaks, the page receives text.
+ * `claude.use("dictation")` in the page (ADR 0007 §7): the viewer speaks, the page receives text.
  *
  * The microphone belongs to the chrome; the page never sees audio. Because the first `start()` may
  * wait on a consent dialog far longer than the channel's ten-second reply budget, `start` and `stop`
