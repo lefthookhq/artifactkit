@@ -151,8 +151,12 @@ export function createDbService(deps: DbDeps): DbService {
     if (total >= MAX_DOCS_PER_ARTIFACT) {
       throw quotaExceeded(`This artifact's database holds at most ${MAX_DOCS_PER_ARTIFACT} documents; delete some before creating more`, { limit: MAX_DOCS_PER_ARTIFACT });
     }
-    const siblings = await deps.docs.list(actor.artifactId, joinPath(segments.slice(0, -1)));
-    if (siblings.length >= deps.docs.capabilities.maxDocsPerCollection) {
+    const collection = joinPath(segments.slice(0, -1));
+    // A native store counts in place; reading a whole collection to learn its size is a scan.
+    const siblings = deps.docs.countIn
+      ? await deps.docs.countIn(actor.artifactId, collection)
+      : (await deps.docs.list(actor.artifactId, collection)).length;
+    if (siblings >= deps.docs.capabilities.maxDocsPerCollection) {
       throw quotaExceeded(
         `This collection holds at most ${deps.docs.capabilities.maxDocsPerCollection} documents in this deployment; ` +
           'aggregate items into fewer documents or delete some',
