@@ -25,15 +25,17 @@
 import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts';
 import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
 import type { DeclaredCapabilities } from '../../domain/capability/registry.ts';
-import { conflict, unsupported } from '../../domain/errors.ts';
+import { conflict, quotaExceeded, unsupported } from '../../domain/errors.ts';
 import type { StateEntry } from '../../domain/state/state.ts';
-import type { AccessStore, AnalyticsStore, ArtifactStore, BodyStore, CommentStore, DocStore, GrantStore, LeadStore, StateStore } from '../../ports/index.ts';
+import type { AccessStore, AnalyticsStore, ArtifactStore, BodyStore, CommentStore, DocStore, GrantStore, LeadStore, StateStore, UploadTicketLedger } from '../../ports/index.ts';
 import { RUNTIME_SCHEMA_VERSION } from '../sql/runtime-schema.ts';
 import { createRpcDocStore, createRpcGrantStore, type RpcDocStoreOptions } from '../sql/rpc-stores.ts';
 import { SUPABASE_ANALYTICS_SCHEMA_SQL } from './analytics-schema.ts';
 export { SUPABASE_ANALYTICS_SCHEMA_SQL } from './analytics-schema.ts';
 import { SUPABASE_COLLABORATION_SCHEMA_SQL } from './collaboration-schema.ts';
 export { SUPABASE_COLLABORATION_SCHEMA_SQL } from './collaboration-schema.ts';
+import { SUPABASE_UPLOAD_TICKETS_SCHEMA_SQL } from './tickets-schema.ts';
+export { SUPABASE_UPLOAD_TICKETS_SCHEMA_SQL } from './tickets-schema.ts';
 import { SUPABASE_SCHEMA_SQL } from './schema.ts';
 
 export { SUPABASE_SCHEMA_SQL, SUPABASE_RPC_NAMES, SUPABASE_CORE_RPC_NAMES } from './schema.ts';
@@ -62,6 +64,8 @@ export interface SupabaseAdapter {
   readonly access: AccessStore;
   readonly leads: LeadStore;
   readonly analytics: AnalyticsStore;
+  /** One-time upload tickets (ADR 0007 section 8): shared across instances, `take` is one atomic delete. */
+  readonly tickets: UploadTicketLedger;
   /** The idempotent migration: paste into a migration or the SQL editor. */
   readonly schema: string;
 }
@@ -284,6 +288,24 @@ export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStore
     async recordView(input) { await rpc('artifactkit_record_view', { p_view: input }); },
     summaries: (ids) => rpc('artifactkit_analytics', { p_ids: ids }),
   };
+  const ticketCall = async <T>(args: Record<string, unknown>): Promise<T> => {
+    try {
+      return await rpc<T>('artifactkit_upload_ticket', args);
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('schema is not installed')) {
+        throw new Error('artifactkit upload tickets are not installed (artifactkit_upload_ticket not found). Run SUPABASE_UPLOAD_TICKETS_SCHEMA_SQL once with a privileged connection.');
+      }
+      throw error;
+    }
+  };
+  const tickets: UploadTicketLedger = {
+    capabilities: { atomicTake: true },
+    async put(record) {
+      const result = await ticketCall<{ quota?: boolean } | null>({ p_op: 'put', p_record: record, p_now: Math.floor(Date.now() / 1000) });
+      if (result?.quota) throw quotaExceeded('Too many outstanding upload tickets; use or wait out some');
+    },
+    take: (id, nowSeconds) => ticketCall({ p_op: 'take', p_id: id, p_now: nowSeconds }),
+  };
   return {
     store,
     bodies,
@@ -294,8 +316,9 @@ export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStore
     access,
     leads,
     analytics,
-    // Base + native stores first, then collaboration, then analytics (docs/native-stores.md).
-    schema: SUPABASE_SCHEMA_SQL + SUPABASE_COLLABORATION_SCHEMA_SQL + SUPABASE_ANALYTICS_SCHEMA_SQL,
+    tickets,
+    // Base + native stores first, then collaboration, analytics, then upload tickets (docs/native-stores.md).
+    schema: SUPABASE_SCHEMA_SQL + SUPABASE_COLLABORATION_SCHEMA_SQL + SUPABASE_ANALYTICS_SCHEMA_SQL + SUPABASE_UPLOAD_TICKETS_SCHEMA_SQL,
   };
 }
 
