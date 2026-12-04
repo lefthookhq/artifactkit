@@ -43,3 +43,17 @@ test('PostHog adapter refuses unsafe IDs/hosts and allows capture without query 
  await assert.rejects(adapter.summaries([id]),/credentials/);
  assert.deepEqual(await adapter.summaries([]),{});
 });
+test('PostHog summaries answer a request even when inserting its new ids evicts one of its cached ids', async () => {
+ const ids = Array.from({ length: 1000 }, (_, i) => asArtifactId(`art_${i.toString(36).padStart(16, '0')}`));
+ const fresh = asArtifactId('art_zzzzzzzzzzzzzzzz');
+ let calls = 0;
+ const adapter = createPosthogAudienceAnalytics({ projectToken: 'token', installation: 'site', projectId: '42', personalApiKey: 'secret', fetchImpl: async (_url, init) => {
+  calls++;
+  const asked = String(JSON.parse(String(init!.body)).variables.artifact_ids).split(',');
+  return Response.json({ columns: ['artifact_id', 'views', 'unique_viewers'], results: asked.includes(fresh) ? [[fresh, 5, 4]] : [] });
+ } });
+ await adapter.summaries(ids); // the cache is now full; ids[0] is its oldest entry
+ const out = await adapter.summaries([ids[0]!, fresh]);
+ assert.equal(calls, 2);
+ assert.deepEqual(out, { [ids[0]!]: { views: 0, uniqueViewers: 0 }, [fresh]: { views: 5, uniqueViewers: 4 } });
+});

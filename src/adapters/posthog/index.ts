@@ -62,7 +62,14 @@ export function createPosthogAudienceAnalytics(options: {
       if (!unique.length) return {};
       if (unique.length > 1000) throw new Error('At most 1000 artifact IDs per summary');
       unique.forEach(asArtifactId);
-      const missing = unique.filter(id => (cache.get(id)?.expires ?? 0) <= now());
+      // This request's answers live here, not in the bounded cache: inserting a new id can evict an
+      // older one, including one this same request asked for.
+      const answers = new Map<string, AudienceSummary>();
+      const missing = unique.filter(id => {
+        const hit = cache.get(id);
+        if (hit && hit.expires > now()) { answers.set(id, hit.value); return false; }
+        return true;
+      });
       if (missing.length) {
         if (!options.projectId || !options.personalApiKey) throw new Error('PostHog summary credentials are not configured');
         const response = await request(`${apiHost}/api/projects/${encodeURIComponent(options.projectId)}/endpoints/${encodeURIComponent(options.endpoint ?? 'artifactkit-audience')}/run/`, {
@@ -87,9 +94,10 @@ export function createPosthogAudienceAnalytics(options: {
         for (const [id, value] of values) {
           if (cache.size >= 1000 && !cache.has(id)) cache.delete(cache.keys().next().value!);
           cache.set(id, { value, expires: now() + (options.cacheMs ?? 60_000) });
+          answers.set(id, value);
         }
       }
-      return Object.fromEntries(unique.map(id => [id, cache.get(id)!.value]));
+      return Object.fromEntries(unique.map(id => [id, answers.get(id)!]));
     },
   };
 }
