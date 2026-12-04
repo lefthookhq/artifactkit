@@ -39,10 +39,19 @@ export interface DocStore {
   remove(artifactId: string, path: string, options?: { readonly expectVersion?: number }): Promise<boolean>;
   /** Every document directly in one collection, in no particular order. */
   list(artifactId: string, collectionPath: string): Promise<StoredDoc[]>;
-  /** Present when `nativeQuery`. Must return what the application-layer evaluator would. */
+  /**
+   * Present when `nativeQuery`. The application runs the same query over whatever this returns (it
+   * filters by per-document read rules first), so the result must be safe for that second pass:
+   * every document the evaluator would return for the page, in evaluator order, plus the one after
+   * the page (so a next cursor can be computed), starting at the cursor's own document when it still
+   * matches. A store that cannot answer a query exactly may return every document that can still
+   * match, in any order; the application's evaluator then does the rest.
+   */
   query?(artifactId: string, collectionPath: string, query: Query): Promise<StoredDoc[]>;
   /** Present when the store can apply several writes in one step; see `atomicBatch`. */
   batch?(artifactId: string, writes: readonly DocWrite[]): Promise<boolean>;
+  /** Optional: how many documents sit directly in one collection, without reading them. */
+  countIn?(artifactId: string, collectionPath: string): Promise<number>;
   /** Total documents in this artifact's database, for the database-wide cap. */
   count(artifactId: string): Promise<number>;
   /** Drop the whole database (the artifact was deleted). Returns how many documents went. */

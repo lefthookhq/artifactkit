@@ -544,9 +544,9 @@ conformance entry for every adapter; (7) run `npm run build:shim`, because the s
 
 | port | memory | fs | KV | postgres / supabase |
 |---|---|---|---|---|
-| `ArtifactStore` keeps `capabilities`/`contract` | yes | yes | yes | **no**: publishing a declaration is refused as `unsupported` |
-| `GrantStore` | yes | yes | not yet | not yet |
-| `DocStore` | state-backed | state-backed | state-backed (no conditional put) | not yet (native `documents` table is a later slice) |
+| `ArtifactStore` keeps `capabilities`/`contract` | yes | yes | yes | yes (columns on the artifact row; run the migration first, see [native-stores](native-stores.md)) |
+| `GrantStore` | yes | yes | not yet | yes (`artifact_grant`) |
+| `DocStore` | state-backed | state-backed | state-backed (no conditional put) | native (`artifact_document`): SQL where/order/limit/cursor, atomic batch, atomic conditional write |
 | `PrincipalDirectory` | reference (tokens in config) | same | same | yours (seanspeaks.me supplies a Supabase-backed one) |
 | `AssetStore` | yes (`adapter.assets`) | yes (`<root>/assets/<artifact>/<id>`) | not yet | not yet |
 | `FileSource` | memory, local directory, git (`artifactkit/adapters/files`) | same | same | same (a source is not a store) |
@@ -556,8 +556,13 @@ conformance entry for every adapter; (7) run `npm run build:shim`, because the s
 
 `RoomHub`, `Sampler` and `ToolGateway` hold no artifact data, so there is nothing for a store to keep; they are
 infrastructure ports, each with a conformance suite (`tests/room-hub.test.ts`, `tests/sampler.test.ts`,
-`tests/tool-gateway.test.ts`). Publishing a page that declares them to Postgres or Supabase is still refused as
-`unsupported` (the declaration itself is not stored there yet; see above).
+`tests/tool-gateway.test.ts`). Declaring them works on Postgres and Supabase too: those stores keep the declaration (run the migration in
+[native-stores](native-stores.md) first), and none of these ports needs a table.
+
+What differs on the native stores (full list, SQL/evaluator agreement and upgrade notes in
+[native-stores](native-stores.md)): object key order is not preserved, U+0000 and unpaired surrogates in a document
+are refused, and a few query shapes (object-valued comparisons, ordering by arrays/objects) are finished by the
+application's evaluator instead of SQL.
 
 ## Known gaps
 

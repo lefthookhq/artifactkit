@@ -14,12 +14,20 @@
  * writes can safely share one adapter instance. The legacy low-level bodies.put + store.put
  * protocol is retained for sequential callers only; buffered bodies are never returned by reads.
  * State and event logs are not part of this adapter; leave `deps.state` unset and those routes are absent.
+ *
+ * ADR 0005: `grants` and `docs` are the native GrantStore and DocStore over the same kind of RPC, and
+ * the artifact store keeps the runtime declaration (`capabilities`, `contract`). The first write that
+ * carries a declaration checks the installed schema version, because an older `artifactkit_put`
+ * would accept the call and silently drop the declaration.
  */
 
 import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts';
 import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
-import { conflict } from '../../domain/errors.ts';
-import type { ArtifactStore, BodyStore, CommentStore } from '../../ports/index.ts';
+import type { DeclaredCapabilities } from '../../domain/capability/registry.ts';
+import { conflict, unsupported } from '../../domain/errors.ts';
+import type { ArtifactStore, BodyStore, CommentStore, DocStore, GrantStore } from '../../ports/index.ts';
+import { RUNTIME_SCHEMA_VERSION } from '../sql/runtime-schema.ts';
+import { createRpcDocStore, createRpcGrantStore, type RpcDocStoreOptions } from '../sql/rpc-stores.ts';
 import { SUPABASE_SCHEMA_SQL } from './schema.ts';
 
 export { SUPABASE_SCHEMA_SQL, SUPABASE_RPC_NAMES } from './schema.ts';
@@ -40,13 +48,17 @@ export interface SupabaseAdapter {
   readonly store: ArtifactStore;
   readonly bodies: BodyStore;
   readonly comments: CommentStore;
+  /** Who besides the owner may use an artifact (ADR 0005). */
+  readonly grants: GrantStore;
+  /** The `db` capability's documents, with native queries and atomic batches (ADR 0005). */
+  readonly docs: DocStore;
   /** The idempotent migration: paste into a migration or the SQL editor. */
   readonly schema: string;
 }
 
 const iso = (value: unknown): string => new Date(value as string | Date).toISOString();
 
-export function createSupabaseAdapter(client: SupabaseLike): SupabaseAdapter {
+export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStoreOptions = {}): SupabaseAdapter {
   const rpc = async <T>(fn: string, args: Record<string, unknown>): Promise<T> => {
     const { data, error } = await client.rpc(fn, args);
     if (error) {
@@ -64,12 +76,37 @@ export function createSupabaseAdapter(client: SupabaseLike): SupabaseAdapter {
   /** Bodies written by this request, not yet flushed with their metadata. */
   const pending = new Map<string, string>();
 
+  /** Resolves once the installed schema is new enough to keep a runtime declaration; a failure is not cached. */
+  let declarationReady: Promise<void> | undefined;
+  const requireDeclarationSchema = (): Promise<void> => {
+    declarationReady ??= (async () => {
+      let version = 0;
+      try {
+        version = Number(await rpc<number | null>('artifactkit_schema_version', {}));
+      } catch {
+        // the function does not exist: a schema from before ADR 0005
+      }
+      if (!(version >= RUNTIME_SCHEMA_VERSION)) {
+        throw unsupported(
+          'This project\'s artifactkit schema is older than the adapter: it would drop the page\'s runtime capabilities. ' +
+            'Run SUPABASE_SCHEMA_SQL (idempotent) with a privileged connection, then retry.',
+          { installed: version, required: RUNTIME_SCHEMA_VERSION },
+        );
+      }
+    })().catch((error) => {
+      declarationReady = undefined;
+      throw error;
+    });
+    return declarationReady;
+  };
+
   async function commit(
     meta: ArtifactMeta,
     options: { readonly expectVersion?: number | null } | undefined,
     staged: ReadonlyMap<string, string>,
   ): Promise<void> {
     const expect = options?.expectVersion;
+    if (meta.capabilities !== undefined) await requireDeclarationSchema();
     const mode = expect === null ? 'create' : typeof expect === 'number' ? 'cas' : 'replace';
 
     // Only versions that came with a buffered body are written; older versions are already stored.
@@ -103,6 +140,9 @@ export function createSupabaseAdapter(client: SupabaseLike): SupabaseAdapter {
           share_token: meta.shareToken,
           created_at: meta.createdAt,
           updated_at: meta.updatedAt,
+          // Always sent, null when nothing is declared, so a write clears what the aggregate cleared.
+          capabilities: meta.capabilities ?? null,
+          contract: meta.contract ?? null,
         },
         p_mode: mode,
         p_expect_version: typeof expect === 'number' ? expect : null,
@@ -126,7 +166,7 @@ export function createSupabaseAdapter(client: SupabaseLike): SupabaseAdapter {
   }
 
   const store: ArtifactStore = {
-    capabilities: { atomicConditionalWrite: true, consistentListings: true, transactionalBodies: true },
+    capabilities: { atomicConditionalWrite: true, consistentListings: true, transactionalBodies: true, keepsRuntimeDeclaration: true },
 
     async get(id) {
       const row = await rpc<Row | null>('artifactkit_get', { p_id: id });
@@ -207,7 +247,14 @@ export function createSupabaseAdapter(client: SupabaseLike): SupabaseAdapter {
     },
   };
 
-  return { store, bodies, comments, schema: SUPABASE_SCHEMA_SQL };
+  return {
+    store,
+    bodies,
+    comments,
+    grants: createRpcGrantStore(rpc),
+    docs: createRpcDocStore(rpc, options),
+    schema: SUPABASE_SCHEMA_SQL,
+  };
 }
 
 type Row = {
@@ -219,6 +266,8 @@ type Row = {
   share_token?: string | null;
   created_at: string;
   updated_at: string;
+  capabilities?: DeclaredCapabilities | null;
+  contract?: string | null;
   versions: { version: number | string; bytes: number | string; created_by: string; created_at: string }[];
 };
 
@@ -250,6 +299,8 @@ function toMeta(row: Row): ArtifactMeta {
     shareToken: row.share_token ?? null,
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
+    // No declaration stays as it was before ADR 0005 (no keys), matching what memory returns.
+    ...(row.capabilities == null ? {} : { capabilities: row.capabilities, contract: row.contract ?? null }),
   };
 }
 

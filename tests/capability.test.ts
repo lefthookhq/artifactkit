@@ -10,7 +10,7 @@ import { assertGrant, levelFor, type Grant } from '../src/domain/grant/grant.ts'
 import { CONTRACT, mergeDeclaration, validateCapabilities, assertServed, listCapabilities, EMPTY_DECLARATION } from '../src/domain/capability/registry.ts';
 import { NEVER_PUBLIC, privateCapabilities } from '../src/domain/capability/visibility.ts';
 import { publishArtifact, updateArtifact, getArtifact } from '../src/application/artifacts.ts';
-import { fsHarness, kvHarness, memoryHarness, supabaseHarness, PAGE } from './helpers.ts';
+import { fsHarness, kvHarness, memoryHarness, pgliteHarness, supabaseHarness, PAGE } from './helpers.ts';
 
 const grant = (subject: Grant['subject'], level: Grant['level']): Grant => ({
   artifactId: 'art_x',
@@ -115,6 +115,8 @@ for (const [name, make] of [
   ['memory', memoryHarness],
   ['fs', fsHarness],
   ['cloudflare-kv', kvHarness],
+  ['postgres (pglite)', pgliteHarness],
+  ['supabase', supabaseHarness],
 ] as const) {
   describe(`[${name}] capabilities through publish and update`, () => {
     it('stores the declaration and pins the contract', async () => {
@@ -152,14 +154,16 @@ for (const [name, make] of [
 }
 
 describe('a store that cannot keep the declaration says so', () => {
-  it('supabase refuses capabilities as unsupported instead of dropping them', async () => {
-    const { deps } = await supabaseHarness();
+  it('a store that declares keepsRuntimeDeclaration false is refused instead of dropping the declaration', async () => {
+    // Postgres and Supabase now keep it; a third-party adapter that does not still gets the refusal.
+    const { deps } = await memoryHarness();
+    const forgetful = { ...deps, store: { ...deps.store, capabilities: { ...deps.store.capabilities, keepsRuntimeDeclaration: false } } };
     await assert.rejects(
-      publishArtifact(deps, { title: 'Q', html: PAGE, owner: 'sean', capabilities: { db: {} } }),
+      publishArtifact(forgetful, { title: 'Q', html: PAGE, owner: 'sean', capabilities: { db: {} } }),
       (error: { code?: string; message?: string }) => error.code === 'unsupported' && /does not keep runtime capabilities/.test(error.message ?? ''),
     );
     // And a plain page is untouched.
-    const { meta } = await publishArtifact(deps, { title: 'Plain', html: PAGE, owner: 'sean' });
+    const { meta } = await publishArtifact(forgetful, { title: 'Plain', html: PAGE, owner: 'sean' });
     assert.equal(meta.version, 1);
   });
 });

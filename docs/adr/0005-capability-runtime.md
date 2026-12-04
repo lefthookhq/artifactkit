@@ -1,6 +1,6 @@
 # ADR 0005 — A capability runtime, so an artifact page written for Claude runs here
 
-**Status:** accepted; steps 1-3 implemented including every capability in the target contract: Tier 1, Tier 2 (`assets`, `files`) and Tier 3 (`room`, `sample`, `mcp`, `dictation`); serve-time delivery done (see Amendments) · **Date:** 2026-12-04
+**Status:** accepted; steps 1-3 and the Postgres/Supabase part of step 5 implemented, including every capability in the target contract (Tier 1, Tier 2 `assets` and `files`, Tier 3 `room`, `sample`, `mcp`, `dictation`) and serve-time delivery (see Amendments) · **Date:** 2026-12-04
 
 ## Context
 
@@ -351,5 +351,36 @@ Where reality forced a change, or where the ADR left a gap, in the order they ca
     share refusal says it "can never be shared by public link" and "a public share link is refused". Amendment 16's claim that
     `dictation` is `neverPublic` is superseded: `dictation` is withheld from guests by `requiresMember` and acts with no host
     credentials. The "not done" lists of 25 and 32 are stale after the merge: the shim is injected at serve
-    time (12) and Postgres/Supabase persist the runtime declaration once the stores branch is in (see its amendments).
+    time (12) and Postgres/Supabase persist the runtime declaration once the stores work is in (amendment 34 lifts amendment 4).
 
+### Amendments (2026-12-04, stores agent: native Postgres and Supabase stores, step 5)
+
+34. **Amendment 4 is lifted.** Postgres and Supabase now keep `capabilities` and `contract` (nullable columns on the
+    artifact row) and declare `keepsRuntimeDeclaration: true`, so a declaring publish is no longer `unsupported` there.
+    The refusal stays for any adapter that does not declare it. The Supabase adapter checks
+    `artifactkit_schema_version()` before the first write that carries a declaration, because an older
+    `artifactkit_put` would accept it and drop it; a caller that never sends the keys (older code) leaves a stored
+    declaration alone.
+35. **The native `GrantStore` and `DocStore` are SQL functions, not client-side SQL.** The ADR assumed a `documents`
+    table the adapter queries. The injected Postgres pool has no transaction handle, so an atomic batch could not be
+    built from separate queries, and the Supabase adapter may only call RPCs. Both stores are therefore the same set of
+    functions (`src/adapters/sql/runtime-schema.ts`, rendered for each home) behind one store implementation
+    (`src/adapters/sql/rpc-stores.ts`) that only calls `fn(args)`. No function takes SQL text; there is no dynamic SQL.
+    The table is `artifact_document` (`artifactkit.artifact_document` on Supabase) with `parent`, `id`, `data jsonb`,
+    `version`, `created_at`, `updated_at`, `updated_by`; a GIN `jsonb_path_ops` index over `data` answers a containment
+    prefilter derived from equality clauses, instead of generated columns, because the queried fields are chosen by pages.
+36. **`DocStore.query` has a stated result shape.** The application runs a query again over a store's result (after its
+    per-document read filter), so a native result must be in evaluator order, one row beyond the page, and must start
+    at the cursor's own document when it still matches. Without that the second pass cuts by value and drops rows tied
+    on the ordered field. Written on the port.
+37. **Pushdown is exact or it is not done.** Clauses whose SQL semantics differ from `domain/db/query.ts` (object values:
+    jsonb ignores key order; UTF-16 versus code-point order for characters from U+E000 up; ordering by arrays or
+    objects) are left to the evaluator: the adapter returns every document that can still match, bounded by
+    `maxDocsPerCollection` (default 50,000 for native stores), and the application finishes. Property tests against
+    random documents and cursor chains hold the SQL path to the evaluator.
+38. **`DocStore.countIn` (optional) added**, and `application/db.ts` uses it for the per-collection room check, so a
+    create no longer reads a whole collection to count it.
+39. **Declared differences on the native stores:** object key order is not preserved; U+0000 and unpaired surrogates
+    in a document are refused; a batch is capped at 200 writes per call (the application caps it at 50).
+40. **Still open:** `AssetStore` has no native adapter (its port is being written separately). Operator guide, upgrade
+    and rollback: `docs/native-stores.md`.
