@@ -134,3 +134,36 @@ test('supabase: a project without the migration says which SQL to run', async ()
   const ledger = createSupabaseAdapter({ rpc: async () => ({ data: null, error: { message: 'not found', code: 'PGRST202' } }) }).tickets;
   await assert.rejects(ledger.take('x', now()), /SUPABASE_UPLOAD_TICKETS_SCHEMA_SQL/);
 });
+
+const FILL = (table: string) =>
+  `insert into ${table} (id, scope, operation, owner, expires_at, max_bytes, params)
+   select 'fill-' || g, 'new', 'publish', 'sean', extract(epoch from now())::bigint + 600, 524288, '{}'::jsonb from generate_series(1, 9999) g`;
+
+test('supabase: two racing mints at 9,999 outstanding admit exactly one', async () => {
+  const { client, db } = await supabaseDb();
+  await db.exec(FILL('artifactkit.artifact_upload_ticket'));
+  const ledger = createSupabaseAdapter(client).tickets;
+  const settled = await Promise.allSettled([ledger.put(rec()), ledger.put(rec())]);
+  assert.equal(settled.filter((s) => s.status === 'fulfilled').length, 1);
+  assert.match(String((settled.find((s) => s.status === 'rejected') as PromiseRejectedResult).reason), /Too many outstanding/);
+  const n = await db.query<{ n: number }>('select count(*)::int as n from artifactkit.artifact_upload_ticket');
+  assert.equal(n.rows[0]!.n, 10000);
+});
+
+if (url) {
+  test('postgres (real): racing mints at the quota edge admit exactly one', async () => {
+    const require = createRequire(import.meta.url);
+    const { Pool } = require('pg') as { Pool: new (o: { connectionString: string; max?: number }) => PgLike & { end(): Promise<void> } };
+    const pool = new Pool({ connectionString: url, max: 8 });
+    const adapter = createPostgresAdapter(pool);
+    await pool.query(adapter.schema);
+    await pool.query('truncate artifact_upload_ticket');
+    await pool.query(FILL('artifact_upload_ticket'));
+    const settled = await Promise.allSettled(Array.from({ length: 6 }, () => adapter.tickets.put(rec())));
+    assert.equal(settled.filter((s) => s.status === 'fulfilled').length, 1);
+    const n = await pool.query('select count(*)::int as n from artifact_upload_ticket');
+    assert.equal((n.rows[0] as { n: number }).n, 10000);
+    await pool.query('truncate artifact_upload_ticket');
+    await pool.end();
+  });
+}

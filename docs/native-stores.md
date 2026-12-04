@@ -98,6 +98,40 @@ ADR 0007 capability grants, `access` holds the collaboration `AccessSettings` do
 access settings; the capability service reads the level from it and `artifact_grant` rows remain for grants
 that settings cannot express.
 
+## The upload-ticket ledger
+
+Upload tickets (ADR 0007 section 8) let a caller `PUT` a large page straight to the host instead of passing it
+through an agent. Single use only works across instances if the ledger is shared, so both adapters now return
+`tickets` next to `store`:
+
+```ts
+const deps = { ..., caps: { grants: adapter.grants, docs: adapter.docs, tickets: adapter.tickets } };
+```
+
+It is one table (`artifact_upload_ticket`; in the private `artifactkit` schema on Supabase) and, on Supabase, one RPC
+(`public.artifactkit_upload_ticket`, `service_role` only, RLS on, not `SECURITY DEFINER`; on Postgres the equivalent
+function is `artifact_upload_ticket_put`). `take` deletes and returns the row in one statement; an expired row is
+deleted too and reported as absent. `put` takes an advisory lock so admission and insert are one step, removes up to
+500 expired rows, and refuses past 10,000 outstanding tickets, so the table stays small with no scheduled job.
+
+**Migration.** It is separate, additive and idempotent, and references no other table, so it can run on top of any
+earlier step, as often as you like:
+
+- Postgres: `UPLOAD_TICKET_SCHEMA_SQL` (also the end of `adapter.schema`).
+- Supabase: `SUPABASE_UPLOAD_TICKETS_SCHEMA_SQL` (also the end of `adapter.schema`), through the same route as the
+  others (SQL editor, `supabase db push`, `psql -f`). Four migrations in all, in this order: `SUPABASE_SCHEMA_SQL`,
+  `SUPABASE_COLLABORATION_SCHEMA_SQL`, `SUPABASE_ANALYTICS_SCHEMA_SQL`, `SUPABASE_UPLOAD_TICKETS_SCHEMA_SQL`.
+- `artifactkit_schema_version()` does not change (still `2`): the ledger is not part of the runtime declaration.
+  Verify with `select to_regclass('artifactkit.artifact_upload_ticket');` (Supabase) or
+  `select to_regclass('public.artifact_upload_ticket');` (Postgres). `SUPABASE_RPC_NAMES` now lists 30 functions and
+  the Supabase conformance suite expects twelve tables with RLS.
+
+Deploying code that wires `tickets` before the migration runs is safe: the mint fails with a message naming
+`SUPABASE_UPLOAD_TICKETS_SCHEMA_SQL` and nothing else is affected. Rollback is
+`drop table artifactkit.artifact_upload_ticket;` and `drop function public.artifactkit_upload_ticket(text,text,jsonb,bigint);`
+(Postgres: `drop table artifact_upload_ticket;` and `drop function artifact_upload_ticket_put(jsonb,bigint);`), which only
+forgets tickets that were still outstanding.
+
 ## Rollback
 
 **Code rollback is always safe and needs no SQL**: the previous release ignores the new columns, tables and

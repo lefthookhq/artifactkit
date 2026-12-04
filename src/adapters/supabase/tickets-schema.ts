@@ -25,6 +25,8 @@ returns jsonb language plpgsql security invoker set search_path = '' as $fn$
 declare v_row artifactkit.artifact_upload_ticket; v_live bigint;
 begin
  if p_op = 'put' then
+  -- One put at a time: the count and the insert must be a single admission, or two racing mints both pass the guard.
+  perform pg_advisory_xact_lock(hashtextextended('artifactkit_upload_ticket', 0));
   delete from artifactkit.artifact_upload_ticket where id in (select id from artifactkit.artifact_upload_ticket where expires_at < p_now limit 500);
   select count(*) into v_live from artifactkit.artifact_upload_ticket where expires_at >= p_now;
   if v_live >= 10000 then return jsonb_build_object('quota', true); end if;

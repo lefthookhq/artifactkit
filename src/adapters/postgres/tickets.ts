@@ -22,12 +22,26 @@ create table if not exists artifact_upload_ticket (
   params      jsonb not null default '{}'::jsonb
 );
 create index if not exists artifact_upload_ticket_expires on artifact_upload_ticket (expires_at);
+
+-- Admission and insert in one transaction under an advisory lock, so two racing mints cannot both pass the
+-- 10,000 guard. Returns false when full. Sweeps a bounded batch of expired rows first (no cron).
+create or replace function artifact_upload_ticket_put(p_record jsonb, p_now bigint)
+returns boolean language plpgsql as $fn$
+declare v_live bigint;
+begin
+  perform pg_advisory_xact_lock(hashtextextended('artifact_upload_ticket', 0));
+  delete from artifact_upload_ticket where id in (select id from artifact_upload_ticket where expires_at < p_now limit 500);
+  select count(*) into v_live from artifact_upload_ticket where expires_at >= p_now;
+  if v_live >= 10000 then return false; end if;
+  insert into artifact_upload_ticket (id, scope, operation, owner, expires_at, max_bytes, params)
+  values (p_record->>'id', p_record->>'scope', p_record->>'operation', p_record->>'owner', (p_record->>'expiresAt')::bigint, (p_record->>'maxBytes')::integer, coalesce(p_record->'params', '{}'::jsonb))
+  on conflict (id) do update
+    set scope = excluded.scope, operation = excluded.operation, owner = excluded.owner,
+        expires_at = excluded.expires_at, max_bytes = excluded.max_bytes, params = excluded.params;
+  return true;
+end $fn$;
 `;
 
-/** Outstanding tickets are short-lived; this only stops a loop minting them without bound (as the memory ledger does). */
-export const MAX_OUTSTANDING_TICKETS = 10_000;
-/** Expired rows removed per `put`: enough to keep up with minting, small enough to stay one cheap statement. */
-const SWEEP_BATCH = 500;
 
 type Row = {
   id: string;
@@ -53,23 +67,8 @@ export function createPostgresTicketLedger(pool: PgLike): UploadTicketLedger {
   return {
     capabilities: { atomicTake: true },
     async put(record) {
-      const now = Math.floor(Date.now() / 1000);
-      await pool.query(
-        `delete from artifact_upload_ticket where id in (select id from artifact_upload_ticket where expires_at < $1 limit ${SWEEP_BATCH})`,
-        [now],
-      );
-      const live = await pool.query('select count(*) as n from artifact_upload_ticket where expires_at >= $1', [now]);
-      if (Number((live.rows[0] as { n: string | number }).n) >= MAX_OUTSTANDING_TICKETS) {
-        throw quotaExceeded('Too many outstanding upload tickets; use or wait out some');
-      }
-      await pool.query(
-        `insert into artifact_upload_ticket (id, scope, operation, owner, expires_at, max_bytes, params)
-         values ($1, $2, $3, $4, $5, $6, $7::jsonb)
-         on conflict (id) do update
-           set scope = excluded.scope, operation = excluded.operation, owner = excluded.owner,
-               expires_at = excluded.expires_at, max_bytes = excluded.max_bytes, params = excluded.params`,
-        [record.id, record.scope, record.operation, record.owner, record.expiresAt, record.maxBytes, JSON.stringify(record.params)],
-      );
+      const result = await pool.query('select artifact_upload_ticket_put($1::jsonb, $2) as ok', [JSON.stringify(record), Math.floor(Date.now() / 1000)]);
+      if ((result.rows[0] as { ok: boolean }).ok !== true) throw quotaExceeded('Too many outstanding upload tickets; use or wait out some');
     },
     async take(id, nowSeconds) {
       const result = await pool.query(
