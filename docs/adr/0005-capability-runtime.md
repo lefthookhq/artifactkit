@@ -251,3 +251,21 @@ Where reality forced a change, or where the ADR left a gap, in the order they ca
     handler (the package exports the source for an embedder to bundle), HTML fragments are not accepted as pages
     (Claude wraps them; the page contract is unchanged), and `GrantStore`/`DocStore` have memory and filesystem
     adapters only.
+
+### Amendments (2026-12-04, publishing and delivery gaps)
+
+12. **The shim is injected at serve time, with no CSP change.** The brief asked for a nonce or hash. The contract's
+    `script-src` already carries `'unsafe-inline'`, and a nonce or hash in the same directive makes browsers ignore
+    it, which would break every author's own inline script. So the served page gets the shim as an inline script and
+    the policy is byte for byte the one built from `Limits`; `allowShimInCsp` adds the shim's `sha256` only for a policy
+    that lacks `'unsafe-inline'`. The shim is a committed build of `compat-entry.ts` (esbuild, `npm run build:shim`),
+    with a test that fails when it is stale.
+13. **Unframed pages get a null runtime at once.** A raw share link has no chrome to answer, so the entry installs
+    `claude.use` as `() => Promise.resolve(null)` instead of waiting out the bridge's 10 s timeout.
+14. **Fragments are wrapped on request, never implicitly.** `normalizeFragment` and a `normalize` flag on publish/update
+    (REST, MCP, tickets, CLI `--normalize`); `validatePage` is unchanged. The skeleton's reset CSS is ours: the
+    published typings describe the skeleton's shape but not its exact text.
+15. **Upload tickets bind their scope in a ledger.** `ut1.<id>.<scope>.<exp>.<sig>` is signed by the `TokenSigner`, and
+    everything the ticket may do is fixed at mint in a new `UploadTicketLedger` port (`take` is atomic and single use).
+    Without a ledger the mint is `unsupported`; the memory ledger is single-process.
+

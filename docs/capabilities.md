@@ -162,10 +162,109 @@ const api = createApiHandler({ deps, auth, capabilities: { consentRequired: [] }
 `AuthPolicy` identifies callers (owner, or whoever the grants name); no `grants` means owner only. The application
 layer never constructs adapters.
 
-Chrome side (a page-embedding app), roughly forty lines: `fetchManifest`, `createHttpProvider(name, …)`,
-`createDbProvider(inner, createActivityWatcher(…))`, `createCapabilityHost({ frame, providers, manifest })`, then
-`window.addEventListener('message', host.onMessage)`. `scripts/demo-chrome.ts` is a working example.
-Page side: bundle `@artifactkitdev/core/browser/compat` and call `installClaudeCompat()` before the page's script.
+### Serving: the shim is injected for you
+
+The serving handler (`createArtifactHandler`, and so `createApp`) installs `claude.use` into any page that
+declares `capabilities`; a page that declares none is served byte for byte as stored. The script is a constant
+built at build time from `src/browser/compat-entry.ts` (`npm run build:shim`, committed as
+`src/browser/compat-shim.generated.ts`, and a test fails if it is stale): no network, no external `src`,
+versioned with the contract pin (`COMPAT_SHIM_VERSION`, e.g. `claude-0.2.75+<hash>`).
+
+- It goes in as the first thing in `<head>`; with no head, right after `<html>`; with no `<html>`, right after the
+  doctype (never before it: that would put the page in quirks mode). A scanner that skips comments, scripts,
+  textareas and quoted attributes finds the spot, so a `<head>` inside a string does not fool it.
+- Idempotent: a real `<script data-artifactkit-shim>` already in the page is left alone, and the script itself
+  refuses to install twice.
+- **CSP is unchanged**, built from the same `Limits` as the validator. The contract's `script-src` already carries
+  `'unsafe-inline'`, and adding a nonce or hash there would make browsers ignore it, breaking the author's own
+  inline scripts. A custom policy that lacks `'unsafe-inline'` gets the shim's `sha256` added (`allowShimInCsp`).
+- Unframed (a raw share link, no chrome to answer) `claude.use()` resolves `null` at once rather than after the
+  10 s bridge timeout.
+- Opt out with `createArtifactHandler({ injectShim: false })` if you bundle `./browser/compat` yourself.
+
+### Chrome side: `mountCapabilities`
+
+A host's viewer page mounts the broker in a few lines:
+
+```ts
+import { mountCapabilities } from '@artifactkitdev/core/browser/mount';
+
+const chrome = await mountCapabilities({
+  frame: iframe,                       // the <iframe> showing /v/{id}?t=… (anything with .contentWindow)
+  artifactId,
+  loadedVersion: version,              // makes artifact.publish a compare-and-set and reloads on newer
+  onNewVersion: () => iframe.contentWindow?.location.reload(),
+  headers: () => ({ authorization: `Bearer ${token}` }),   // or { 'x-artifactkit-share': shareToken }
+  // providers: { downloads: createDownloadsProvider({ … }) },   // chrome-only capabilities need your UI
+});
+// when the frame goes away:
+chrome.dispose();
+```
+
+It fetches the manifest (what *this* viewer may run), builds one HTTP provider per entry (wrapping `db` so
+snapshots refresh from the activity cursor, polled every 2 s by default), and routes the frame's
+`artifactkit.cap` messages through `createCapabilityHost`, which accepts a message only from that frame. Chrome-only
+capabilities (`downloads`, the `comments` composer, the `permissions` panel) need UI the helper does not own; pass
+them as `providers` and they win over the HTTP ones, and anything left unprovided reads as `null` to the page.
+`scripts/demo-chrome.ts` is the same thing written out by hand.
+
+## Publishing
+
+### Fragments
+
+Claude pages are usually HTML fragments (a `<title>`, `<style>`, markup, `<script>`, no doctype). The page contract
+still requires one complete document and `validatePage` stays strict. Wrapping is a separate, explicit step:
+
+```ts
+import { normalizeFragment } from '@artifactkitdev/core';
+normalizeFragment('<title>Queue</title><style>…</style><h1>Hi</h1>');
+// <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+// <title>Queue</title><style>*,*::before,*::after{box-sizing:border-box}html,body{margin:0}</style></head><body>…</body></html>
+```
+
+The first top-level `<title>` is lifted into `<head>` (one inside a script string or comment is not a title). Anything
+`validatePage` would already accept as a complete document is returned byte for byte, so it is idempotent; empty input
+is returned unchanged for the validator to reject. Opt in per call: `normalize: true` on `artifact_publish`,
+`artifact_update`, `POST /api/artifacts`, `PATCH /api/artifacts/{id}` and upload tickets, or `--normalize` on the CLI.
+Edits (`edits` / `--replace`) apply to the stored page and are never normalized.
+
+### Upload tickets: a page without passing it through an agent's context
+
+`artifact_upload_url` (MCP) or `POST /api/uploads` mints a short-lived, single-use URL. The agent runs one `curl`;
+the HTML never enters its context:
+
+```bash
+curl -sS -X PUT -H 'content-type: text/html' --data-binary @page.html "<url from artifact_upload_url>"
+```
+
+| property | how |
+|---|---|
+| credential | the ticket in the URL; the PUT needs no `Authorization` |
+| scope | one artifact id (or `new` for a publish) and one operation; a ticket for A on B's URL is refused and **not** burned |
+| what it may do | fixed at mint by the authenticated caller (title, version guard, capabilities, contract, normalize); the uploader cannot widen it |
+| lifetime | 5 minutes by default, 15 at most |
+| single use | `UploadTicketLedger.take` removes the record atomically; a replay, or the loser of a race, is `403` |
+| size | the page limit; a declared `Content-Length` over it is `413` and keeps the ticket, an undeclared body is cut off at the cap and spends it; counted in bytes |
+| checks | the same version guard as `PATCH` (a stale version is `409`, ticket spent) and the owner-or-admin rule, **re-checked at redeem** in case a grant was withdrawn |
+| signing | the deployment's `TokenSigner` (`ut1.<id>.<scope>.<exp>.<sig>`), so a forged or altered ticket never reaches the ledger |
+
+It needs `deps.caps.tickets` (an `UploadTicketLedger`); without one the mint answers `501 unsupported`. The memory
+adapter has one (`adapter.tickets`, or `createMemoryTicketLedger()` for another store), which is atomic **within one
+process**: a multi-instance deployment needs a shared ledger (a Durable Object, or a row with a conditional delete).
+The ticket is in the URL, so keep it out of logs you share; it is spent after one use either way.
+
+### CLI
+
+```bash
+artifactkit publish ./queue.html --title "Queue" --normalize --capabilities '{"db":{}}' [--contract claude-0.2.75] [--upload]
+artifactkit update art_… ./queue.html --expected-version 3 [--capabilities '{}'] [--normalize] [--upload]
+artifactkit get art_… [--version n] [--out file]
+artifactkit list [--limit n]
+```
+
+`--capabilities-file f` reads the declaration from a file. On `update`, omitting `--capabilities` keeps the stored set,
+`'{}'` clears it, anything else is the full new set. `--upload` sends the page through a ticket instead of the request
+body. The CLI is `runCli(argv, io)` in `src/cli/run.ts`, so it is tested against the in-process handler.
 
 ## Adding a capability
 
@@ -174,7 +273,8 @@ One module per capability so work merges cleanly: (1) set `status: 'served'` and
 `createCapabilityService(deps, { modules })`; (3) if it streams or is chrome-only, a provider in
 `src/browser/providers/<name>.ts`; (4) a factory in `src/browser/compat.ts` (`FACTORIES`); (5) a line in
 `scripts/contract-fixture.ts`; (6) a port under `src/ports/<name>.ts` re-exported from `src/ports/index.ts`, with a
-conformance entry for every adapter.
+conformance entry for every adapter; (7) run `npm run build:shim`, because the served shim is a build of `compat.ts` and
+`tests/shim.test.ts` fails while the committed bundle is stale.
 
 ## Stores
 
@@ -187,9 +287,11 @@ conformance entry for every adapter.
 
 ## Known gaps
 
-- **Fragment pages.** Claude publishes HTML fragments and wraps them. artifactkit's page contract is one complete
-  document, so a fragment (like the Application Queue) must be wrapped by the publisher or ingest step. Not done
-  here: the contract is not loosened.
-- **Shim injection.** The served page needs the compat bundle before its own script. The package exports the source
-  (`./browser/compat`); a literal that the serving handler injects (as it does for the comment picker) is a follow-up.
+- **Fragment pages** are wrapped only when the publisher opts in (`normalize`); the validator itself is unchanged,
+  so a fragment sent without it is still refused with a message that names the flag. The reset CSS in the skeleton
+  is ours (Claude's published typings do not spell out its exact text), so a page relying on a particular reset
+  should say so in its own `<style>`.
+- The upload ledger is memory-only here; a shared one is the deployment's.
+- The shim is built with esbuild (a transitive dev dependency through wrangler, not declared directly); the
+  generated file is committed, so consumers never need it.
 - Not served: `assets`, `files`, `room`, `sample`, `mcp`, `dictation`.

@@ -204,13 +204,19 @@ failures. Delivery is a port: `createInProcessSender()` by default,
 - **MCP** — seven tools, mountable in any MCP server (below).
 - **REST** — the same use cases behind `/api/artifacts`, documented by an OpenAPI 3.1 document at
   `/openapi.json` and rendered with Scalar at `/docs`. `npm run openapi` writes `docs/openapi.json`.
-- **CLI** — `npx --package=@artifactkitdev/core artifactkit publish ./q1.html --title "Q1 plan"`, plus `list`, `get`, `edit`,
-  `share`, `unshare`, `rm`. Point it anywhere with `ARTIFACTKIT_URL` + `ARTIFACTKIT_TOKEN`.
+- **CLI** — `npx --package=@artifactkitdev/core artifactkit publish ./q1.html --title "Q1 plan"`, plus `update`, `list`, `get`,
+  `edit`, `share`, `unshare`, `rm`. `--normalize` wraps an HTML fragment into a complete document, `--capabilities '{"db":{}}'`
+  declares the runtime a page uses, `--upload` sends the page through a one-time upload ticket. Point it anywhere with
+  `ARTIFACTKIT_URL` + `ARTIFACTKIT_TOKEN`.
+- **Upload tickets** — for a page too large to pass through an agent's context: the `artifact_upload_url` MCP tool (or
+  `POST /api/uploads`) returns a single-use, short-lived URL scoped to one artifact and one operation; `curl -T page.html`
+  it and the page is published or updated with the same version guard and permission checks. See
+  [docs/capabilities.md](docs/capabilities.md#publishing).
 
 ## MCP
 
 Seven tools over the same use cases: `artifact_publish`, `artifact_update`, `artifact_get`,
-`artifact_list`, `artifact_share`, `artifact_unshare`, `artifact_delete`. Mount them on the official
+`artifact_list`, `artifact_share`, `artifact_unshare`, `artifact_delete` (plus `artifact_upload_url`, see Upload tickets above). Mount them on the official
 SDK or roll them into an MCP server you already run:
 
 ```ts
