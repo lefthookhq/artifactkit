@@ -1,5 +1,5 @@
 ---
-"artifactkit": minor
+"@artifactkitdev/core": minor
 ---
 
 Add an optional AnalyticsStore with memory and Supabase adapters, idempotent audience visits,

@@ -1,5 +1,5 @@
 ---
-"artifactkit": minor
+"@artifactkitdev/core": minor
 ---
 
 Add an optional PostHog audience adapter with stable visit identities, a parameterized saved endpoint,
