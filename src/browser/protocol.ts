@@ -56,3 +56,84 @@ export function isStorageReply(value: unknown): value is StorageReply {
     typeof message.ok === 'boolean'
   );
 }
+
+/* ── The one capability channel (ADR 0005) ────────────────────────────────
+ *
+ * Every capability rides one pair of channels instead of one per feature. Same discipline as the
+ * storage channel above, because the reply is also just a message: the page accepts a reply only from
+ * `window.parent` and only if it echoes this install's token and a request id it actually sent; the
+ * chrome accepts a request only from the frame it mounted.
+ *
+ *   page   --{cap, op, args, id, token}-->           chrome  (artifactkit.cap)
+ *   page   <--{ok, result | error{code,message}}--   chrome  (artifactkit.cap.reply)
+ *   page   <--{sub, kind: data|error|end, ...}--     chrome  (artifactkit.cap.event: snapshots etc.)
+ *
+ * `artifactkit.storage` keeps working: the host also answers the old channel by routing it to the
+ * `storage` capability, and the page-side compat layer exposes `window.storage` over this channel.
+ */
+
+export const CAP_CHANNEL = 'artifactkit.cap';
+export const CAP_REPLY_CHANNEL = 'artifactkit.cap.reply';
+export const CAP_EVENT_CHANNEL = 'artifactkit.cap.event';
+
+export interface CapRequest {
+  readonly channel: typeof CAP_CHANNEL;
+  readonly token: string;
+  readonly id: string;
+  /** Capability name, or `runtime` for the manifest. */
+  readonly cap: string;
+  readonly op: string;
+  readonly args?: Record<string, unknown>;
+  /** Open a subscription: the reply confirms it, then events carry `sub: id`. */
+  readonly subscribe?: boolean;
+}
+
+export interface CapError {
+  readonly code: string;
+  readonly message: string;
+  /** Machine-readable extras (the live version on a conflict). */
+  readonly detail?: Record<string, unknown>;
+}
+
+export interface CapReply {
+  readonly channel: typeof CAP_REPLY_CHANNEL;
+  readonly token: string;
+  readonly id: string;
+  readonly ok: boolean;
+  readonly result?: unknown;
+  readonly error?: CapError;
+}
+
+export interface CapEvent {
+  readonly channel: typeof CAP_EVENT_CHANNEL;
+  readonly token: string;
+  /** The id of the request that opened the subscription. */
+  readonly sub: string;
+  readonly kind: 'data' | 'error' | 'end';
+  readonly data?: unknown;
+  readonly error?: CapError;
+}
+
+const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
+
+export function isCapRequest(value: unknown): value is CapRequest {
+  if (!record(value) || value.channel !== CAP_CHANNEL) return false;
+  return (
+    typeof value.id === 'string' && value.id.length > 0 && value.id.length <= 64 &&
+    typeof value.token === 'string' && value.token.length > 0 &&
+    typeof value.cap === 'string' && value.cap.length > 0 && value.cap.length <= 64 &&
+    typeof value.op === 'string' && value.op.length > 0 && value.op.length <= 64 &&
+    (value.args === undefined || (record(value.args) && !Array.isArray(value.args)))
+  );
+}
+
+export function isCapReply(value: unknown): value is CapReply {
+  return record(value) && value.channel === CAP_REPLY_CHANNEL && typeof value.id === 'string' && typeof value.token === 'string' && typeof value.ok === 'boolean';
+}
+
+export function isCapEvent(value: unknown): value is CapEvent {
+  return (
+    record(value) && value.channel === CAP_EVENT_CHANNEL && typeof value.sub === 'string' && typeof value.token === 'string' &&
+    (value.kind === 'data' || value.kind === 'error' || value.kind === 'end')
+  );
+}
