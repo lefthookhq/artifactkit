@@ -82,7 +82,7 @@ describe('the Application Queue page, end to end', () => {
     await flush();
     assert.deepEqual(snaps.at(-1), { ids: [], data: [] }, 'the first snapshot arrives soon after registration, empty');
 
-    const role = { company: 'McKinsey & Company', title: 'Principal Product Manager - Marketing (MarketingOS)' };
+    const role = { company: 'Acme Corporation', title: 'Senior Product Manager, Developer Platform (Integrations and Automation)' };
     const key = keyOf(role);
     assert.ok(key.length > 60 && key.length <= 120);
     const doc = { company: role.company, title: role.title, row: 41, status: 'applied', date: '2026-12-03', updatedAt: new Date().toISOString() };

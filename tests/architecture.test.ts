@@ -81,3 +81,35 @@ test('the domain never reaches for node:crypto, fetch, process or Date.now direc
   }
   assert.deepEqual(violations, []);
 });
+
+test('each runtime port lives in its own file under ports/ and is re-exported from the index', async () => {
+  // So parallel work on assets, files, room and the rest merges without touching a shared file.
+  const index = await readFile(join(SRC, 'ports', 'index.ts'), 'utf8');
+  for (const port of ['grant-store', 'principal-directory', 'doc-store']) {
+    assert.match(index, new RegExp(`export \\* from '\\./${port}\\.ts'`), `${port} must be re-exported`);
+    assert.ok((await readFile(join(SRC, 'ports', `${port}.ts`), 'utf8')).includes('export interface'), `${port} declares its own interface`);
+  }
+});
+
+test('capability modules never import adapters or the http layer', async () => {
+  const violations: string[] = [];
+  for (const file of await filesUnder(join(SRC, 'application', 'capabilities'))) {
+    for (const { specifier, line } of importsOf(await readFile(file, 'utf8'))) {
+      if (/\/(adapters|http|browser|mcp)\//.test(specifier)) violations.push(`${relative(SRC, file)}:${line} imports ${specifier}`);
+    }
+  }
+  assert.deepEqual(violations, []);
+});
+
+test('the browser side imports the domain but never the application or adapters', async () => {
+  const violations: string[] = [];
+  for (const file of await filesUnder(join(SRC, 'browser'))) {
+    for (const { specifier, line } of importsOf(await readFile(file, 'utf8'))) {
+      // Types only for the comment viewer's existing use of application view types.
+      if (/\/(adapters|http|mcp)\//.test(specifier) || (/\/application\//.test(specifier) && !file.includes('comment-'))) {
+        violations.push(`${relative(SRC, file)}:${line} imports ${specifier}`);
+      }
+    }
+  }
+  assert.deepEqual(violations, []);
+});

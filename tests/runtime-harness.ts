@@ -22,7 +22,7 @@ import {
 import type { Deps } from '../src/application/artifacts.ts';
 
 export const PEOPLE = [
-  { id: 'u_sean', name: 'Sean Matthews', email: 'sean@example.com' },
+  { id: 'u_sean', name: 'Olive Owner', email: 'olive@example.com' },
   { id: 'u_admin', name: 'Ada Admin', email: 'ada@example.com' },
   { id: 'u_contrib', name: 'Casey Contributor', email: 'casey@example.com' },
   { id: 'u_view', name: 'Vic Viewer', email: 'vic@example.com' },

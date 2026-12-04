@@ -122,7 +122,7 @@ describe('user: scopes gate fields', () => {
       const ps = await user.profiles(['u_sean', 'nobody']);
       assert.deepEqual(Object.keys(ps).sort(), ['nobody', 'u_sean'], 'every id passed gets an entry');
       assert.equal(ps.nobody.name, '');
-      assert.equal(ps.u_sean.name, scopes ? 'Sean Matthews' : '');
+      assert.equal(ps.u_sean.name, scopes ? 'Olive Owner' : '');
       assert.equal(ps.u_sean.isMe, false);
       const hits = await user.search('vic');
       assert.equal(hits.length, scopes ? 1 : 0);

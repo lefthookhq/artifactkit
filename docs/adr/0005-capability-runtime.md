@@ -1,6 +1,6 @@
 # ADR 0005 — A capability runtime, so an artifact page written for Claude runs here
 
-**Status:** proposed · **Date:** 2026-12-04
+**Status:** accepted; steps 1-3 implemented (see Amendments) · **Date:** 2026-12-04
 
 ## Context
 
@@ -210,3 +210,44 @@ declared limits; none changes a page-contract policy.
 - Grants and principals add two ports a deployment must supply. The defaults (owner only; in-memory)
   keep today's single-owner deployments working unchanged.
 - `mcp` is owner-scoped in v1 and says so; `sample` needs an external model; both are off unless wired.
+
+## Amendments (2026-12-04, from implementing steps 1-3)
+
+Where reality forced a change, or where the ADR left a gap, in the order they came up:
+
+1. **Routes are unversioned, with a `/api/v1` alias.** The existing API lives at `/api/artifacts/...`, so the
+   capability and data surfaces are `/api/artifacts/{id}/cap[/{cap}]` and `/api/artifacts/{id}/data/{path}`, and
+   every route is also accepted under `/api/v1/`.
+2. **`artifactkit.storage` is aliased on both sides, with its old wire kept.** The page-side `window.storage`
+   and `artifactkit.storage` run over `cap: 'storage'`; the capability host also answers the original
+   `artifactkit.storage` channel by routing it to the same provider, so the existing bridge and its tests are
+   untouched rather than rewritten. `storage` is built in, not a declarable capability.
+3. **Planned capabilities are refused at publish.** `assets`, `files`, `room`, `sample`, `mcp` and `dictation` are
+   in the registry as `planned`; declaring one is an `invalid` with the reason, because a page that declared it
+   would silently get `null`. They flip to `served` as each lands.
+4. **Stores must say whether they keep the declaration.** `StoreCapabilities.keepsRuntimeDeclaration` (optional)
+   is true for memory, filesystem and KV. Postgres and Supabase do not persist `capabilities`/`contract` yet, so
+   publishing a declaration to them is refused as `unsupported` instead of dropping it. Their native adapters
+   (step 5) lift this.
+5. **`artifact` needs `admin` to resolve at all; `Artifact.update` gained `authorised`.** An `admin` grant is not
+   the owner, so the aggregate's owner rule needed a way to be told the level check already happened. The flag is
+   set only by the capability service after it checked the level; no other path sets it.
+6. **`artifact.data.changed` carries `deleted?`.** The ADR's payload was `{path, version}`; a delete has no new
+   version, so it reports version `0` with `deleted: true`. It still never carries a value.
+7. **Two new domain error codes.** `quota_exceeded` (a cap is full) and `resource_exhausted` (a budget) map to
+   HTTP 413 and 429 and to Claude's db codes of the same names.
+8. **The page-side `db` follows Claude's page contract, not `ArtifactData`.** The page namespace is Firestore-shaped
+   (refs, snapshots, `acquire`); `if_version`, `str_replace` and `batch` belong to the agent-side surface
+   (`artifact_data`, REST). The ADR listed `if_version` under the page's `db`; the published typings do not have it
+   there, so the page gets `acquire` for coordination instead.
+9. **`db` limits on the state-backed adapter are tighter than the path grammar.** An encoded path must fit 240
+   characters (the state key cap), so very long ids are refused by this adapter though the grammar allows 1,000
+   bytes. Batches are planned first (a bad operation applies nothing) but are not atomic on this store, and a
+   conditional delete is read-compare-remove. All of it is declared in `DocStoreCapabilities` and `docs/capabilities.md`.
+10. **Snapshots re-read; they do not push values.** The chrome watches the activity cursor and re-runs the query
+    when `artifact.data.changed` names a path under it. Delivery latency is the poll interval, and
+    `hasPendingWrites` / `fromCache` are always false.
+11. **Not in this pass, stated so it is not mistaken for done:** the compat bundle is not injected by the serving
+    handler (the package exports the source for an embedder to bundle), HTML fragments are not accepted as pages
+    (Claude wraps them; the page contract is unchanged), and `GrantStore`/`DocStore` have memory and filesystem
+    adapters only.

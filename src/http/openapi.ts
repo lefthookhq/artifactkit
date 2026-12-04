@@ -58,6 +58,8 @@ export function buildDocument(base: string): Record<string, unknown> {
     tags: [
       { name: 'artifacts', description: 'Publish, read, version, share, delete' },
       { name: 'comments', description: 'Threads anchored to a block, not to pixels' },
+      { name: 'capabilities', description: 'The runtime a page reaches through claude.use: what a viewer can run, and one call' },
+      { name: 'data', description: 'A page\'s db documents, as the authenticated principal at its level' },
     ],
     paths: {
       '/api/artifacts': {

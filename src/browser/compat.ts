@@ -99,9 +99,9 @@ type DbErrorCode =
 const DB_CODES = new Set<string>(['invalid_argument', 'resource_exhausted', 'quota_exceeded', 'unavailable', 'revoked', 'not_granted', 'capability_disabled', 'capability_removed', 'transform_error']);
 
 /** The kit's own codes onto Claude's db vocabulary. Unknown codes are `unavailable`, as the contract says. */
-function dbError(error: unknown): Failure {
+function dbError(error: unknown): { code: DbErrorCode; message: string } {
   const f = asFailure(error);
-  if (DB_CODES.has(f.code)) return { code: f.code, message: f.message };
+  if (DB_CODES.has(f.code)) return { code: f.code as DbErrorCode, message: f.message };
   const mapped: DbErrorCode =
     f.code === 'invalid' || f.code === 'forbidden' || f.code === 'not_found' || f.code === 'conflict' || f.code === 'unsupported' ? 'invalid_argument' : 'unavailable';
   return { code: mapped, message: f.message };
@@ -175,7 +175,8 @@ export function createDbNamespace(bridge: CapBridge) {
       before.forEach((old, oldIndex) => {
         if (!docs.some((d) => d.id === old.id)) out.push({ type: 'removed', doc: old, oldIndex, newIndex: -1 });
       });
-      return Object.freeze(out.map((c) => Object.freeze(c)));
+      // Frozen at run time (delivered snapshots must not be mutated); typed mutable because the contract says so.
+      return Object.freeze(out.map((c) => Object.freeze(c))) as unknown as typeof out;
     })();
     return Object.freeze({ docs, size: docs.length, empty: docs.length === 0, docChanges: () => changes, metadata: META });
   };
@@ -189,7 +190,7 @@ export function createDbNamespace(bridge: CapBridge) {
       orderBy: (field: string, dir: 'asc' | 'desc' = 'asc') => queryRef(path, { ...spec, orderBy: { field, dir } }),
       limit: (n: number) => queryRef(path, { ...spec, limit: n }),
       get: async () => querySnapshot((await call('query', run())) as WireQuery, null, new Map()),
-      onSnapshot: (next: (snap: ReturnType<typeof querySnapshot>) => void, error?: (e: Failure) => void) => {
+      onSnapshot: (next: (snap: ReturnType<typeof querySnapshot>) => void, error?: (e: { code: DbErrorCode; message: string }) => void) => {
         const cache = new Map<string, { version: number | undefined; snap: Snap }>();
         let previous: Snap[] | null = null;
         return bridge.subscribe('db', 'watchQuery', run(), {
@@ -223,7 +224,7 @@ export function createDbNamespace(bridge: CapBridge) {
     id: string; path: string;
     get(): Promise<Snap>; set(d: Dict): Promise<void>; update(d: Dict): Promise<void>; delete(): Promise<void>;
     acquire(o: { holder: string; ttlMs?: number; data?: Dict }): Promise<{ acquired: boolean; version?: number; expiresAt?: string; holder?: string }>;
-    onSnapshot(next: (snap: Snap) => void, error?: (e: Failure) => void): () => void;
+    onSnapshot(next: (snap: Snap) => void, error?: (e: { code: DbErrorCode; message: string }) => void): () => void;
     collection(sub: string): ReturnType<typeof collectionRef>;
   } {
     const segments = checked(() => docSegments(path));
@@ -284,7 +285,9 @@ export function createArtifactNamespace(bridge: CapBridge) {
   const removed = (name: string) => async (): Promise<never> => {
     throw { code: 'capability_removed', message: `artifact.${name} is not served by this kit version; use publish(html)` } satisfies ArtifactFailure;
   };
-  return Object.freeze({ publish: publish as (html: string) => Promise<{ version: string }>, edit: removed('edit'), sync: removed('sync') });
+  // The contract's second overload is a multi-file map. Accepting it in the type and refusing it at run
+  // time (invalid_content, naming why) is more honest than a type that pretends it does not exist.
+  return Object.freeze({ publish: publish as (html: string | Record<string, unknown>) => Promise<{ version: string }>, edit: removed('edit'), sync: removed('sync') });
 }
 
 /* ── permissions ──────────────────────────────────────────────────────── */

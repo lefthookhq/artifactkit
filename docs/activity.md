@@ -27,6 +27,7 @@ single artifact's numbers is normal.
 | `artifact.shared` / `artifact.unshared` | the public link changed |
 | `artifact.viewed` | a page was served — `{ version, channel }`, one per GET; HEAD is not a view |
 | `artifact.state.changed` | a state key was written — `{ scope, key, bytes }`, **never the value** |
+| `artifact.data.changed` | a `db` document was written or deleted — `{ path, version, deleted? }`, never the value (`version` is 0 on delete) |
 | `comment.thread.created` / `comment.thread.resolved` / `comment.created` | threads and replies |
 
 The payload is the domain event plus `seq`, `artifactId` and `at`. Nothing that could be large or

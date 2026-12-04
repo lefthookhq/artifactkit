@@ -116,6 +116,26 @@
     "./browser/comments": {
       "types": "./dist/browser/comments.d.ts",
       "default": "./dist/browser/comments.js"
+    },
+    "./browser/compat": {
+      "types": "./dist/browser/compat.d.ts",
+      "default": "./dist/browser/compat.js"
+    },
+    "./browser/cap-bridge": {
+      "types": "./dist/browser/cap-bridge.d.ts",
+      "default": "./dist/browser/cap-bridge.js"
+    },
+    "./browser/providers": {
+      "types": "./dist/browser/providers/index.d.ts",
+      "default": "./dist/browser/providers/index.js"
+    },
+    "./adapters/docstore": {
+      "types": "./dist/adapters/docstore/index.d.ts",
+      "default": "./dist/adapters/docstore/index.js"
+    },
+    "./capabilities": {
+      "types": "./dist/application/capabilities/service.d.ts",
+      "default": "./dist/application/capabilities/service.js"
     }
   },
   "publishConfig": {
@@ -142,7 +162,9 @@
     "test:package": "npm run build && node scripts/check-package.mjs",
     "test:release": "node --test tests/release.test.mjs",
     "demo:comments": "npm run build && node --import tsx examples/comment-viewer.ts",
-    "example:presentation": "node --import tsx examples/presentation/build.ts"
+    "example:presentation": "node --import tsx examples/presentation/build.ts",
+    "check:contract": "node --import tsx scripts/check-contract.ts",
+    "demo:queue": "node --import tsx scripts/demo-queue-host.ts"
   },
   "devDependencies": {
     "@changesets/cli": "3.1.0",

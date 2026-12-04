@@ -20,6 +20,7 @@ POST /api/webhooks   { "url": "https://example.com/hooks", "kinds": ["artifact.v
 | `artifact.share.created` / `artifact.share.revoked` | the public link changed |
 | `artifact.viewed` | a page was served — `{ version, channel }`, one per GET, never for HEAD |
 | `artifact.state.changed` | a state key was written — `{ scope, key, bytes }`, never the value |
+| `artifact.data.changed` | a `db` document was written or deleted — `{ path, version, deleted? }`, never the value (`version` is 0 on delete) |
 | `comment.thread.created` / `comment.thread.resolved` / `comment.created` | threads and replies |
 
 `kinds` empty means every kind; `artifactIds` empty means every artifact the subscriber owns. **A
