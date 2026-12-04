@@ -65,6 +65,15 @@ const SPECS: readonly ToolSpec[] = [
         title: { type: 'string', description: 'Short human title (max 120 characters)' },
         html: { type: 'string', description: 'One complete HTML document' },
         description: { type: 'string', description: 'Optional one-line summary (max 500 characters)' },
+        capabilities: {
+          type: 'object',
+          description:
+            'Runtime capabilities the page uses, keyed by name: { "db": {}, "user": { "scopes": ["profile"] } }. ' +
+            'Names this kit serves: user, db, artifact (alias self), comments, permissions, downloads. ' +
+            'Unknown names and bad config are refused with the reason.',
+          additionalProperties: true,
+        },
+        contract: { type: 'string', description: 'Pin the runtime contract the page was written against, e.g. "claude-0.2.75", or "latest".' },
       },
       additionalProperties: false,
     },
@@ -95,6 +104,13 @@ const SPECS: readonly ToolSpec[] = [
         },
         title: { type: 'string' },
         description: { type: 'string' },
+        capabilities: {
+          type: 'object',
+          description:
+            'Omit to keep the stored capabilities. {} clears them. A non-empty object is the FULL new set, not a merge.',
+          additionalProperties: true,
+        },
+        contract: { type: 'string', description: 'Re-pin the runtime contract; omit to keep it.' },
       },
       additionalProperties: false,
     },
@@ -236,6 +252,8 @@ export function createArtifactTools(deps: Deps, options: ToolOptions): ArtifactT
     versions: meta.versions.map((v) => ({ version: v.version, bytes: v.bytes, createdAt: v.createdAt })),
     shareUrl: meta.shareToken ? link(`/s/${meta.shareToken}`) : null,
     url: link(`/v/${meta.id}`),
+    capabilities: meta.capabilities ?? {},
+    contract: meta.contract ?? null,
   });
 
   const handler = async (
@@ -249,6 +267,8 @@ export function createArtifactTools(deps: Deps, options: ToolOptions): ArtifactT
           title: str(args, 'title'),
           html: str(args, 'html'),
           ...(typeof args.description === 'string' ? { description: args.description } : {}),
+          ...('capabilities' in args ? { capabilities: args.capabilities } : {}),
+          ...('contract' in args ? { contract: args.contract } : {}),
           owner: principal.id,
         });
         return view(meta);
@@ -262,6 +282,8 @@ export function createArtifactTools(deps: Deps, options: ToolOptions): ArtifactT
           ...(Array.isArray(args.edits) ? { edits: args.edits as { oldStr: string; newStr: string }[] } : {}),
           ...(typeof args.title === 'string' ? { title: args.title } : {}),
           ...(typeof args.description === 'string' ? { description: args.description } : {}),
+          ...('capabilities' in args ? { capabilities: args.capabilities } : {}),
+          ...('contract' in args ? { contract: args.contract } : {}),
         });
         return view(meta);
       }

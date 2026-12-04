@@ -55,6 +55,7 @@ export async function memoryHarness(): Promise<Harness> {
     state: adapter.state,
     events: log,
     webhooks,
+    caps: { grants: adapter.grants, docs: adapter.docs },
     runtime: nodeRuntime({ secret: 'test-secret-value-0123456789', events: log }),
   };
   return { deps, events, deliveries };
@@ -74,6 +75,7 @@ export async function fsHarness(): Promise<Harness> {
     state: adapter.state,
     events: log,
     webhooks,
+    caps: { grants: adapter.grants, docs: adapter.docs },
     runtime: nodeRuntime({ secret: 'test-secret-value-0123456789', events: log }),
   };
   return { deps, events, deliveries, root };

@@ -110,6 +110,8 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
             title: text(body, 'title'),
             html: text(body, 'html'),
             ...(typeof body.description === 'string' ? { description: body.description } : {}),
+            ...('capabilities' in body ? { capabilities: body.capabilities } : {}),
+            ...('contract' in body ? { contract: body.contract } : {}),
             owner: principal.id,
           });
           return json(view(result.meta, base), 201);
@@ -326,6 +328,8 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
               ...(Array.isArray(body.edits) ? { edits: body.edits as { oldStr: string; newStr: string }[] } : {}),
               ...(typeof body.title === 'string' ? { title: body.title } : {}),
               ...(typeof body.description === 'string' ? { description: body.description } : {}),
+              ...('capabilities' in body ? { capabilities: body.capabilities } : {}),
+              ...('contract' in body ? { contract: body.contract } : {}),
             });
             return json(view(meta, base));
           }
@@ -367,6 +371,9 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
       if (code === 'forbidden') return fail(403, 'forbidden', messageOf(error), detail);
       if (code === 'conflict') return fail(409, 'conflict', messageOf(error), detail);
       if (code === 'invalid') return fail(400, 'invalid', messageOf(error), detail);
+      if (code === 'unsupported') return fail(501, 'unsupported', messageOf(error), detail);
+      if (code === 'quota_exceeded') return fail(413, 'quota_exceeded', messageOf(error), detail);
+      if (code === 'resource_exhausted') return fail(429, 'resource_exhausted', messageOf(error), detail);
       console.error('[artifactkit api]', error);
       return fail(500, 'internal', 'Unexpected error');
     }
@@ -375,7 +382,7 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
   return Object.assign(handler, { routes: ROUTES });
 }
 
-export function view(meta: { id: string; title: string; description: string; version: number; versions: readonly { version: number; bytes: number; createdAt: string }[]; shareToken: string | null }, base: string) {
+export function view(meta: { id: string; title: string; description: string; version: number; versions: readonly { version: number; bytes: number; createdAt: string }[]; shareToken: string | null; capabilities?: Record<string, unknown> | undefined; contract?: string | null | undefined }, base: string) {
   return {
     id: meta.id,
     title: meta.title,
@@ -384,6 +391,8 @@ export function view(meta: { id: string; title: string; description: string; ver
     versions: meta.versions.map((v) => ({ version: v.version, bytes: v.bytes, createdAt: v.createdAt })),
     url: `${base}/v/${meta.id}`,
     shareUrl: meta.shareToken ? `${base}/s/${meta.shareToken}` : null,
+    capabilities: meta.capabilities ?? {},
+    contract: meta.contract ?? null,
   };
 }
 

@@ -5,10 +5,12 @@
 
 import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts';
 import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
-import type { ArtifactStore, BodyStore, CommentStore, LeadStore, StateStore } from '../../ports/index.ts';
+import { docStoreOverState } from '../docstore/over-state.ts';
+import type { ArtifactStore, BodyStore, CommentStore, DocStore, GrantStore, LeadStore, StateStore } from '../../ports/index.ts';
 import { createMemoryStateStore } from './state.ts';
 import { createMemoryEventLog } from './events.ts';
 import { createMemoryLeadStore } from './lead.ts';
+import { createMemoryGrantStore } from './grants.ts';
 import { conflict } from '../../domain/errors.ts';
 
 export interface MemoryAdapter {
@@ -18,6 +20,10 @@ export interface MemoryAdapter {
   readonly state: StateStore;
   /** The email gate's list (ADR 0004). Unused unless a deployment enables the gate. */
   readonly leads: LeadStore;
+  /** Who besides the owner may use an artifact (ADR 0005). */
+  readonly grants: GrantStore;
+  /** The `db` capability's documents, as a state-backed store with its limits declared. */
+  readonly docs: DocStore;
   readonly events: ReturnType<typeof createMemoryEventLog>;
   /** Everything, for assertions in tests and for the demo server. */
   readonly inspect: { readonly metas: Map<string, ArtifactMeta>; readonly bodies: Map<string, string> };
@@ -32,7 +38,7 @@ export function createMemoryAdapter(): MemoryAdapter {
   const events = createMemoryEventLog();
 
   const store: ArtifactStore = {
-    capabilities: { atomicConditionalWrite: true, consistentListings: true, transactionalBodies: false },
+    capabilities: { atomicConditionalWrite: true, consistentListings: true, transactionalBodies: false, keepsRuntimeDeclaration: true },
 
     async get(id) {
       return metas.get(id) ?? null;
@@ -108,5 +114,5 @@ export function createMemoryAdapter(): MemoryAdapter {
     },
   };
 
-  return { store, bodies: bodyStore, comments: commentStore, state, leads: createMemoryLeadStore(), events, inspect: { metas, bodies } };
+  return { store, bodies: bodyStore, comments: commentStore, state, leads: createMemoryLeadStore(), grants: createMemoryGrantStore(), docs: docStoreOverState(state), events, inspect: { metas, bodies } };
 }

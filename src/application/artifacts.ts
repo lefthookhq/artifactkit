@@ -7,7 +7,8 @@ import { Artifact, asArtifactId, bodyKey, type ArtifactMeta } from '../domain/ar
 import { DomainError, conflict, forbidden, notFound, invalid, type DomainErrorCode } from '../domain/errors.ts';
 import { DEFAULT_LIMITS, type Limits } from '../domain/policy/contract.ts';
 import { artifactCsp } from '../domain/policy/csp.ts';
-import type { ArtifactStore, BodyStore, CommentStore, Runtime, StateStore } from '../ports/index.ts';
+import { unsupported } from '../domain/errors.ts';
+import type { ArtifactStore, BodyStore, CommentStore, DocStore, GrantStore, PrincipalDirectory, Runtime, StateStore } from '../ports/index.ts';
 
 export interface Deps {
   readonly store: ArtifactStore;
@@ -28,6 +29,18 @@ export interface Deps {
   readonly events?: { since(input: { artifactId: string; after: unknown; limit?: unknown }): Promise<{ events: unknown[]; cursor: number }> };
   readonly runtime: Runtime;
   readonly limits?: Limits;
+  /**
+   * The capability runtime's ports (ADR 0005). All optional: a deployment that wires none of them is
+   * the single-owner deployment it always was. `docs` defaults to a state-backed store when `state`
+   * is present; `grants` and `directory` default to "owner only".
+   */
+  readonly caps?: RuntimePorts;
+}
+
+export interface RuntimePorts {
+  readonly grants?: GrantStore;
+  readonly directory?: PrincipalDirectory;
+  readonly docs?: DocStore;
 }
 
 const limitsOf = (deps: Deps): Limits => deps.limits ?? DEFAULT_LIMITS;
@@ -38,7 +51,15 @@ export interface PublishResult {
 
 export async function publishArtifact(
   deps: Deps,
-  input: { title: string; html: string; description?: string; owner: string },
+  input: {
+    title: string;
+    html: string;
+    description?: string;
+    owner: string;
+    /** The runtime capabilities the page declares (ADR 0005); validated against the registry. */
+    capabilities?: unknown;
+    contract?: unknown;
+  },
 ): Promise<PublishResult> {
   const artifact = Artifact.create({
     id: deps.runtime.ids.artifactId(),
@@ -48,7 +69,10 @@ export async function publishArtifact(
     owner: input.owner,
     now: deps.runtime.now(),
     limits: limitsOf(deps),
+    ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
+    ...(input.contract === undefined ? {} : { contract: input.contract }),
   });
+  assertStoreKeepsDeclaration(deps, artifact.snapshot());
 
   await persistWithBodies(deps, artifact.snapshot(), artifact.bodies(), { expectVersion: null });
   await deps.runtime.events.publish(artifact.pullEvents());
@@ -63,6 +87,11 @@ export interface UpdateArtifactInput {
   readonly edits?: readonly { readonly oldStr: string; readonly newStr: string }[];
   readonly title?: string;
   readonly description?: string;
+  /** Omit to carry the stored set forward, `{}` to clear, non-empty for the full new set. */
+  readonly capabilities?: unknown;
+  readonly contract?: unknown;
+  /** The caller's level already authorises writing (an `admin` grant); see `Artifact.update`. */
+  readonly authorised?: boolean;
 }
 
 export async function updateArtifact(deps: Deps, input: UpdateArtifactInput): Promise<ArtifactMeta> {
@@ -70,8 +99,11 @@ export async function updateArtifact(deps: Deps, input: UpdateArtifactInput): Pr
     throw invalid(`At most ${limitsOf(deps).maxEdits} edits per update`);
   }
   return mutate(deps, input.id, async (artifact) => {
-    artifact.assertOwner(input.by);
+    if (input.authorised !== true) artifact.assertOwner(input.by);
     artifact.update({
+      ...(input.authorised === true ? { authorised: true } : {}),
+      ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
+      ...(input.contract === undefined ? {} : { contract: input.contract }),
       expectedVersion: input.expectedVersion,
       by: input.by,
       now: deps.runtime.now(),
@@ -81,8 +113,24 @@ export async function updateArtifact(deps: Deps, input: UpdateArtifactInput): Pr
       ...(input.title === undefined ? {} : { title: input.title }),
       ...(input.description === undefined ? {} : { description: input.description }),
     });
+    assertStoreKeepsDeclaration(deps, artifact.snapshot());
     return artifact.snapshot();
   });
+}
+
+/**
+ * A store that cannot keep the declaration would drop it and the page would silently lose its
+ * capabilities on the next read. Refuse at the door, in words that name the way out.
+ */
+function assertStoreKeepsDeclaration(deps: Deps, meta: ArtifactMeta): void {
+  const declares = Object.keys(meta.capabilities ?? {}).length > 0;
+  if (declares && deps.store.capabilities.keepsRuntimeDeclaration !== true) {
+    throw unsupported(
+      'This deployment\'s artifact store does not keep runtime capabilities yet (memory, filesystem and Cloudflare KV do; ' +
+        'native Postgres and Supabase adapters are a later slice, see ADR 0005). Publish without `capabilities`, or use a store that does.',
+      { capabilities: Object.keys(meta.capabilities ?? {}) },
+    );
+  }
 }
 
 export async function getArtifact(deps: Deps, id: string, version?: number): Promise<{ meta: ArtifactMeta; html: string }> {
@@ -124,6 +172,9 @@ export async function deleteArtifact(deps: Deps, input: { id: string; by: string
     if (artifact.meta.shareToken) await deps.store.removeShare(artifact.meta.shareToken);
     await deps.store.remove(artifact.id);
     const bodiesDeleted = await deps.bodies.removeArtifact(artifact.id);
+    // Data and grants belong to the artifact and go with it.
+    await deps.caps?.grants?.removeArtifact(artifact.id);
+    await deps.caps?.docs?.removeArtifact(artifact.id);
     return { bodiesDeleted };
   });
 }
