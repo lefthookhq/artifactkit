@@ -55,11 +55,11 @@ export const commentsModule: CapabilityModule = {
         }
         if (op === 'reply') {
           if (typeof args.threadId !== 'string' || typeof args.text !== 'string') throw invalid('reply needs threadId and text');
-          const thread = await replyToThread(ctx.deps, { threadId: args.threadId, authorId: principal.id, authorName: principal.id, body: args.text });
+          const thread = await replyToThread(ctx.deps, { artifactId: ctx.artifactId, threadId: args.threadId, authorId: principal.id, authorName: principal.id, body: args.text });
           return { commentId: thread.comments[thread.comments.length - 1]?.id ?? '' };
         }
         if (typeof args.threadId !== 'string') throw invalid('resolve needs threadId');
-        await setThreadStatus(ctx.deps, { threadId: args.threadId, status: args.resolved === false ? 'open' : 'resolved' });
+        await setThreadStatus(ctx.deps, { artifactId: ctx.artifactId, threadId: args.threadId, status: args.resolved === false ? 'open' : 'resolved' });
         return null;
       }
       default:

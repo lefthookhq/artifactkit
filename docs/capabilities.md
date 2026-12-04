@@ -426,6 +426,11 @@ microphone and the recognizer and gives the page text, never sound. Declared as 
 `window.storage` and `artifactkit.storage` are an alias over the same channel (`cap: 'storage'`); the host also
 still answers the original `artifactkit.storage` messages.
 
+The level rule is enforced in the server-side module, so the chrome, the legacy channel and a direct `POST /cap/storage` all
+hit the same check: personal state is open to any signed-in principal who can reach the artifact; `set` and `delete` on
+`shared` state need `admin` (the editor role) or above, judged after `as_level` narrowing. A contributor (`interact`) writes
+where a page's `db` rules allow, not shared storage. Reads and lists of shared state stay open to every level.
+
 ## Wiring a deployment
 
 ```ts
