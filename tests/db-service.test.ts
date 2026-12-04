@@ -133,6 +133,53 @@ describe('batch planning', () => {
     assert.equal((await svc.query(owner, 'c')).docs.length, 3);
   });
 
+  describe('the artifact-wide cap counts net growth, not creations', () => {
+    /** A store that reports the artifact as full (25,000 documents) whatever the batch does. */
+    const full = () => {
+      const base = createMemoryAdapter().docs;
+      return { ...base, count: async () => 25_000 } as DocStore;
+    };
+
+    it('a batch that deletes one document and creates another at the cap is allowed: the count does not grow', async () => {
+      const docs = full();
+      const svc = createDbService({ docs, clock: clockAt('2026-01-01T00:00:00.000Z') });
+      // The full store refuses single creates, so seed through the store itself.
+      await docs.put('art_1', { path: 'c/old', data: { n: 1 }, version: 1, createdAt: 't', updatedAt: 't', updatedBy: 'owner' }, {});
+      const res = await svc.batch(owner, [
+        { op: 'delete', path: 'c/old' },
+        { op: 'set', path: 'c/new', data: { n: 2 } },
+      ]);
+      assert.equal(res.applied, 2);
+    });
+
+    it('deleting a document and recreating it at the same path is not growth', async () => {
+      const docs = full();
+      const svc = createDbService({ docs, clock: clockAt('2026-01-01T00:00:00.000Z') });
+      await docs.put('art_1', { path: 'c/same', data: { n: 1 }, version: 1, createdAt: 't', updatedAt: 't', updatedBy: 'owner' }, {});
+      const res = await svc.batch(owner, [
+        { op: 'delete', path: 'c/same' },
+        { op: 'set', path: 'c/same', data: { n: 2 } },
+      ]);
+      assert.equal(res.applied, 2);
+    });
+
+    it('a batch whose net growth would pass the cap is still refused, and nothing is written', async () => {
+      const docs = full();
+      const svc = createDbService({ docs, clock: clockAt('2026-01-01T00:00:00.000Z') });
+      await docs.put('art_1', { path: 'c/old', data: { n: 1 }, version: 1, createdAt: 't', updatedAt: 't', updatedBy: 'owner' }, {});
+      await assert.rejects(
+        svc.batch(owner, [
+          { op: 'delete', path: 'c/old' },
+          { op: 'set', path: 'c/a', data: {} },
+          { op: 'set', path: 'c/b', data: {} },
+        ]),
+        (e: { code?: string }) => e.code === 'quota_exceeded',
+      );
+      assert.equal((await docs.get('art_1', 'c/a')), null);
+      assert.notEqual(await docs.get('art_1', 'c/old'), null, 'the delete was not applied either');
+    });
+  });
+
   it('a conditional delete that loses after planning on a non-atomic store is a conflict with the partial count', async () => {
     const base = createMemoryAdapter().docs;
     const docs: DocStore = { ...base, remove: async (artifactId, path, options) => (options?.expectVersion === undefined ? base.remove(artifactId, path, options) : false) };

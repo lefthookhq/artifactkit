@@ -386,7 +386,7 @@ export function createDbService(deps: DbDeps): DbService {
           existed.set(path, stored !== null);
           return stored;
         };
-        const planned: { write: DocWrite; path: string; version: number | null; created: boolean }[] = [];
+        const planned: { write: DocWrite; path: string; version: number | null }[] = [];
 
         for (const [i, op] of ops.entries()) {
           try {
@@ -398,7 +398,7 @@ export function createDbService(deps: DbDeps): DbService {
                 throw conflict('This document changed since it was read', { path: target.path, expectedVersion: op.ifVersion, currentVersion: before?.version ?? null });
               }
               overlay.set(target.path, null);
-              if (before) planned.push({ write: { op: 'remove', path: target.path, ...(op.ifVersion === undefined || (!atomic && deps.lock) ? {} : { expectVersion: op.ifVersion }) }, path: target.path, version: null, created: false });
+              if (before) planned.push({ write: { op: 'remove', path: target.path, ...(op.ifVersion === undefined || (!atomic && deps.lock) ? {} : { expectVersion: op.ifVersion }) }, path: target.path, version: null });
               continue;
             }
             const body =
@@ -416,17 +416,20 @@ export function createDbService(deps: DbDeps): DbService {
               write: { op: 'put', doc, ...(expect === undefined ? {} : { expectVersion: expect }) },
               path: target.path,
               version: doc.version,
-              created: before === null,
             });
           } catch (error) {
             throw withDetail(error, { opIndex: i });
           }
         }
 
-        const creates = planned.filter((p) => p.created).length;
-        if (creates > 0) {
+        // The artifact-wide cap is on what the store will hold AFTER the batch: net growth from the final
+        // overlay against what existed, like the per-collection check below. A delete that makes room for
+        // its replacement (or the same path recreated) is not growth.
+        let netGrowth = 0;
+        for (const [path, after] of overlay) netGrowth += (after === null ? 0 : 1) - (existed.get(path) ? 1 : 0);
+        if (netGrowth > 0) {
           const total = await deps.docs.count(actor.artifactId);
-          if (total + creates > MAX_DOCS_PER_ARTIFACT) throw quotaExceeded(`This batch would exceed the ${MAX_DOCS_PER_ARTIFACT}-document cap`, { limit: MAX_DOCS_PER_ARTIFACT });
+          if (total + netGrowth > MAX_DOCS_PER_ARTIFACT) throw quotaExceeded(`This batch would exceed the ${MAX_DOCS_PER_ARTIFACT}-document cap`, { limit: MAX_DOCS_PER_ARTIFACT });
         }
         // The same per-collection cap a single write enforces: a collection past it cannot be queried at all.
         const growth = new Map<string, number>();
