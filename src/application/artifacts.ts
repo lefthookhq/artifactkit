@@ -4,6 +4,7 @@
  */
 
 import { Artifact, asArtifactId, bodyKey, type ArtifactMeta } from '../domain/artifact/artifact.ts';
+import { decodeBase64Url, encodeBase64Url } from '../domain/base64url.ts';
 import { DomainError, conflict, forbidden, notFound, invalid, type DomainErrorCode } from '../domain/errors.ts';
 import { DEFAULT_LIMITS, type Limits } from '../domain/policy/contract.ts';
 import { accessFor, DEFAULT_ACCESS } from '../domain/access.ts';
@@ -160,7 +161,7 @@ export interface ViewTokenClaims {
 }
 
 export const viewTokenPayload = (claims: ViewTokenClaims): string => claims.share
-  ? `v2.${claims.id}.${claims.exp}.${Buffer.from(JSON.stringify(claims.share)).toString('base64url')}`
+  ? `v2.${claims.id}.${claims.exp}.${encodeBase64Url(JSON.stringify(claims.share))}`
   : `v1.${claims.id}.${claims.exp}`;
 
 export async function mintViewToken(deps: Deps, claims: ViewTokenClaims): Promise<string> {
@@ -264,7 +265,7 @@ async function verifyViewToken(deps: Deps, token: string | null): Promise<ViewTo
   if (version === 'v1' && !encoded) return { id, exp: Number(exp) };
   if (version !== 'v2' || !encoded) return null;
   try {
-    const share = JSON.parse(Buffer.from(encoded, 'base64url').toString());
+    const share = JSON.parse(decodeBase64Url(encoded));
     if (typeof share.token !== 'string' || !(share.accessRev === null || Number.isInteger(share.accessRev))) return null;
     if (share.viewerKey !== undefined && (typeof share.viewerKey !== 'string' || share.viewerKey.length > 200)) return null;
     if (share.visitId !== undefined && (typeof share.visitId !== 'string' || share.visitId.length > 128)) return null;
