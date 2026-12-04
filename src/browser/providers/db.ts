@@ -1,8 +1,8 @@
 /**
  * The `db` provider in the chrome: plain verbs go to the server; `watchDoc` and `watchQuery` become a
  * snapshot stream. A watch is "read now, then re-read when the activity cursor says something under
- * this path changed", coalesced so a burst of writes costs one read. Visibility is applied by the
- * server on every read, so a revoked or newly-private document simply drops out of the next snapshot.
+ * this path changed, or the artifact itself was republished", coalesced so a burst of writes costs one
+ * read. Visibility is applied by the server on every read, so a revoked or newly-private document simply drops out of the next snapshot.
  *
  * If the server says the viewer lost access (`forbidden`), the stream ends with `revoked`, which is
  * terminal for that listener as the contract describes.
@@ -55,7 +55,10 @@ export function createDbProvider(inner: CapabilityProvider, activity: ActivityWa
       };
 
       const stop = activity.on((record) => {
-        if (record.event.type === 'artifact.data.changed' && relevant(record.event.path)) void refresh();
+        const { type, path: eventPath } = record.event;
+        // A republish may carry new `db.rules`: a path that became private produces no data event the viewer is
+        // allowed to see, so only the version change tells this watch to re-read and report that it vanished.
+        if (type === 'artifact.updated' || type === 'artifact.published' || (type === 'artifact.data.changed' && relevant(eventPath))) void refresh();
       });
       void refresh();
       return () => {

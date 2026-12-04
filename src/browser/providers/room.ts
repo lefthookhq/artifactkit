@@ -43,6 +43,10 @@ export function createRoomProvider(inner: CapabilityProvider, options: RoomProvi
   const joined = new Set<string>();
   let ready: Promise<void> | null = null;
   let everConnected = false;
+  // Bumped whenever the hub's record of this peer is gone (it forgot us, or we took a new label): the
+  // hub numbers deliveries per peer, so only then is a stored cursor meaningless. A transient failure
+  // leaves it alone, and the next poll re-acknowledges what was already delivered instead of replaying it.
+  let epoch = 0;
 
   const ensure = (): Promise<void> =>
     (ready ??= (async () => {
@@ -52,7 +56,7 @@ export function createRoomProvider(inner: CapabilityProvider, options: RoomProvi
           break;
         } catch (error) {
           // A label someone else holds: mint another once, then give up.
-          if (readFailure(error).transport === 'conflict' && attempt === 0) { peer = newPeer(); continue; }
+          if (readFailure(error).transport === 'conflict' && attempt === 0) { peer = newPeer(); epoch++; continue; }
           throw error;
         }
       }
@@ -64,11 +68,12 @@ export function createRoomProvider(inner: CapabilityProvider, options: RoomProvi
     }));
 
   const lost = () => { ready = null; };
+  const forgotten = () => { epoch++; lost(); };
 
   /** What the page sees for a failed call. */
   const page = (error: unknown): Error => {
     const f = readFailure(error);
-    if (f.transport === 'not_found') lost();
+    if (f.transport === 'not_found') forgotten();
     const code =
       f.code === 'forbidden' ? (everConnected ? 'revoked' : 'not_granted')
       : f.code === 'invalid' ? 'invalid_argument'
@@ -109,6 +114,7 @@ export function createRoomProvider(inner: CapabilityProvider, options: RoomProvi
       if (op !== 'stream') throw relayed({ code: 'capability_removed', message: `room has no stream "${op}"` });
       let alive = true;
       let cursor = 0;
+      let seen = epoch;
       let attempt = 0;
       let wasConnected = false;
 
@@ -122,10 +128,10 @@ export function createRoomProvider(inner: CapabilityProvider, options: RoomProvi
         while (alive) {
           try {
             if (!ready) {
-              cursor = 0;
               await ensure();
               attempt = 0;
             }
+            if (seen !== epoch) { seen = epoch; cursor = 0; }
             flip(true);
             const poll = (await inner.call('poll', { peer, after: cursor, waitMs: pollWaitMs })) as { cursor: number; items: unknown[] };
             if (!alive) return;
@@ -136,7 +142,7 @@ export function createRoomProvider(inner: CapabilityProvider, options: RoomProvi
             const f = readFailure(error);
             if (f.transport === 'not_found') {
               // The hub forgot this peer: connect again under the same label.
-              lost();
+              forgotten();
               flip(false);
               continue;
             }
@@ -146,7 +152,8 @@ export function createRoomProvider(inner: CapabilityProvider, options: RoomProvi
               return;
             }
             // Transient: say so, wait, try again. The page keeps its last roster and drops sends meanwhile.
-            lost();
+            // The connection is kept: a hub that really lost the peer answers the retry with not_found, and
+            // reconnecting blindly here could silently re-create a reaped peer under a stale cursor.
             flip(false);
             await new Promise((resolve) => setTimeout(resolve, backoff(attempt++)));
           }

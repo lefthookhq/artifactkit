@@ -183,6 +183,15 @@ describe('svg sanitiser', () => {
     assert.match(out, /href="#r"/);
   });
 
+  it('declares the xlink namespace on the root whenever any retained descendant uses the prefix', () => {
+    const out = sanitizeSvg(`<svg ${NS} xmlns:xlink="http://www.w3.org/1999/xlink"><defs><rect id="r" width="1" height="1"/></defs><g><use xlink:href="#r"/></g></svg>`);
+    assert.match(out, /^<svg [^>]*xmlns:xlink="http:\/\/www\.w3\.org\/1999\/xlink"/, out);
+    assert.match(out, /<use xlink:href="#r"\/>/);
+    assert.equal(sanitizeSvg(out), out, 'the output is itself valid input and sanitises to itself');
+    assert.doesNotMatch(sanitizeSvg(`<svg ${NS} xmlns:xlink="http://www.w3.org/1999/xlink"><rect width="1" height="1"/></svg>`), /xlink/, 'no declaration when nothing uses it');
+    assert.doesNotMatch(sanitizeSvg(`<svg ${NS} xmlns:xlink="http://www.w3.org/1999/xlink"><use xlink:href="http://evil/x.svg#r"/></svg>`), /xlink/, 'a dropped use does not leave a declaration behind');
+  });
+
   it('refuses HTML-style markup outright rather than guessing what a browser would make of it', () => {
     assert.equal(code(() => clean('<foreignObject><img src=x onerror=alert(1)></foreignObject>')), 'unsupported_type');
   });

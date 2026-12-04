@@ -71,8 +71,11 @@ async function* sse(body: ReadableStream<Uint8Array>): AsyncGenerator<{ event: s
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
+      if (done) {
+        // A final frame the server did not follow with a blank line is still a frame: it may be the terminal event.
+        buffer += decoder.decode();
+        if (buffer.trim() !== '') buffer += '\n\n';
+      } else buffer += decoder.decode(value, { stream: true });
       let cut: number;
       while ((cut = buffer.search(/\r?\n\r?\n/)) !== -1) {
         const frame = buffer.slice(0, cut);
@@ -90,6 +93,7 @@ async function* sse(body: ReadableStream<Uint8Array>): AsyncGenerator<{ event: s
           // A malformed frame is skipped; the round fails on its own if the stream is truncated.
         }
       }
+      if (done) break;
     }
   } finally {
     reader.releaseLock();
@@ -173,6 +177,7 @@ export function createAnthropicSampler(options: AnthropicSamplerOptions): Sample
 
           const blocks = new Map<number, { type: string; id?: string; name?: string; text: string; json: string }>();
           let stop: string | null = null;
+          let complete = false;
           let first = true;
           try {
             for await (const { data } of sse(response.body)) {
@@ -188,6 +193,8 @@ export function createAnthropicSampler(options: AnthropicSamplerOptions): Sample
                 else if (delta.type === 'input_json_delta' && block) block.json += delta.partial_json ?? '';
               } else if (type === 'message_delta') {
                 stop = ((data.delta as { stop_reason?: string | null }).stop_reason ?? stop) as string | null;
+              } else if (type === 'message_stop') {
+                complete = true;
               } else if (type === 'error') {
                 const err = data.error as { type?: string; message?: string };
                 throw fail(err.type === 'rate_limit_error' ? 'rate_limited' : 'upstream_error', `The model service reported ${err.type ?? 'an error'}`, text || undefined);
@@ -199,6 +206,9 @@ export function createAnthropicSampler(options: AnthropicSamplerOptions): Sample
             throw fail('upstream_error', 'The answer was interrupted', text || undefined);
           }
 
+          // A clean EOF before the terminal event is a cut connection that happened to close politely: the text so
+          // far is a fragment, so it is reported as interrupted (with the part that streamed) and never as an answer.
+          if (!complete) throw fail('upstream_error', 'The answer was interrupted', text || undefined);
           if (stop === 'refusal') throw fail('refused', 'The model declined this request');
           if (stop === 'max_tokens') truncated = true;
 

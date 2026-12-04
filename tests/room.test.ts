@@ -240,6 +240,41 @@ describe('room through the page, chrome and server', () => {
     a.close();
   });
 
+  it('a transient poll failure keeps the cursor: messages already delivered are not delivered again', async () => {
+    const hub = createInProcessRoomHub();
+    const { env, id } = await makeArtifact({ rooms: hub }, CAPS);
+    const afters: number[] = [];
+    let failNext = false;
+    let failedAt = -1;
+    const flaky = (inner: Parameters<typeof createRoomProvider>[0]) =>
+      createRoomProvider({
+        ...inner,
+        call: async (op, args) => {
+          if (op === 'poll') {
+            afters.push(args.after as number);
+            if (failNext) { failNext = false; failedAt = afters.length; throw Object.assign(new Error('blip'), { code: 'unavailable' }); }
+          }
+          return inner.call(op, args);
+        },
+      }, { pollWaitMs: 30, backoffMs: () => 5, newPeer: () => 'adaaaaaa' });
+    const a = await openPage(env, id, 'tok_admin', { room: flaky });
+    const room = await a.claude.use('room');
+    await until(() => room.connected(), 'connected');
+    const gus = await openPage(env, id, 'tok_guest', wrap('guussss1'));
+    await gus.claude.use('room');
+    await until(() => afters.some((n) => n > 0), 'a poll that acknowledged the roster change');
+    const cursorBefore = Math.max(...afters);
+    try {
+      failNext = true;
+      await until(() => failedAt >= 0, 'the failure to have been hit');
+      await until(() => afters.length > failedAt + 2, 'polls after the blip');
+      assert.ok(afters.slice(failedAt).every((n) => n >= cursorBefore), `no poll after a transient failure may rewind the cursor: ${JSON.stringify(afters)}`);
+    } finally {
+      a.close();
+      gus.close();
+    }
+  });
+
   it('losing access mid-session is terminal: every listener hears revoked once, and the room decays to just you', async () => {
     const { env, id } = await makeArtifact({ rooms: createInProcessRoomHub() }, CAPS);
     const casey = await openPage(env, id, 'tok_contrib', wrap('caseyyy1'));

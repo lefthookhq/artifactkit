@@ -314,14 +314,17 @@ function cleanAttributes(el: Element_): Map<string, string> {
 const escapeText = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const escapeAttr = (s: string) => escapeText(s).replace(/"/g, '&quot;').replace(/\t/g, '&#9;').replace(/\n/g, '&#10;').replace(/\r/g, '&#13;');
 
-function write(el: Element_, isRoot: boolean, out: string[]): void {
+/** `usesXlink` is set by any element that survives with an `xlink:` attribute, so the root can declare the prefix. */
+interface WriteState { usesXlink: boolean }
+
+function write(el: Element_, isRoot: boolean, out: string[], state: WriteState): void {
   const cleaned = cleanAttributes(el);
   // On the root the namespace declarations come first, written by us, never copied from the input.
   const attrs = new Map<string, string>(isRoot ? [['xmlns', SVG_NS]] : []);
-  if (isRoot && [...cleaned.keys()].some((k) => k.startsWith('xlink:'))) attrs.set('xmlns:xlink', XLINK_NS);
   for (const [k, v] of cleaned) attrs.set(k, v);
   // `use` with no surviving target does nothing useful and is the vector for external documents.
   if (el.name === 'use' && !attrs.has('href') && !attrs.has('xlink:href')) return;
+  if ([...cleaned.keys()].some((k) => k.startsWith('xlink:'))) state.usesXlink = true;
 
   const kept: string[] = [];
   for (const child of el.children) {
@@ -329,11 +332,14 @@ function write(el: Element_, isRoot: boolean, out: string[]): void {
       if (TEXT_ELEMENTS.has(el.name) && child !== '') kept.push(escapeText(child));
     } else if (ELEMENTS.has(child.name)) {
       const inner: string[] = [];
-      write(child, false, inner);
+      write(child, false, inner, state);
       kept.push(...inner);
     }
     // Anything else (script, style, foreignObject, animate, a, namespaced) is dropped with its subtree.
   }
+  // Declared once, on the root, whenever ANY retained node (not only the root) uses the prefix: the input's
+  // own declaration is never copied, and an unbound prefix would make the output invalid XML.
+  if (isRoot && state.usesXlink) attrs.set('xmlns:xlink', XLINK_NS);
   const rendered = [...attrs].map(([k, v]) => ` ${k}="${escapeAttr(v)}"`).join('');
   out.push(kept.length === 0 ? `<${el.name}${rendered}/>` : `<${el.name}${rendered}>${kept.join('')}</${el.name}>`);
 }
@@ -354,7 +360,7 @@ export function sanitizeSvg(source: string): string {
   if (root.name !== 'svg') throw assetError('unsupported_type', `This is not an SVG document: the root element is <${root.name}>, not <svg>.`);
   try {
     const out: string[] = [];
-    write(root, true, out);
+    write(root, true, out, { usesXlink: false });
     return out.join('');
   } catch (error) {
     if (error instanceof Refusal) throw assetError('unsupported_type', `This is not an SVG document this host can accept: ${error.message}.`);

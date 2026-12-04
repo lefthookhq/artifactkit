@@ -223,6 +223,22 @@ describe('the Anthropic sampler adapter', () => {
     assert.equal(truncated.text, 'cut o', 'the text is still everything written');
   });
 
+  it('a stream that closes cleanly before its terminal event is an interrupted answer, not a short success', async () => {
+    const run = (r: Response) => sampler(fakeFetch([r]).fn).complete([{ role: 'user', content: 'x' }], { modelTier: 'default' });
+    const noStop = sse([{ type: 'message_start', message: {} }, ...text(0, 'half an ans')]);
+    const cut = await run(noStop).catch((e: SampleFailure) => e);
+    assert.deepEqual([(cut as SampleFailure).code, (cut as SampleFailure).text], ['upstream_error', 'half an ans']);
+    const noMessageStop = sse([{ type: 'message_start', message: {} }, ...text(0, 'almost'), { type: 'message_delta', delta: { stop_reason: 'end_turn' } }]);
+    assert.equal(await code(run(noMessageStop)), 'upstream_error', 'a stop reason without message_stop is still not terminal');
+    const bare = new TextEncoder().encode(`event: message_stop\ndata: ${JSON.stringify({ type: 'message_stop' })}`);
+    const events = turn(text(0, 'whole'), 'end_turn').filter((e) => e.type !== 'message_stop');
+    const body = new TextEncoder().encode(events.map((e) => `event: ${String(e.type)}\ndata: ${JSON.stringify(e)}\n\n`).join(''));
+    const joined = new Uint8Array(body.length + bare.length);
+    joined.set(body); joined.set(bare, body.length);
+    const unterminated = new Response(new ReadableStream({ start(c) { c.enqueue(joined); c.close(); } }));
+    assert.equal((await run(unterminated)).text, 'whole', 'a final frame with no trailing blank line still counts');
+  });
+
   it('abort rejects cancelled with the part that streamed, and a signal already aborted sends nothing', async () => {
     const ctl = new AbortController();
     const stream = (signal: AbortSignal | undefined) => new Response(new ReadableStream({
