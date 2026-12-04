@@ -16,13 +16,14 @@ import {
   unshareArtifact,
   updateArtifact,
 } from '../src/application/artifacts.ts';
-import { fsHarness, kvHarness, memoryHarness, PAGE, postgresHarness, supabaseHarness, type Harness } from './helpers.ts';
+import { freshPglite, fsHarness, kvHarness, memoryHarness, PAGE, pgliteHarness, postgresHarness, freshSupabaseDb, supabaseHarness, type Harness } from './helpers.ts';
 
 const adapters: [string, () => Promise<Harness>][] = [
   ['memory', memoryHarness],
   ['fs', fsHarness],
   ['cloudflare-kv', kvHarness],
   ['supabase', supabaseHarness],
+  ['postgres (pglite)', pgliteHarness],
   ...(process.env.ARTIFACTKIT_PG_URL ? ([['postgres', postgresHarness]] as [string, () => Promise<Harness>][]) : []),
 ];
 
@@ -178,9 +179,10 @@ test('capabilities are declared, not assumed', async () => {
 });
 
 /* ── ADR 0005 ports: GrantStore and DocStore ─────────────────────────────
- * Same promise as above: every adapter runs exactly these. The postgres and supabase adapters for
- * both ports are a later slice (ADR 0005, step 5) and are NOT in this list: absence here is the
- * statement that they do not exist yet, not an exemption.
+ * Same promise as above: every adapter runs exactly these. Postgres and Supabase run against PGlite
+ * (real Postgres, no Docker), so the native stores are always in the list; ARTIFACTKIT_PG_URL adds a
+ * server. What differs between adapters is declared in `DocStoreCapabilities` and asserted below, not
+ * excused.
  */
 
 import { createMemoryAdapter } from '../src/adapters/memory/index.ts';
@@ -188,12 +190,28 @@ import { createFsAdapter } from '../src/adapters/fs/index.ts';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createPostgresAdapter, type PgLike } from '../src/adapters/postgres/index.ts';
+import { createSupabaseAdapter } from '../src/adapters/supabase/index.ts';
 import type { DocStore, GrantStore } from '../src/ports/index.ts';
 import type { StoredDoc } from '../src/domain/db/document.ts';
 
 const runtimeAdapters: [string, () => Promise<{ grants: GrantStore; docs: DocStore }>][] = [
   ['memory', async () => createMemoryAdapter()],
   ['fs', async () => createFsAdapter(await mkdtemp(join(tmpdir(), 'artifactkit-rt-')))],
+  ['postgres (pglite)', async () => createPostgresAdapter((await freshPglite()).pool)],
+  ['supabase (pglite)', async () => {
+    return createSupabaseAdapter((await freshSupabaseDb()).client);
+  }],
+  ...(process.env.ARTIFACTKIT_PG_URL
+    ? ([['postgres', async () => {
+        const pg = (await import('pg')) as unknown as { Pool: new (o: { connectionString: string }) => PgLike & { query(t: string): Promise<unknown> } };
+        const pool = new pg.Pool({ connectionString: process.env.ARTIFACTKIT_PG_URL as string });
+        const adapter = createPostgresAdapter(pool);
+        await pool.query(adapter.schema);
+        await pool.query('truncate artifact_grant, artifact_document');
+        return adapter;
+      }]] as [string, () => Promise<{ grants: GrantStore; docs: DocStore }>][])
+    : []),
 ];
 
 const doc = (path: string, version = 1, data: Record<string, unknown> = { n: version }): StoredDoc => ({
@@ -231,8 +249,10 @@ for (const [name, make] of runtimeAdapters) {
   test(`[${name}] DocStore: declares its capabilities and round-trips documents`, async () => {
     const { docs } = await make();
     assert.equal(typeof docs.capabilities.maxDocsPerCollection, 'number');
-    assert.equal(docs.capabilities.nativeQuery, false);
-    assert.equal(docs.capabilities.atomicBatch, false);
+    // Declared, never assumed: a native store must also provide what it claims.
+    assert.equal(typeof docs.capabilities.nativeQuery, 'boolean');
+    assert.equal(Boolean(docs.query), docs.capabilities.nativeQuery, 'nativeQuery means `query` exists');
+    assert.equal(Boolean(docs.batch), docs.capabilities.atomicBatch, 'atomicBatch means `batch` exists');
     assert.equal(await docs.get('art_d', 'tasks/t1'), null);
     assert.equal(await docs.put('art_d', doc('tasks/t1')), true);
     assert.deepEqual((await docs.get('art_d', 'tasks/t1'))?.data, { n: 1 });

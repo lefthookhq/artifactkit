@@ -126,8 +126,8 @@ function assertStoreKeepsDeclaration(deps: Deps, meta: ArtifactMeta): void {
   const declares = Object.keys(meta.capabilities ?? {}).length > 0;
   if (declares && deps.store.capabilities.keepsRuntimeDeclaration !== true) {
     throw unsupported(
-      'This deployment\'s artifact store does not keep runtime capabilities yet (memory, filesystem and Cloudflare KV do; ' +
-        'native Postgres and Supabase adapters are a later slice, see ADR 0005). Publish without `capabilities`, or use a store that does.',
+      'This deployment\'s artifact store does not keep runtime capabilities (memory, filesystem, Cloudflare KV, Postgres and Supabase do; ' +
+        'see ADR 0005). Publish without `capabilities`, or use a store that does.',
       { capabilities: Object.keys(meta.capabilities ?? {}) },
     );
   }
