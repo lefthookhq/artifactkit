@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createPostgresAdapter, type PgLike } from '../src/adapters/postgres/index.ts';
-import { createSupabaseAdapter, SUPABASE_ANALYTICS_SCHEMA_SQL, SUPABASE_COLLABORATION_SCHEMA_SQL, SUPABASE_CORE_RPC_NAMES, SUPABASE_RPC_NAMES, SUPABASE_SCHEMA_SQL } from '../src/adapters/supabase/index.ts';
+import { createSupabaseAdapter, SUPABASE_ANALYTICS_SCHEMA_SQL, SUPABASE_COLLABORATION_SCHEMA_SQL, SUPABASE_CORE_RPC_NAMES, SUPABASE_RPC_NAMES, SUPABASE_SCHEMA_SQL, SUPABASE_UPLOAD_TICKETS_SCHEMA_SQL } from '../src/adapters/supabase/index.ts';
 import { RUNTIME_ENTRY_NAMES, RUNTIME_SCHEMA_VERSION } from '../src/adapters/sql/runtime-schema.ts';
 import { nodeRuntime } from '../src/adapters/runtime/node.ts';
 import { createMemoryAdapter } from '../src/adapters/memory/index.ts';
@@ -631,11 +631,11 @@ test('supabase: the migration constant mirrors the generated schema (no drift be
     assert.match(SUPABASE_SCHEMA_SQL, new RegExp(`grant execute on function public\\.${name}\\(`), `${name} is granted to service_role`);
     assert.match(SUPABASE_SCHEMA_SQL, new RegExp(`revoke all on function public\\.${name}\\(`), `${name} is revoked from public`);
   }
-  // The whole install: native stores, collaboration and analytics define exactly the documented surface, no overlap.
-  const full = SUPABASE_SCHEMA_SQL + SUPABASE_COLLABORATION_SCHEMA_SQL + SUPABASE_ANALYTICS_SCHEMA_SQL;
+  // The whole install: native stores, collaboration, analytics and upload tickets define exactly the documented surface, no overlap.
+  const full = SUPABASE_SCHEMA_SQL + SUPABASE_COLLABORATION_SCHEMA_SQL + SUPABASE_ANALYTICS_SCHEMA_SQL + SUPABASE_UPLOAD_TICKETS_SCHEMA_SQL;
   const all = [...full.matchAll(/create or replace function public\.(artifactkit_\w+)\(/g)].map((m) => m[1]).sort();
   assert.deepEqual(all, [...SUPABASE_RPC_NAMES].sort());
-  assert.equal(new Set(all).size, all.length, 'the three migrations define disjoint functions');
+  assert.equal(new Set(all).size, all.length, 'the four migrations define disjoint functions');
   const used = new Set([...readFileSync(new URL('../src/adapters/sql/rpc-stores.ts', import.meta.url), 'utf8').matchAll(/'(artifactkit_\w+)'/g)].map((m) => m[1]));
   for (const fn of used) assert.ok(RUNTIME_ENTRY_NAMES.includes(fn as never), `${fn} is called by the stores and defined by the schema`);
   assert.equal(RUNTIME_SCHEMA_VERSION, 2);
@@ -682,7 +682,7 @@ test('docs: the postgres rollback block removes exactly what step 5 added and le
   const left = await db.query<{ n: number }>(`select count(*)::int as n from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname like 'artifactkit\\_%'`);
   assert.equal(left.rows[0]!.n, 0, 'every function step 5 added is gone');
   const tables = await db.query<{ t: string }>(`select table_name as t from information_schema.tables where table_schema = 'public' order by 1`);
-  assert.deepEqual(tables.rows.map((r) => r.t), ['artifact_events', 'artifact_meta', 'artifact_share', 'artifact_state', 'artifact_version', 'comment', 'comment_thread']);
+  assert.deepEqual(tables.rows.map((r) => r.t), ['artifact_events', 'artifact_meta', 'artifact_share', 'artifact_state', 'artifact_upload_ticket', 'artifact_version', 'comment', 'comment_thread']);
   const cols = await db.query<{ c: string }>(`select column_name as c from information_schema.columns where table_name = 'artifact_meta'`);
   assert.equal(cols.rows.some((r) => r.c === 'capabilities' || r.c === 'contract'), false);
   // and the previous release's own schema applies cleanly over what is left

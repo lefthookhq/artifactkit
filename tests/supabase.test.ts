@@ -295,7 +295,7 @@ test('permissions: only service_role can call the RPCs or touch the tables; RLS 
     `select c.relname, c.relrowsecurity from pg_class c join pg_namespace n on n.oid = c.relnamespace
       where n.nspname = 'artifactkit' and c.relkind = 'r'`,
   );
-  assert.equal(tables.rows.length, 11, 'five artifact tables, artifact_grant and artifact_document (native stores), state/access/lead (collaboration) and artifact_view (analytics)');
+  assert.equal(tables.rows.length, 12, 'five artifact tables, artifact_grant and artifact_document (native stores), state/access/lead (collaboration), artifact_view (analytics) and artifact_upload_ticket');
   assert.ok(tables.rows.every((t) => t.relrowsecurity), 'RLS enabled on every table');
   for (const role of ['anon', 'authenticated']) {
     const priv = await db.query<{ ok: boolean }>(`select has_table_privilege('${role}', 'artifactkit.artifact_meta', 'select') as ok`);

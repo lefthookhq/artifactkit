@@ -563,7 +563,12 @@ curl -sS -X PUT -H 'content-type: text/html' --data-binary @page.html "<url from
 
 It needs `deps.caps.tickets` (an `UploadTicketLedger`); without one the mint answers `501 unsupported`. The memory
 adapter has one (`adapter.tickets`, or `createMemoryTicketLedger()` for another store), which is atomic **within one
-process**: a multi-instance deployment needs a shared ledger (a Durable Object, or a row with a conditional delete).
+process**: a multi-instance or serverless deployment needs a shared ledger. The Postgres and Supabase adapters ship
+one (`adapter.tickets`): `take` is a single `DELETE ... RETURNING`, so a racing second redemption finds nothing, and
+`put` admits one mint at a time (advisory lock) and sweeps a bounded batch of expired rows, so there is no cron to run.
+Its table comes from the additive migration `UPLOAD_TICKET_SCHEMA_SQL` (Postgres, also part of `adapter.schema`) or
+`SUPABASE_UPLOAD_TICKETS_SCHEMA_SQL` (Supabase), see [native-stores](native-stores.md#the-upload-ticket-ledger).
+Wire it with `caps: { tickets: adapter.tickets }`.
 The ticket is in the URL, so keep it out of logs you share; it is spent after one use either way.
 
 ### CLI
