@@ -37,13 +37,8 @@ artifactkit installed at the previous version changes no existing row and drops 
      `RUNTIME_SCHEMA_SQL` individually) through `psql -f`, your migration tool, or `await pool.query(adapter.schema)`
      at boot. The runtime part adds two tables (`artifact_grant`, `artifact_document`), four helper functions and
      twelve entry points named `artifactkit_*`, in the connection's default schema.
-   - Supabase: `SUPABASE_SCHEMA_SQL` (also `adapter.schema`) in the SQL editor, `supabase db push`, `psql -f`
-     against the direct connection, or the Management API. The service-role key cannot run DDL. It adds two tables
-     to the private `artifactkit` schema, four private helpers there, and twelve new `public.artifactkit_*` RPCs
-     (`SUPABASE_RPC_NAMES` lists all of them). It also replaces `artifactkit_get` and `artifactkit_put` (same
-     signatures) so they read and write the declaration.
-3. **Verify:** `select artifactkit_schema_version();` (Postgres) or `select public.artifactkit_schema_version();`
-   returns `2`.
+   - Supabase: apply `SUPABASE_SCHEMA_SQL` via the SQL editor, `supabase db push`, a direct Postgres connection, or the Management API. This creates the private grant, document and activity tables, and the service-role RPCs for reading and writing them. The aggregate `adapter.schema` also includes the optional collaboration and analytics migrations.
+3. **Verify the installed version.** On Postgres, `select artifactkit_schema_version();` returns `2`. On Supabase, `select public.artifactkit_schema_version();` returns `3`. A v2 Supabase host can keep serving its existing documents during rollout. Its viewer reports `db.live === false` until the v3 cursor is available.
 4. **Deploy the new code.**
 
 Why this order: the new adapter selects the new columns and calls the new functions on its first request. A
@@ -137,6 +132,10 @@ run it). It restores the old `artifactkit_get` and `artifactkit_put`, which the 
 referencing columns you are about to drop. Then:
 
 ```sql rollback-supabase
+drop function if exists public.artifactkit_write_events(text,jsonb,jsonb);
+drop function if exists public.artifactkit_read_events(text,bigint,integer);
+drop function if exists public.artifactkit_append_events(jsonb);
+drop table if exists artifactkit.artifact_events;
 drop function if exists public.artifactkit_doc_query(text, text, jsonb, jsonb, text, text, jsonb, integer);
 drop function if exists public.artifactkit_doc_batch(text, jsonb);
 drop function if exists public.artifactkit_doc_apply(text, jsonb);

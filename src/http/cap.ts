@@ -24,13 +24,14 @@ import { forbidden, invalid } from '../domain/errors.ts';
 import { isLevel, type Level } from '../domain/level/level.ts';
 import type { Principal as DomainPrincipal, ViewerSession } from '../domain/principal.ts';
 import type { Deps } from '../application/artifacts.ts';
-import { getArtifact } from '../application/artifacts.ts';
+import { getArtifactMeta } from '../application/artifacts.ts';
 import { dbActorOf } from '../application/capabilities/db.ts';
 import type { CapabilityService } from '../application/capabilities/service.ts';
 import type { AuthPolicy } from '../mcp/auth.ts';
 import { accessFor } from '../domain/db/rules.ts';
 import { parseSegments } from '../domain/db/path.ts';
 import { readActivity } from './events.ts';
+import { resolveActivity } from '../application/events.ts';
 import { errorResponse, fail, json } from './json.ts';
 
 export interface CapRoutesOptions {
@@ -69,7 +70,7 @@ export function createCapabilityRoutes(options: CapRoutesOptions) {
     let viaLink = false;
     if (shareToken) {
       // The link must belong to THIS artifact and still be the live one, or it is just a string.
-      const { meta } = await getArtifact(deps, artifactId);
+      const meta = await getArtifactMeta(deps, artifactId);
       viaLink = meta.shareToken === shareToken && (await deps.store.resolveShare(shareToken)) === artifactId;
     }
 
@@ -101,16 +102,22 @@ export function createCapabilityRoutes(options: CapRoutesOptions) {
    * ids; a document change is shown only if this viewer could read that path, so another person's
    * private subtree is not even named. The cursor still advances past what was held back.
    */
-  async function viewerActivity(ctx: Awaited<ReturnType<CapabilityService['context']>>, params: URLSearchParams) {
-    const page = await readActivity(deps, ctx.artifactId, params);
+  function viewerActivity(ctx: Awaited<ReturnType<CapabilityService['context']>>, page: Awaited<ReturnType<typeof readActivity>>) {
     const actor = dbActorOf(ctx);
+    if (!page.events.length) return page;
+    const granted = new Set(service.manifest(ctx).map(entry => entry.name));
     const events: unknown[] = [];
     for (const record of page.events as { event: { type: string; path?: string } & Record<string, unknown> }[]) {
       const { type, path } = record.event;
+      if (granted.has('comments') && type.startsWith('comment.')) {
+        // The chrome can re-read the authorized list. No thread identifiers, bodies or authors are needed here.
+        events.push({ ...record, event: { type } });
+        continue;
+      }
       const shown =
         type === 'artifact.published' || type === 'artifact.updated'
           ? true
-          : type === 'artifact.data.changed' && typeof path === 'string'
+          : granted.has('db') && type === 'artifact.data.changed' && typeof path === 'string'
             ? accessFor(actor.rules, parseSegments(path), { id: actor.principalId, level: actor.level }).read
             : false;
       if (!shown) continue;
@@ -127,20 +134,28 @@ export function createCapabilityRoutes(options: CapRoutesOptions) {
       const cap = CAP.exec(path);
       if (cap?.[1]) {
         const artifactId = asArtifactId(cap[1]);
-        const who = await viewerOf(request, artifactId).catch((error) => {
-          throw error;
-        });
         const asLevel = asLevelOf(request);
-        const ctx = await service.context({ artifactId, principal: who.principal, viaLink: who.viaLink, ...(asLevel ? { asLevel } : {}) });
+        const viewerContext = async () => {
+          const who = await viewerOf(request, artifactId);
+          return service.context({ artifactId, principal: who.principal, viaLink: who.viaLink, ...(asLevel ? { asLevel } : {}) });
+        };
+        const ctx = await viewerContext();
 
         if (cap[2] === 'events') {
           if (method !== 'GET') return fail(405, 'method_not_allowed', 'GET only');
-          if (!deps.events) return fail(501, 'unsupported', 'This deployment keeps no event log');
-          return json(await viewerActivity(ctx, new URL(request.url).searchParams));
+          const params = new URL(request.url).searchParams;
+          const reader = await resolveActivity(deps);
+          if (!reader) return fail(501, 'unsupported', 'This deployment keeps no event log');
+          const page = await readActivity(reader, artifactId, params);
+          // A share or grant can be withdrawn while a long poll waits for its answer.
+          return json(viewerActivity(Number(params.get('wait')) > 0 ? await viewerContext() : ctx, page));
         }
         if (!cap[2]) {
           if (method !== 'GET') return fail(405, 'method_not_allowed', 'GET only');
-          return json({ contract: ctx.meta.contract ?? CONTRACT, level: ctx.level, comment: ctx.comment, version: ctx.meta.version, manifest: service.manifest(ctx) });
+          const entries = service.manifest(ctx);
+          const live = entries.some(entry => entry.name === 'db') && Boolean(await resolveActivity(deps));
+          const manifest = entries.map(entry => entry.name === 'db' ? { ...entry, live } : entry);
+          return json({ contract: ctx.meta.contract ?? CONTRACT, level: ctx.level, comment: ctx.comment, version: ctx.meta.version, manifest });
         }
         if (method !== 'POST') return fail(405, 'method_not_allowed', 'POST { op, args }');
         const body = await readBody(request);

@@ -162,7 +162,9 @@ export function createPostgresAdapter(rawPool: PgLike, options: RpcDocStoreOptio
     }
   };
 
+  const events = createPostgresEventLog(pool);
   const store: ArtifactStore = {
+    defaultEventLog: events,
     capabilities: { atomicConditionalWrite: true, consistentListings: true, transactionalBodies: true, keepsRuntimeDeclaration: true },
 
     async get(id) {
@@ -336,7 +338,7 @@ export function createPostgresAdapter(rawPool: PgLike, options: RpcDocStoreOptio
     bodies,
     comments,
     state: createPostgresStateStore(pool),
-    events: createPostgresEventLog(pool),
+    events,
     grants: createRpcGrantStore(callFunction(pool)),
     docs: createRpcDocStore(callFunction(pool), options),
     schema: `${SCHEMA_SQL}\n${STATE_SCHEMA_SQL}\n${EVENTS_SCHEMA_SQL}\n${RUNTIME_SCHEMA_SQL}`,

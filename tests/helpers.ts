@@ -254,7 +254,7 @@ export async function freshSupabaseDb(): Promise<SupabaseDb> {
   sharedSupabaseDb ??= supabaseDb();
   const handle = await sharedSupabaseDb;
   await handle.db.exec(
-    'truncate artifactkit.artifact_meta, artifactkit.artifact_version, artifactkit.artifact_share, artifactkit.comment_thread, artifactkit.comment, artifactkit.artifact_grant, artifactkit.artifact_document cascade',
+    'truncate artifactkit.artifact_events, artifactkit.artifact_meta, artifactkit.artifact_version, artifactkit.artifact_share, artifactkit.comment_thread, artifactkit.comment, artifactkit.artifact_grant, artifactkit.artifact_document cascade',
   );
   return handle;
 }
@@ -263,7 +263,7 @@ export async function supabaseHarness(): Promise<Harness> {
   sharedSupabaseDb ??= supabaseDb();
   const { client, db } = await sharedSupabaseDb;
   await db.exec(
-    'truncate artifactkit.artifact_meta, artifactkit.artifact_version, artifactkit.artifact_share, artifactkit.comment_thread, artifactkit.comment, artifactkit.artifact_grant, artifactkit.artifact_document cascade',
+    'truncate artifactkit.artifact_events, artifactkit.artifact_meta, artifactkit.artifact_version, artifactkit.artifact_share, artifactkit.comment_thread, artifactkit.comment, artifactkit.artifact_grant, artifactkit.artifact_document cascade',
   );
   const adapter = createSupabaseAdapter(client);
   const events = collectingEvents();

@@ -134,7 +134,8 @@ maxDocsPerCollection}`. The shipped adapter is `docStoreOverState(stateStore)` (
 | path length | an encoded path must fit 240 characters (state key cap) | 1,000 bytes |
 | reserved field | `__lease` (the `acquire` bookkeeping; stripped from reads) | |
 
-Differences on the page: `onSnapshot` is fed by the activity cursor (default poll 2 s), not a realtime stream;
+The viewer checks the activity cursor every two seconds by default. When another viewer edits a subscribed document or collection, `onSnapshot` reads the current value with the viewer's credentials. A page can inspect `db.live` and show a Refresh control when the host has no activity cursor. Hosts upgrading from a custom polling interval keep that override until they remove it.
+
 `hasPendingWrites` is always `false` and `fromCache` always `false` (no latency compensation); the per-viewer call
 rate and "scans too many documents" budget are not modelled beyond the collection cap; at most 64 subscriptions per
 view (the 65th is `resource_exhausted`).

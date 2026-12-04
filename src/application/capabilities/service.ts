@@ -16,7 +16,6 @@
  *  4. The module decides the per-operation rules.
  */
 
-import type { ArtifactMeta } from '../../domain/artifact/artifact.ts';
 import { asArtifactId } from '../../domain/artifact/artifact.ts';
 import { describeCapability, declarationOf, listCapabilities } from '../../domain/capability/registry.ts';
 import { forbidden, invalid, notFound } from '../../domain/errors.ts';
@@ -24,7 +23,7 @@ import { levelFor as levelFromAccess, readAccess } from '../../domain/access.ts'
 import { levelFor as levelFromGrants } from '../../domain/grant/grant.ts';
 import { atLeast, levelRank, maxLevel, narrowLevel, type Level } from '../../domain/level/level.ts';
 import type { Principal } from '../../domain/principal.ts';
-import { getArtifact, type Deps } from '../artifacts.ts';
+import { getArtifactMeta, type Deps } from '../artifacts.ts';
 import { createDbService, type DbService } from '../db.ts';
 import { artifactModule } from './artifact.ts';
 import { commentsModule } from './comments.ts';
@@ -90,7 +89,7 @@ export function createCapabilityService(deps: Deps, options: CapabilityServiceOp
 
     async context({ artifactId, principal, viaLink = false, asLevel }) {
       const id = asArtifactId(artifactId);
-      const { meta } = await getArtifact(deps, id);
+      const meta = await getArtifactMeta(deps, id);
       const grants = (await deps.caps?.grants?.list(id)) ?? [];
       const stored = await deps.access?.get(id);
 
@@ -121,7 +120,7 @@ export function createCapabilityService(deps: Deps, options: CapabilityServiceOp
       return {
         deps,
         artifactId: id,
-        meta: meta as ArtifactMeta,
+        meta,
         principal,
         level,
         comment: comment && (!narrowed || atLeast(level, 'interact')),

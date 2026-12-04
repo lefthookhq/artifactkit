@@ -2,7 +2,7 @@ import { bindAnchor } from '../domain/anchor/binding.ts';
 import type { ThreadView } from '../application/comments.ts';
 import { createCommentHost } from './comment-host.ts';
 import type { CommentAnchor } from './comment-protocol.ts';
-import type { CommentClient } from './comment-client.ts';
+import { CommentRequestError, type CommentClient } from './comment-client.ts';
 import { COMMENT_VIEWER_CSS } from './comment-styles.ts';
 
 export const COMMENT_EXPERIENCES = {
@@ -164,7 +164,11 @@ export function mountCommentViewer(options: CommentViewerOptions) {
   async function refresh() {
     const request = ++generation;
     try { const next = await options.client.list(); if (!alive || request !== generation) return; threads = next; error = ''; }
-    catch (e) { if (alive && request === generation) error = e instanceof Error ? e.message : 'Could not load comments. Try Refresh.'; }
+    catch (e) {
+      if (!alive || request !== generation) return;
+      if (e instanceof CommentRequestError && [401, 403, 404].includes(e.status)) threads = [];
+      error = e instanceof Error ? e.message : 'Could not load comments. Try Refresh.';
+    }
     finally { if (alive && request === generation) { loading = false; renderThreads(); } }
   }
   async function mutate(task: () => Promise<unknown>, after?: () => void) {

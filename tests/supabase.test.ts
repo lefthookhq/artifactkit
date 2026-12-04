@@ -9,7 +9,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createSupabaseAdapter, SUPABASE_RPC_NAMES, SUPABASE_SCHEMA_SQL } from '../src/adapters/supabase/index.ts';
-import { nodeRuntime } from '../src/adapters/runtime/node.ts';
+import { createDbService } from '../src/application/db.ts';
+import { createEventService } from '../src/application/events.ts';
+import { createStateService } from '../src/application/state.ts';
+import { openThread } from '../src/application/comments.ts';
+import { collectingEvents, nodeRuntime, systemClock } from '../src/adapters/runtime/node.ts';
 import { getArtifact, publishArtifact, serveArtifact, shareArtifact, unshareArtifact, updateArtifact, deleteArtifact } from '../src/application/artifacts.ts';
 import type { ArtifactStore } from '../src/ports/index.ts';
 import type { ArtifactMeta } from '../src/domain/artifact/artifact.ts';
@@ -275,6 +279,14 @@ test('permissions: only service_role can call the RPCs or touch the tables; RLS 
     assert.match(denied.error?.message ?? '', /permission denied/i, `${role} must not execute artifactkit_get`);
     const writeDenied = await asRole(role).rpc('artifactkit_remove', { p_id: 'art_x' });
     assert.match(writeDenied.error?.message ?? '', /permission denied/i);
+    for (const [fn, args] of [
+      ['artifactkit_append_events', { p_records: [] }],
+      ['artifactkit_read_events', { p_artifact_id: null, p_after: 0, p_limit: 10 }],
+      ['artifactkit_write_events', { p_write: 'artifactkit_put_thread', p_args: {}, p_events: [] }],
+    ] as const) {
+      const res = await asRole(role).rpc(fn, args);
+      assert.match(res.error?.message ?? '', /permission denied/i, `${role} must not execute ${fn}`);
+    }
   }
   const allowed = await asRole('service_role').rpc('artifactkit_get', { p_id: 'art_none' });
   assert.equal(allowed.error, null);
@@ -295,7 +307,7 @@ test('permissions: only service_role can call the RPCs or touch the tables; RLS 
     `select c.relname, c.relrowsecurity from pg_class c join pg_namespace n on n.oid = c.relnamespace
       where n.nspname = 'artifactkit' and c.relkind = 'r'`,
   );
-  assert.equal(tables.rows.length, 11, 'five artifact tables, artifact_grant and artifact_document (native stores), state/access/lead (collaboration) and artifact_view (analytics)');
+  assert.equal(tables.rows.length, 12, 'activity log, five artifact tables, artifact_grant and artifact_document (native stores), state/access/lead (collaboration) and artifact_view (analytics)');
   assert.ok(tables.rows.every((t) => t.relrowsecurity), 'RLS enabled on every table');
   for (const role of ['anon', 'authenticated']) {
     const priv = await db.query<{ ok: boolean }>(`select has_table_privilege('${role}', 'artifactkit.artifact_meta', 'select') as ok`);
@@ -316,4 +328,101 @@ test('the adapter needs no SDK: it imports nothing from @supabase and sends no S
   const source = readFileSync(new URL('../src/adapters/supabase/index.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /^import .*@supabase/m);
   assert.doesNotMatch(source, /\.from\(|\.query\(/);
+});
+
+test('Supabase records domain writes once, in order, with separate telemetry and cross-instance cursor reads', async () => {
+  const { client } = await ready;
+  const a = createSupabaseAdapter(client);
+  const b = createSupabaseAdapter(client);
+  const telemetry = collectingEvents();
+  const reader = createEventService({ log: b.events, clock: systemClock, downstream: telemetry });
+  const runtime = nodeRuntime({ secret: 'test-secret-value-0123456789', events: reader });
+  const host = { ...a, runtime };
+  const { meta } = await publishArtifact(host, { owner: 'owner', title: 'Event checks', html: PAGE });
+  const data = createDbService({ docs: a.docs, clock: runtime, events: reader });
+  const actor = { artifactId: meta.id, principalId: 'owner', level: 'owner' as const, rules: [] };
+  await data.batch(actor, [{ op: 'set', path: 'cards/one', data: { private: 'do not copy into events' } },
+    { op: 'set', path: 'cards/two', data: { count: 3 } }]);
+  await data.delete(actor, 'cards/one');
+  await data.delete(actor, 'cards/one'); // no row, no event
+  const state = createStateService({ state: a.state, clock: runtime, events: reader });
+  const input = { artifactId: meta.id, scope: { kind: 'personal' as const, principal: 'owner' }, key: 'key', principal: 'owner', artifactShared: false };
+  await state.write({ ...input, value: 'secret', expectRev: null });
+  await assert.rejects(state.write({ ...input, value: 'loser', expectRev: null }), /changed/);
+  assert.equal(await state.remove(input), true);
+  assert.equal(await state.remove(input), false);
+  await openThread(host, { artifactId: meta.id, anchorId: null, anchorText: null, version: 1, authorId: 'owner', authorName: 'Owner', body: 'private comment' });
+  const shared = await shareArtifact(host, { id: meta.id, by: 'owner' });
+  await unshareArtifact(host, { id: meta.id, by: 'owner' });
+  const page = await b.events.since({ artifactId: meta.id, after: 0, limit: 100 });
+  assert.deepEqual(page.events.map(r => r.event.type), [
+    'artifact.published', 'artifact.data.changed', 'artifact.data.changed', 'artifact.data.changed',
+    'artifact.state.changed', 'artifact.state.changed', 'comment.thread.created', 'artifact.shared', 'artifact.unshared',
+  ]);
+  assert.deepEqual(page.events.map(r => r.event), telemetry.seen);
+  assert.doesNotMatch(JSON.stringify(page.events), /do not copy|private comment|secret/);
+  assert.equal(JSON.stringify(page.events).includes(shared.token), false);
+  assert.ok(page.events.every((r, i) => i === 0 || r.seq > page.events[i - 1]!.seq));
+  assert.deepEqual(await b.events.since(meta.id, page.cursor, 10), []);
+  assert.equal(await b.store.resolveShare(shared.token), null);
+});
+
+test('failed outbox insertion rolls back document batches, comments, state and share revocation', async () => {
+  const { db, client } = await ready;
+  const a = createSupabaseAdapter(client);
+  const runtime = nodeRuntime({ secret: 'test-secret-value-0123456789' });
+  const host = { ...a, runtime };
+  const { meta } = await publishArtifact(host, { owner: 'owner', title: 'Rollback', html: PAGE });
+  const shared = await shareArtifact(host, { id: meta.id, by: 'owner' });
+  const initial = await a.events.sinceAll(0, 500);
+  // Fail an insert after the mutation RPC has run, without invalidating preexisting rows.
+  await db.exec('alter table artifactkit.artifact_events add constraint test_outbox_unavailable check (false) not valid');
+  try {
+    const data = createDbService({ docs: a.docs, clock: runtime });
+    const actor = { artifactId: meta.id, principalId: 'owner', level: 'owner' as const, rules: [] };
+    await assert.rejects(data.batch(actor, [{ op: 'set', path: 'cards/x', data: {} }, { op: 'set', path: 'cards/y', data: {} }]), /test_outbox_unavailable/);
+    assert.equal(await a.docs.count(meta.id), 0);
+    const state = createStateService({ state: a.state, clock: runtime });
+    const input = { artifactId: meta.id, scope: { kind: 'shared' as const }, key: 'key', principal: 'owner', artifactShared: true };
+    await assert.rejects(state.write({ ...input, value: 'value' }), /test_outbox_unavailable/);
+    assert.equal(await state.read(input), null);
+    await assert.rejects(openThread(host, { artifactId: meta.id, version: 1, anchorId: null, anchorText: null, authorId: 'owner', authorName: 'Owner', body: 'review' }), /test_outbox_unavailable/);
+    assert.deepEqual(await a.comments.listThreads(meta.id), []);
+    await assert.rejects(unshareArtifact(host, { id: meta.id, by: 'owner' }), /test_outbox_unavailable/);
+    assert.equal((await a.store.get(meta.id))?.shareToken, shared.token);
+    assert.equal(await a.store.resolveShare(shared.token), meta.id);
+    assert.deepEqual(await a.events.sinceAll(0, 500), initial);
+  } finally {
+    await db.exec('alter table artifactkit.artifact_events drop constraint test_outbox_unavailable');
+  }
+});
+
+test('two concurrent share rotations commit one link and one cursor record', async () => {
+  const { client } = await ready;
+  const a = createSupabaseAdapter(client);
+  const base = { ...a, runtime: nodeRuntime({ secret: 'test-secret-value-0123456789' }) };
+  const { meta } = await publishArtifact(base, { owner: 'owner', title: 'Rotate', html: PAGE });
+  const original = await shareArtifact(base, { id: meta.id, by: 'owner' });
+  const before = await a.events.since({ artifactId: meta.id, after: 0 });
+  let writers = 0;
+  let release!: () => void;
+  const bothReady = new Promise<void>((resolve) => { release = resolve; });
+  const host = { ...base, store: { ...a.store,
+    async putWithBodies(...args: Parameters<NonNullable<ArtifactStore['putWithBodies']>>) {
+      if (++writers === 2) release();
+      await bothReady;
+      return a.store.putWithBodies!(...args);
+    },
+  } };
+  const rotate = () => shareArtifact(host, { id: meta.id, by: 'owner', rotate: true });
+  const settled = await Promise.allSettled([rotate(), rotate()]);
+  const winners = settled.filter((op) => op.status === 'fulfilled');
+  assert.equal(winners.length, 1);
+  const loser = settled.find(op => op.status === 'rejected');
+  assert.equal(loser?.reason.code, 'conflict');
+  const token = winners[0]!.value.token;
+  assert.equal((await a.store.get(meta.id))?.shareToken, token);
+  assert.equal(await a.store.resolveShare(token), meta.id);
+  assert.equal(await a.store.resolveShare(original.token), null);
+  assert.equal((await a.events.since(meta.id, before.cursor, 20)).length, 1);
 });

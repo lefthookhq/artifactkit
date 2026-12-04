@@ -53,7 +53,7 @@ export interface ActivityWatcherOptions {
 
 export interface ActivityWatcher {
   /** Listen to every record. Returns the stop function. */
-  on(listener: (record: ActivityRecord) => void): () => void;
+  on(listener: (record: ActivityRecord) => void, onError?: (error: ActivityError) => void): () => void;
   /** Whether the last poll worked. An empty answer and a refused one are different things. */
   state(): ActivityState;
   /** One poll; the interval just calls this. Exposed so tests and SSE bridges can drive it. */
@@ -64,6 +64,7 @@ export interface ActivityWatcher {
 
 export function createActivityWatcher(options: ActivityWatcherOptions): ActivityWatcher {
   const listeners = new Set<(record: ActivityRecord) => void>();
+  const errorListeners = new Set<(error: ActivityError) => void>();
   let cursor = options.after ?? 0;
   let timer: ReturnType<typeof setInterval> | undefined;
   let busy = false;
@@ -80,6 +81,7 @@ export function createActivityWatcher(options: ActivityWatcherOptions): Activity
     };
     const changed = !failing || failing.code !== next.code || failing.status !== next.status;
     failing = next;
+    for (const listener of errorListeners) listener(next);
     if (changed) options.onError?.(next);
   };
 
@@ -119,9 +121,13 @@ export function createActivityWatcher(options: ActivityWatcherOptions): Activity
   };
 
   return {
-    on(listener) {
+    on(listener, onError) {
       listeners.add(listener);
-      return () => listeners.delete(listener);
+      if (onError) errorListeners.add(onError);
+      return () => {
+        listeners.delete(listener);
+        if (onError) errorListeners.delete(onError);
+      };
     },
     state: () => (failing ? { status: 'error', error: failing } : { status: 'ok' }),
     tick,

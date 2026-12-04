@@ -48,8 +48,8 @@ async function send(options: HttpProviderOptions, url: string, init: RequestInit
 }
 
 /** What this viewer can run, from the server: the chrome hands it to the capability host as the manifest. */
-export async function fetchManifest(options: HttpProviderOptions): Promise<{ name: string; chromeOnly: boolean; config: Record<string, unknown> }[]> {
-  const body = (await send(options, base(options), { method: 'GET' })) as { manifest?: { name: string; chromeOnly: boolean; config: Record<string, unknown> }[] };
+export async function fetchManifest(options: HttpProviderOptions): Promise<{ name: string; chromeOnly: boolean; live?: boolean; config: Record<string, unknown> }[]> {
+  const body = (await send(options, base(options), { method: 'GET' })) as { manifest?: { name: string; chromeOnly: boolean; live?: boolean; config: Record<string, unknown> }[] };
   return body.manifest ?? [];
 }
 

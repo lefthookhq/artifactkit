@@ -18,6 +18,7 @@
 import {
   deleteArtifact,
   getArtifact,
+  getArtifactMeta,
   listArtifacts,
   publishArtifact,
   shareArtifact,
@@ -32,6 +33,7 @@ import { DomainError } from '../domain/errors.ts';
 import type { AuthPolicy, AuthContext, Principal } from '../mcp/auth.ts';
 import { createCapabilityService, type CapabilityServiceOptions } from '../application/capabilities/service.ts';
 import { createCapabilityRoutes, isCapabilityPath, unversioned } from './cap.ts';
+import { resolveActivity, withDefaultActivity } from '../application/events.ts';
 import { readActivity } from './events.ts';
 import { errorResponse, fail, json } from './json.ts';
 import { buildDocument } from './openapi.ts';
@@ -88,7 +90,8 @@ const ROUTES = [
 ] as const;
 
 export function createApiHandler(options: ApiOptions): ApiHandler {
-  const { deps, auth } = options;
+  const deps = withDefaultActivity(options.deps);
+  const { auth } = options;
   const base = (options.baseUrl ?? '').replace(/\/$/, '');
   const capabilityRoutes = createCapabilityRoutes({ deps, auth, service: createCapabilityService(deps, options.capabilities) });
 
@@ -219,10 +222,12 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
       const eventsRoute = /^\/api\/artifacts\/([^/]+)\/events$/.exec(path);
       if (eventsRoute?.[1]) {
         if (method !== 'GET') return fail(405, 'method_not_allowed', 'GET only');
-        if (!deps.events) return fail(501, 'unsupported', 'This deployment keeps no event log');
+        const reader = await resolveActivity(deps);
+        if (!reader) return fail(501, 'unsupported', 'This deployment keeps no event log');
         const id = asArtifactId(eventsRoute[1]);
-        await getArtifact(deps, id);
-        const result = await readActivity(deps, id, url.searchParams);
+        const meta = await getArtifactMeta(deps, id);
+        if (meta.owner !== principal.id) return fail(403, 'forbidden', 'That artifact belongs to someone else');
+        const result = await readActivity(reader, id, url.searchParams);
         return json({ events: result.events, cursor: result.cursor });
       }
 

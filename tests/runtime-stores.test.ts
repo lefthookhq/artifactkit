@@ -11,7 +11,8 @@ import { readFileSync } from 'node:fs';
 import { createPostgresAdapter, type PgLike } from '../src/adapters/postgres/index.ts';
 import { createSupabaseAdapter, SUPABASE_ANALYTICS_SCHEMA_SQL, SUPABASE_COLLABORATION_SCHEMA_SQL, SUPABASE_CORE_RPC_NAMES, SUPABASE_RPC_NAMES, SUPABASE_SCHEMA_SQL } from '../src/adapters/supabase/index.ts';
 import { RUNTIME_ENTRY_NAMES, RUNTIME_SCHEMA_VERSION } from '../src/adapters/sql/runtime-schema.ts';
-import { nodeRuntime } from '../src/adapters/runtime/node.ts';
+import { collectingEvents, nodeRuntime, systemClock } from '../src/adapters/runtime/node.ts';
+import { createEventService, resolveActivity } from '../src/application/events.ts';
 import { createMemoryAdapter } from '../src/adapters/memory/index.ts';
 import { getArtifact, publishArtifact, shareArtifact, unshareArtifact, updateArtifact, type Deps } from '../src/application/artifacts.ts';
 import { createDbService } from '../src/application/db.ts';
@@ -554,6 +555,68 @@ test('supabase: an adapter newer than the installed schema refuses to drop a dec
   await publishArtifact(deps, { title: 'Plain', html: PAGE, owner: 'sean' });
 });
 
+test('explicit activity on legacy Supabase keeps writes and telemetry, and distinguishes a provider outage', async () => {
+  const db = await supabaseV1();
+  try {
+    const client = rpcClient(db, 'service_role');
+    let offline = false;
+    const adapter = createSupabaseAdapter({
+      async rpc(fn, args) {
+        if (offline) return { data: null, error: { code: '08006', message: 'connection lost' } };
+        assert.notEqual(fn, 'artifactkit_append_events', 'a known legacy schema has no append RPC');
+        return client.rpc(fn, args);
+      },
+    });
+    const downstream = collectingEvents();
+    const events = createEventService({ log: adapter.events, clock: systemClock, downstream });
+    const deps = { ...adapter, events, runtime: nodeRuntime({ secret: 'test-secret-value-0123456789', events }) };
+    const page = { title: 'Legacy', html: PAGE, owner: 'owner' };
+    const first = await publishArtifact(deps, page);
+    assert.equal((await getArtifact(deps, first.meta.id)).meta.title, page.title);
+    assert.equal(await resolveActivity(deps), undefined);
+    await assert.rejects(events.since({ artifactId: first.meta.id, after: 0 }), /does not support live activity/);
+
+    // The native-store schema is installed but the v3 event log is absent.
+    await db.exec(SUPABASE_SCHEMA_SQL);
+    await db.exec(`create or replace function public.artifactkit_schema_version() returns integer language sql
+      stable security invoker set search_path = '' as 'select 2';
+      drop function public.artifactkit_append_events(jsonb);`);
+    await updateArtifact(deps, { id: first.meta.id, expectedVersion: 1, by: 'owner', title: 'v2' });
+    assert.equal((await getArtifact(deps, first.meta.id)).meta.title, 'v2');
+    assert.equal(await resolveActivity(deps), undefined);
+    assert.deepEqual(downstream.seen.map(e => e.type), ['artifact.published', 'artifact.updated']);
+
+    offline = true;
+    await assert.rejects(events.publish([{ type: 'artifact.shared', id: first.meta.id, by: 'owner' }]), /connection lost/);
+    await assert.rejects(resolveActivity(deps), /connection lost/);
+    assert.equal(downstream.seen.length, 2);
+  } finally {
+    await db.close();
+  }
+});
+
+test('a running Supabase adapter discovers a new activity migration and propagates provider outages', async () => {
+  const db = await supabaseV1();
+  try {
+    const client = rpcClient(db, 'service_role');
+    let calls = 0;
+    const adapter = createSupabaseAdapter({
+      async rpc(fn, args) {
+        if (fn === 'artifactkit_schema_version' && ++calls === 1) return { data: null, error: { code: '08006', message: 'connection lost' } };
+        return client.rpc(fn, args);
+      },
+    });
+    await assert.rejects(adapter.events.available(), /connection lost/);
+    assert.equal(await adapter.events.available(), false);
+    await db.exec(SUPABASE_SCHEMA_SQL);
+    assert.equal(await adapter.events.available(), true);
+    assert.equal(await adapter.store.mutationLog!(), adapter.events);
+    assert.equal(calls, 3, 'only the successful modern schema probe may be cached');
+  } finally {
+    await db.close();
+  }
+});
+
 /** The RPC surface under one role, as PostgREST does it (see tests/helpers.ts). */
 function rpcClient(db: import('@electric-sql/pglite').PGlite, role: string) {
   return {
@@ -589,7 +652,7 @@ test('supabase: the new entry points are SECURITY INVOKER, pinned, service_role-
     assert.match(denied.error?.message ?? '', /permission denied/i);
   }
   const ok = await asRole('service_role').rpc('artifactkit_schema_version', {});
-  assert.equal(ok.data, RUNTIME_SCHEMA_VERSION);
+  assert.equal(ok.data, 3);
 
   // helpers are private: in the artifactkit schema, not callable by API roles, and not in public
   const helpers = await db.query<{ proname: string; prosecdef: boolean; cfg: string[] | null }>(
@@ -700,7 +763,7 @@ test('docs: the supabase rollback block, after the previous schema is restored, 
   await db.exec(fixture('schema-v1-supabase.sql')); // step 1 of the documented rollback: restore get/put
   await db.exec(rollbackBlock('rollback-supabase'));
   const fns = await db.query<{ proname: string }>(`select p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname in ('public', 'artifactkit') and (p.proname like 'artifactkit\\_%' or p.proname like 'doc\\_%')`);
-  assert.deepEqual(fns.rows.map((r) => r.proname).sort(), SUPABASE_CORE_RPC_NAMES.filter((n) => !RUNTIME_ENTRY_NAMES.includes(n as never)).sort());
+  assert.deepEqual(fns.rows.map((r) => r.proname).sort(), SUPABASE_CORE_RPC_NAMES.filter((n) => !RUNTIME_ENTRY_NAMES.includes(n as never) && !['artifactkit_append_events', 'artifactkit_read_events', 'artifactkit_write_events'].includes(n)).sort());
   const tables = await db.query<{ t: string }>(`select table_name as t from information_schema.tables where table_schema = 'artifactkit' order by 1`);
   assert.equal(tables.rows.length, 5);
   const client = rpcClient(db, 'service_role');
