@@ -125,6 +125,10 @@
       "types": "./dist/application/state.d.ts",
       "default": "./dist/application/state.js"
     },
+    "./application/access": {
+      "types": "./dist/application/access.d.ts",
+      "default": "./dist/application/access.js"
+    },
     "./domain/access": {
       "types": "./dist/domain/access.d.ts",
       "default": "./dist/domain/access.js"

@@ -1,6 +1,13 @@
 # Optional component targeting
 
-The `artifactkit/browser/comments` module is optional. It discovers commentable HTML blocks,
+> Naming: `browser/comments` also exports the host-injected picker protocol (`comments: true`), whose
+> `CommentAnchor` / `isCommentAnchor` are lean (id, kind, text). This artifact-side bridge's geometry-bearing
+> anchor is exported as `ComponentAnchor` / `isComponentAnchor`; `isCommentMessage`, `CommentMessage`,
+> `CommentPoint`, `commentAnchorId`, `installCommentBridge` and `bindAnchor` keep their names. The two
+> protocols share the `artifactkit.comments` channel but use distinct message shapes (`select`/`anchors`/`cancel`
+> versus the picker's versioned `ready`/`anchors`/`selected`/`cancelled`).
+
+The `@artifactkitdev/core/browser/comments` module is optional. It discovers commentable HTML blocks,
 reports ephemeral geometry and selection intent, and accepts parent-only mode/focus/rescan commands.
 It does not store comments, make network requests, or know about users or deployment branding.
 

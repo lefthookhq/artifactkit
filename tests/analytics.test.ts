@@ -66,3 +66,14 @@ test('Supabase analytics are durable and idempotent, count comments live, and re
   assert.equal((await db.query<{n:number}>('select count(*)::int n from artifactkit.artifact_view')).rows[0]?.n,0);
  }finally{await db.close()}
 });
+test('analytics and the comment picker compose: the injected /v page still sets the browser cookie and counts one view', async () => {
+ const a=createMemoryAdapter();const deps={store:a.store,bodies:a.bodies,comments:a.comments,analytics:a.analytics,runtime:nodeRuntime({secret:'analytics-test-secret'})};
+ const {meta}=await publishArtifact(deps,{owner:'owner',title:'Composed',html:PAGE});
+ const {token}=await shareArtifact(deps,{id:meta.id,by:'owner'});
+ const handler=createArtifactHandler({deps,artifactsHost:'artifacts.test',frameAncestors:[],nowSeconds:()=>0,comments:true});
+ const view=await mintViewToken(deps,{id:meta.id,exp:9999999999,share:{token,accessRev:null,visitId:'visit-compose',viewerKey:'viewer-compose'}});
+ const response=await handler(new Request(`https://artifacts.test/v/${meta.id}?t=${encodeURIComponent(view)}`,{headers:{host:'artifacts.test'}}));
+ assert.equal(response.status,200);
+ assert.match(await response.text(),/artifactkit\.comments/);
+ assert.equal((await a.analytics.summaries([meta.id]))[meta.id]?.views,1);
+});

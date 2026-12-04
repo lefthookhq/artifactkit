@@ -9,6 +9,6 @@ export * from './comment-styles.ts';
 // Component* names instead of shadowing `CommentAnchor`/`isCommentAnchor`.
 export {
   bindAnchor, commentAnchorId, installCommentBridge, isCommentMessage,
-  type CommentMessage, type ThreadAnchor,
+  type CommentMessage, type CommentPoint, type ThreadAnchor,
   type CommentAnchor as ComponentAnchor, isCommentAnchor as isComponentAnchor,
 } from './component-bridge.ts';
