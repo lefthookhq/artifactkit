@@ -3,7 +3,10 @@
  * surface carried it (the chrome over HTTP, a test, a future RPC).
  *
  * Order of checks, and why:
- *  1. Resolve the viewer's LEVEL from the owner, the grants and how they arrived. No level, no access.
+ *  1. Resolve the viewer's LEVEL and `comment` permission. An artifact with collaboration access settings
+ *     is judged by them alone for the link and named emails (ADR 0006, one source of truth), plus any
+ *     per-person grants; one without is judged by the owner, the grants and how they arrived (ADR 0007).
+ *     No level, no access.
  *  2. Resolve the capability by name or alias. Unknown names are not an error for `manifest` (they are
  *     simply absent), but a direct call to one is `not_found`.
  *  3. The capability must be declared (or always served), served by this kit, wired, and its minimum
@@ -17,8 +20,9 @@ import type { ArtifactMeta } from '../../domain/artifact/artifact.ts';
 import { asArtifactId } from '../../domain/artifact/artifact.ts';
 import { describeCapability, declarationOf, listCapabilities } from '../../domain/capability/registry.ts';
 import { forbidden, invalid, notFound } from '../../domain/errors.ts';
-import { levelFor } from '../../domain/grant/grant.ts';
-import { atLeast, narrowLevel, type Level } from '../../domain/level/level.ts';
+import { levelFor as levelFromAccess, readAccess } from '../../domain/access.ts';
+import { levelFor as levelFromGrants } from '../../domain/grant/grant.ts';
+import { atLeast, levelRank, maxLevel, narrowLevel, type Level } from '../../domain/level/level.ts';
 import type { Principal } from '../../domain/principal.ts';
 import { getArtifact, type Deps } from '../artifacts.ts';
 import { createDbService, type DbService } from '../db.ts';
@@ -88,14 +92,39 @@ export function createCapabilityService(deps: Deps, options: CapabilityServiceOp
       const id = asArtifactId(artifactId);
       const { meta } = await getArtifact(deps, id);
       const grants = (await deps.caps?.grants?.list(id)) ?? [];
-      const found = levelFor({ owner: meta.owner, principal, viaLink, grants });
+      const stored = await deps.access?.get(id);
+
+      let found: Level | null;
+      let comment: boolean;
+      if (stored) {
+        // Settings are the source of truth for the link and named emails. A principal-id grant is the one
+        // thing they cannot express, so it still counts, and a principal is identified by definition.
+        const decision = levelFromAccess({
+          owner: meta.owner,
+          validLink: viaLink,
+          identity: { ...(principal ? { id: principal.id } : {}), ...(principal?.email ? { verifiedEmail: principal.email } : {}) },
+          settings: readAccess(stored.settings),
+        });
+        const personal = levelFromGrants({ owner: meta.owner, principal, viaLink: false, grants: grants.filter((g) => g.subject.kind === 'principal') });
+        found = maxLevel([decision.level, personal].filter((l): l is Level => l !== null));
+        comment = decision.comment || personal !== null;
+      } else {
+        found = levelFromGrants({ owner: meta.owner, principal, viaLink, grants });
+        // No settings, no collaboration policy: anyone signed in who may view could always comment.
+        comment = found !== null && principal !== null;
+      }
       if (found === null) throw forbidden('You do not have access to this artifact', { id });
+      const level = narrowLevel(found, asLevel);
+      // `as_level` only narrows. A narrowed reader below `interact` is the plainest reader of that level, so it
+      // loses `comment` (a tester sees the least a person at that level can do); it never gains one.
+      const narrowed = levelRank(level) < levelRank(found);
       return {
         deps,
         artifactId: id,
         meta: meta as ArtifactMeta,
         principal,
-        level: narrowLevel(found, asLevel),
+        level,
+        comment: comment && (!narrowed || atLeast(level, 'interact')),
         viaLink,
         declared: declarationOf(meta).capabilities,
       };

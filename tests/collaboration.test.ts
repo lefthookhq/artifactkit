@@ -12,7 +12,7 @@ test('Supabase collaboration: state CAS, access CAS, lead consent, revocation an
  const { client, db, asRole } = await supabaseDb();
  try {
   const adapter = createSupabaseAdapter(client);
-  const deps = { ...adapter, runtime: nodeRuntime({ secret: 'collaboration-secret-for-tests' }) };
+ const deps = { ...adapter, verifiesVisitors: true, runtime: nodeRuntime({ secret: 'collaboration-secret-for-tests' }) };
   const { meta } = await publishArtifact(deps, { owner: 'owner', title: 'Check', html: PAGE });
   const state = createStateService({ state: adapter.state, clock: deps.runtime });
   const input = { artifactId: meta.id, scope: { kind: 'personal' as const, principal: 'owner' }, key: 'count', principal: 'owner', artifactShared: false };

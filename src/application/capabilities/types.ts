@@ -22,6 +22,12 @@ export interface ViewerContext {
   /** Null for an anonymous share-link visitor. */
   readonly principal: Principal | null;
   readonly level: Level;
+  /**
+   * The `comment` permission (ADR 0006): orthogonal to the level, so a commenter holds `view` and may
+   * still add to the conversation. True for the owner and every role from commenter up; a plain viewer
+   * only when the artifact's `verifiedEmailComments` is on and the reader's email is verified.
+   */
+  readonly comment: boolean;
   readonly viaLink: boolean;
   readonly declared: DeclaredCapabilities;
 }

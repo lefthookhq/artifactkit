@@ -10,7 +10,7 @@
  * Not served: `sendToClaude`/`onSendToClaude` (there is no Claude in this runtime) and `delete`.
  */
 
-import { invalid, unsupported } from '../../domain/errors.ts';
+import { forbidden, invalid, unsupported } from '../../domain/errors.ts';
 import { listThreads, openThread, replyToThread, setThreadStatus } from '../comments.ts';
 import type { CapabilityModule } from './types.ts';
 
@@ -36,6 +36,9 @@ export const commentsModule: CapabilityModule = {
         if (composerOnly) throw invalid('This page holds composer_only: it may open the composer, not write comments itself');
         const principal = ctx.principal;
         if (!principal) throw invalid('Commenting needs a signed-in viewer');
+        // ADR 0006: seeing the page is not the right to add to it. A plain viewer comments only where the
+        // owner turned on verified-email comments and the reader's email is verified.
+        if (!ctx.comment) throw forbidden('Your access to this artifact does not include commenting');
         if (op === 'create') {
           const anchor = (args.anchor ?? {}) as { path?: unknown };
           if (typeof args.text !== 'string' || args.text.trim() === '') throw invalid('A comment needs text');

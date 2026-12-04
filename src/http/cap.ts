@@ -105,7 +105,7 @@ export function createCapabilityRoutes(options: CapRoutesOptions) {
 
         if (!cap[2]) {
           if (method !== 'GET') return fail(405, 'method_not_allowed', 'GET only');
-          return json({ contract: ctx.meta.contract ?? CONTRACT, level: ctx.level, version: ctx.meta.version, manifest: service.manifest(ctx) });
+          return json({ contract: ctx.meta.contract ?? CONTRACT, level: ctx.level, comment: ctx.comment, version: ctx.meta.version, manifest: service.manifest(ctx) });
         }
         if (method !== 'POST') return fail(405, 'method_not_allowed', 'POST { op, args }');
         const body = await readBody(request);

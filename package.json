@@ -141,6 +141,10 @@
       "types": "./dist/adapters/mcp/index.d.ts",
       "default": "./dist/adapters/mcp/index.js"
     },
+    "./adapters/grants": {
+      "types": "./dist/adapters/grants/index.d.ts",
+      "default": "./dist/adapters/grants/index.js"
+    },
     "./adapters/docstore": {
       "types": "./dist/adapters/docstore/index.d.ts",
       "default": "./dist/adapters/docstore/index.js"

@@ -27,10 +27,39 @@ With the variable unset it prints `SKIPPED` and exits 0; it is not part of `npm 
 
 | level | who | default `db` | other |
 |---|---|---|---|
-| `view` | viewer; every share-link visitor | reads (when signed in) | cannot write, whatever a rule says |
+| `view` | viewer and commenter; every share-link visitor | reads (when signed in) | cannot write, whatever a rule says |
 | `interact` | contributor | reads and writes shared documents | |
-| `admin` | an editor the owner granted | same | runs `artifact.publish` |
+| `admin` | editor | same | runs `artifact.publish` |
 | `owner` | the owner | everything | |
+
+### Collaboration roles map onto levels (ADR 0006)
+
+An artifact whose owner saved collaboration access settings (`AccessSettings`: a link role, named-email grants)
+is judged by them; one with none is judged by the owner and grants alone, as above.
+
+| collaboration role | level | `comment` permission |
+|---|---|---|
+| owner | `owner` | yes |
+| `editor` | `admin` | yes |
+| `contributor` (new) | `interact` | yes |
+| `commenter` | `view` | yes |
+| `viewer` | `view` | only with `verifiedEmailComments` and a verified email |
+
+`comment` is a permission, not a level: it is orthogonal to what a reader may change. The link role is a cap
+and the visitor's identity lowers it: an anonymous visitor, or a signed-in one whose email the directory has not
+verified (`Principal.email` absent), holds at most `view` and never comments, whatever the link is set to. A
+verified visitor holds the highest of the link role and the grant naming their email, never a sum. A link or
+email grant needs the artifact's live share link on the request (as `viaLink`), exactly as `accessFor` always
+demanded; a per-person (principal id) grant, which settings cannot express, still counts without one.
+`requireVerifiedEmail` denies everything to a visitor without a verified email.
+
+The settings are the single source of truth for the link and emails. `grantStoreOverAccess(access, inner?)`
+(`artifactkit/adapters/grants`) is the `GrantStore` read model of them: `list` projects the grants the settings
+imply, writes for the link and emails are refused with a pointer to `setAccessSettings`, and principal grants
+pass to `inner`. A legacy `artifact_grant` row for an email or the link is ignored while settings exist.
+`setAccessSettings` refuses a link role above `viewer` when the deployment cannot identify visitors (no
+`PrincipalDirectory`, and `Deps.verifiesVisitors` not set); `getAccessSettings` reports `canIdentifyVisitors`
+so a sharing UI can stop offering those roles. Stored role values this build does not know read as `viewer`.
 
 A **grant** is `(artifact, subject, level)` where the subject is a principal id, an email, or `link`. With no
 grants an artifact has exactly one reader, its owner: a deployment that wires nothing is the single-owner
@@ -73,6 +102,8 @@ served capability's promise is memoised; a miss has no stable identity.
 Works with no declaration at all (a null `id`). Scopes gate fields: none gives an id; `profile` adds names,
 avatars and search; `email` adds addresses. Every read resolves and never rejects.
 
+- `can("comment")` is the collaboration `comment` permission (above); it is an addition to Claude's names, so a page
+  asking an older host gets `null` and keeps its composer. The manifest route reports it as `comment` next to `level`.
 - `can("data.write")` follows the root `db` rule. `files.write`, `assets.write` and `people.add` are `false`
   (those capabilities or controls do not exist here); `null` only when there is no viewer.
 - Avatars are generated initials-on-colour SVG data URLs unless the directory supplies one; colours are
@@ -142,6 +173,9 @@ Differences: 200 MiB cap; the answered-export form (`request`) is not served (`r
 `openComposer`, `anchorFor`, `customAnchors` are answered by the chrome (it owns the DOM and the composer); the page
 sends serialisable anchors (`{path, x, y}`). `create`, `reply`, `resolve` use the existing comment store.
 `composer_only: true` is the no-consent grant: the page may open the composer but cannot write a comment itself.
+Writing (`create`, `reply`, `resolve`) also needs the `comment` permission (above): a plain viewer reads the
+conversation and gets `forbidden` if it tries to add to it, unless the owner turned on verified-email comments.
+An artifact with no access settings keeps the old rule: any signed-in viewer may comment.
 Differences: `canSendToClaude` is `'off'`, `sendToClaude` rejects `claude_unavailable`, `delete` is not served,
 custom anchors are minimal (`areas` is `false`), and anchors are selector paths, so they orphan under the existing
 content-derived binding until the host maps them.

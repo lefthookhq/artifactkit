@@ -247,11 +247,15 @@ records "would you pay for hosted" votes from the landing page in `site/index.ht
 
 Optional and off unless wired. `Deps.access` takes an `AccessStore` and `Deps.state` the shared-state store; the
 Supabase adapter provides both (apply `SUPABASE_COLLABORATION_SCHEMA_SQL` after the base schema). `AccessSettings`
-carries a **link role** (`viewer`, `commenter`, `editor`, or `null` for email-only access), **named email grants**
+carries a **link role** (`viewer`, `commenter`, `contributor`, `editor`, or `null` for email-only access), **named email grants**
 with the same roles, verified-email commenting and optional lead capture. The pure policy is in
 `@artifactkitdev/core/domain/access` and its use cases in `application/access`: `accessFor` grants commenting and
 editing to verified identities only, editors may update HTML and shared state but never change settings, ownership
-or delete, and the owner always has full access. Hosts own identity verification, the viewer and every route
+or delete, and the owner always has full access. `levelFor` maps the stored roles onto the capability levels (viewer
+and commenter `view`, contributor `interact`, editor `admin`, plus an orthogonal `comment` permission; the link
+role is capped at `view` for visitors without a verified email; [ADR 0006](docs/adr/0006-access-roles-and-levels.md)), and
+the capability service uses it whenever an artifact has settings. A link role above viewer is refused where the
+deployment cannot identify visitors (wire a `PrincipalDirectory` or set `Deps.verifiesVisitors`). Hosts own identity verification, the viewer and every route
 check; the built-in REST state and comment routes stay owner-only. See [`docs/collaboration.md`](docs/collaboration.md).
 
 ### Optional audience analytics (`adapters/posthog`, `Deps.analytics`)

@@ -1,6 +1,6 @@
 # ADR 0006 — Mapping collaboration access roles onto capability levels
 
-**Status:** proposed; this is the contract the reconcile step implements · **Date:** 2026-12-04
+**Status:** accepted and implemented on the runtime branch (see Implementation notes) · **Date:** 2026-12-04
 
 ## Context
 
@@ -161,3 +161,30 @@ There is one stored document per artifact and it stays `AccessSettings` in `Acce
   but it only removes a setting that already had no effect.
 - `GrantStore` is not a store in this slice; it is a view. If a deployment later needs grants not expressible
   as settings (per-principal grants with different expiries, say), that is a new ADR, not a quiet extension.
+
+## Implementation notes (the reconcile step, 2026-12-04)
+
+Everything in sections 1 to 7 is implemented as written, with these deliberate refinements:
+
+- **`AccessCapabilities` did not grow a `level` key.** Section 7 said to extend it, but PR #20's own test compares
+  `accessFor`'s result with `deepEqual` against the four booleans, and "every existing test keeps passing unchanged"
+  won. `levelFor` returns `{ level, comment }` instead and `accessFor` is the thin wrapper. The test suite carries a
+  verbatim copy of PR #20's `accessFor` and checks the two agree over the whole input space of the original roles.
+- **Link and email grants still need the live share link** (`validLink`), as `accessFor` always demanded; the capability
+  service passes the request's `viaLink`. A principal-id grant, which settings cannot express, counts without one.
+- **`canIdentifyVisitors`** is true with a `PrincipalDirectory` **or** the new `Deps.verifiesVisitors: true`. Section 3
+  names only the directory, but a host that verifies email itself and calls the use cases with `AccessIdentity` (the
+  collaboration model) has no directory and would otherwise lose its commenter and editor links. Such a host sets the flag.
+- **`GrantStore` as a read model** is `grantStoreOverAccess(access, inner?)`. Link and email grants are projected from the
+  settings and refused on write; principal grants pass through to `inner` (the native `artifact_grant` table or any
+  store), because settings cannot express them and the native stores already exist. While settings exist, a legacy
+  email or link row in `inner` is ignored, so there is still one source of truth for those subjects.
+- **`as_level` and `comment`.** Narrowing never raises the permission. A reader narrowed below their level keeps
+  `comment` only when the narrowed level is `interact` or above (those roles all carry it); narrowed to `view` it is false,
+  the least a person at that level can do.
+- **No settings means no change.** An artifact without a stored settings document resolves level exactly as ADR 0007
+  describes, and any signed-in reader who may view it may comment (the behaviour before this step).
+- **Reads fail closed.** `readAccess` turns a stored role this build does not know into `viewer`, and `levelFor` does the
+  same if handed a raw document; writes still refuse it.
+- **`manifest` reports `comment`** next to `level`; `can('comment')` is served on the `user` capability.
+

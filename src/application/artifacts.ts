@@ -42,6 +42,11 @@ export interface Deps {
    * is present; `grants` and `directory` default to "owner only".
    */
   readonly caps?: RuntimePorts;
+  /**
+   * The host verifies visitors' email by its own means (and passes `AccessIdentity` to the use cases), so
+   * link roles above `viewer` are meaningful even with no `PrincipalDirectory` (ADR 0006 section 3).
+   */
+  readonly verifiesVisitors?: boolean;
 }
 
 export interface RuntimePorts {

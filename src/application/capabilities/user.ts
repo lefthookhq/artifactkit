@@ -76,6 +76,10 @@ export const userModule: CapabilityModule = {
             case 'assets.write':
               // Uploading is writer-only and needs the page to have declared `assets`.
               return ctx.declared.assets !== undefined && atLeast(ctx.level, 'admin');
+            case 'comment':
+              // ADR 0006: the `comment` permission, orthogonal to the level (a commenter holds `view`).
+              // Not in Claude's contract; a page that asks an older host gets null and keeps its composer.
+              return ctx.comment;
             case 'files.write':
               // `files` is read-only by construction: there is nothing to write through it.
               return false;

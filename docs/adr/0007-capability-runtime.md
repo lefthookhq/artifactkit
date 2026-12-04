@@ -384,3 +384,16 @@ Where reality forced a change, or where the ADR left a gap, in the order they ca
     in a document are refused; a batch is capped at 200 writes per call (the application caps it at 50).
 40. **Still open:** `AssetStore` has no native adapter (its port is being written separately). Operator guide, upgrade
     and rollback: `docs/native-stores.md`.
+
+### Amendments (2026-12-04, reconcile with collaboration, ADR 0006)
+
+41. **This ADR is number 0007.** It was drafted as 0005; upstream PR #5 proposes `0005-identity-and-console.md` and
+    main already has `0006-access-roles-and-levels.md`, so it was renumbered with `git mv` and every cross-reference
+    updated (the two frozen schema fixtures under `tests/fixtures` keep their original comment, which is why they say
+    "ADR 0005 step 5").
+42. **`Artifact.update` has two non-owner routes, one rule.** `authorised` (an `admin` capability grant, amendment 5) and
+    `editorAuthorized` (a collaboration editor, now derived through `levelFor`) both skip the owner rule; both are set only
+    by the application layer. A collaboration editor counts as `admin` for the declaration-servability check on update.
+43. **The level resolution has two sources.** An artifact with `AccessSettings` is judged by them for the link and named
+    emails (plus per-person grants); one without is judged exactly as before. See ADR 0006.
+
