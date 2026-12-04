@@ -102,3 +102,6 @@ function assertHosts(
     }
   }
 }
+
+/** The validator's own test for "is this a complete document", exported so a normalizer cannot drift from it. */
+export const isCompleteDocument = (html: string): boolean => FULL_DOCUMENT.test(html);

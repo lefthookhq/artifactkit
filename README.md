@@ -65,6 +65,7 @@ can see an `import` crossing that boundary the other way, it is a bug.
 | Port | What the core needs | Reference implementations |
 |---|---|---|
 | `ArtifactStore` | metadata + share index, with capabilities | memory, fs, Cloudflare KV, Postgres, Supabase |
+| `GrantStore`, `DocStore` | grants and the `db` capability's documents (ADR 0007; [native stores](docs/native-stores.md)) | memory, fs, KV (docs, state-backed), Postgres, Supabase |
 | `BodyStore` | version bodies, keyed `<id>/<version>` | memory, fs, KV, Postgres, Supabase |
 | `CommentStore` | threads and comments | memory, fs, KV, Postgres, Supabase |
 | `Clock`, `IdSource` | time and ids, injectable | node runtime |
@@ -155,6 +156,19 @@ artifact. The page learns no URL and no credential: every call is a `postMessage
 holds the session. Memory and Postgres do compare-and-set; Cloudflare KV refuses it rather than
 pretending. See [`docs/state.md`](docs/state.md).
 
+## Capabilities
+
+A page written for Claude's published-artifact runtime (`claude.use('db')`, `claude.use('user')`, …) runs here
+unchanged for the capabilities that are served: `user`, `db`, `artifact` (alias `self`), `comments`,
+`permissions`, `downloads`, `assets` (uploads served at `/_blob/<id>`), `files` (read-only project files as the viewer). A publisher declares them (`capabilities: { db: {}, user: { scopes: ['profile'] } }`;
+omit to keep, `{}` to clear, non-empty is the full set), access is graded `view` < `interact` < `admin` < `owner`,
+and everything still travels one `postMessage` channel through the viewer chrome: the page learns no URL and no
+credential. `db` has live snapshots, per-path rules and `data/users/<id>` private even from the owner; agents reach
+the same documents through the `artifact_data` MCP tool and `/api/artifacts/{id}/data`. Anything not served
+(`room`, `sample`, `mcp`, `dictation`) is refused at publish with the reason, never a silent `null`.
+Every limit and every difference from Claude is stated in [`docs/capabilities.md`](docs/capabilities.md);
+the design is [ADR 0007](docs/adr/0007-capability-runtime.md).
+
 ## Activity
 
 Every mutation is recorded with a global `seq`, and `GET /api/artifacts/{id}/events?after=<seq>` reads
@@ -191,13 +205,19 @@ failures. Delivery is a port: `createInProcessSender()` by default,
 - **MCP** — seven tools, mountable in any MCP server (below).
 - **REST** — the same use cases behind `/api/artifacts`, documented by an OpenAPI 3.1 document at
   `/openapi.json` and rendered with Scalar at `/docs`. `npm run openapi` writes `docs/openapi.json`.
-- **CLI** — `npx --package=@artifactkitdev/core artifactkit publish ./q1.html --title "Q1 plan"`, plus `list`, `get`, `edit`,
-  `share`, `unshare`, `rm`. Point it anywhere with `ARTIFACTKIT_URL` + `ARTIFACTKIT_TOKEN`.
+- **CLI** — `npx --package=@artifactkitdev/core artifactkit publish ./q1.html --title "Q1 plan"`, plus `update`, `list`, `get`,
+  `edit`, `share`, `unshare`, `rm`. `--normalize` wraps an HTML fragment into a complete document, `--capabilities '{"db":{}}'`
+  declares the runtime a page uses, `--upload` sends the page through a one-time upload ticket. Point it anywhere with
+  `ARTIFACTKIT_URL` + `ARTIFACTKIT_TOKEN`.
+- **Upload tickets** — for a page too large to pass through an agent's context: the `artifact_upload_url` MCP tool (or
+  `POST /api/uploads`) returns a single-use, short-lived URL scoped to one artifact and one operation; `curl -T page.html`
+  it and the page is published or updated with the same version guard and permission checks. See
+  [docs/capabilities.md](docs/capabilities.md#publishing).
 
 ## MCP
 
 Seven tools over the same use cases: `artifact_publish`, `artifact_update`, `artifact_get`,
-`artifact_list`, `artifact_share`, `artifact_unshare`, `artifact_delete`. Mount them on the official
+`artifact_list`, `artifact_share`, `artifact_unshare`, `artifact_delete` (plus `artifact_upload_url`, see Upload tickets above). Mount them on the official
 SDK or roll them into an MCP server you already run:
 
 ```ts
@@ -227,11 +247,15 @@ records "would you pay for hosted" votes from the landing page in `site/index.ht
 
 Optional and off unless wired. `Deps.access` takes an `AccessStore` and `Deps.state` the shared-state store; the
 Supabase adapter provides both (apply `SUPABASE_COLLABORATION_SCHEMA_SQL` after the base schema). `AccessSettings`
-carries a **link role** (`viewer`, `commenter`, `editor`, or `null` for email-only access), **named email grants**
+carries a **link role** (`viewer`, `commenter`, `contributor`, `editor`, or `null` for email-only access), **named email grants**
 with the same roles, verified-email commenting and optional lead capture. The pure policy is in
 `@artifactkitdev/core/domain/access` and its use cases in `application/access`: `accessFor` grants commenting and
 editing to verified identities only, editors may update HTML and shared state but never change settings, ownership
-or delete, and the owner always has full access. Hosts own identity verification, the viewer and every route
+or delete, and the owner always has full access. `levelFor` maps the stored roles onto the capability levels (viewer
+and commenter `view`, contributor `interact`, editor `admin`, plus an orthogonal `comment` permission; the link
+role is capped at `view` for visitors without a verified email; [ADR 0006](docs/adr/0006-access-roles-and-levels.md)), and
+the capability service uses it whenever an artifact has settings. A link role above viewer is refused where the
+deployment cannot identify visitors (wire a `PrincipalDirectory` or set `Deps.verifiesVisitors`). Hosts own identity verification, the viewer and every route
 check; the built-in REST state and comment routes stay owner-only. See [`docs/collaboration.md`](docs/collaboration.md).
 
 ### Optional audience analytics (`adapters/posthog`, `Deps.analytics`)

@@ -14,8 +14,14 @@ const adapter = createSupabaseAdapter(
 const deps = { store: adapter.store, bodies: adapter.bodies, comments: adapter.comments, runtime };
 ```
 
-Provides `ArtifactStore`, `BodyStore` and `CommentStore`. Optional collaboration ports add state, access and leads after the additive migration below. The event log is not part of this adapter. Capabilities are all true, because each write is one
-RPC and therefore one transaction.
+Provides `ArtifactStore`, `BodyStore`, `CommentStore` and, for the ADR 0007 runtime, `GrantStore` (`adapter.grants`)
+and `DocStore` (`adapter.docs`); wire the last two as `deps.caps = { grants: adapter.grants, docs: adapter.docs }`.
+The optional collaboration ports (`adapter.state`, `adapter.access`, `adapter.leads`, `adapter.analytics`) need the
+additive collaboration and analytics migrations below. The event log is not part of this adapter. Capabilities are
+all true, because each write is one RPC and therefore one transaction, and the artifact store keeps the page's
+runtime declaration (`capabilities`, `contract`). How the grant and document stores work, what to run when upgrading
+an existing install (including the exact order alongside the collaboration schema), and how to roll back:
+[native-stores.md](native-stores.md).
 
 The core commits each operation through the optional `ArtifactStore.putWithBodies` method. Its body
 bundle stays paired with that operation's metadata through the atomic RPC, so concurrent updates can
@@ -30,15 +36,18 @@ for concurrent writes.
 
 `SUPABASE_SCHEMA_SQL` (also `adapter.schema`) is idempotent and creates:
 
-- a private schema `artifactkit` with five tables, **not** exposed through the Data API, RLS enabled
+- a private schema `artifactkit` with seven tables (the five artifact tables plus `artifact_grant` and `artifact_document`), **not** exposed through the Data API, RLS enabled
   on all of them with no policies, and no privileges for `anon` or `authenticated`;
-- twelve narrow `public.artifactkit_*` functions (`SUPABASE_RPC_NAMES`), all `SECURITY INVOKER` with an
-  empty `search_path`, each doing one thing the ports need. None takes SQL text;
+- twenty-four narrow `public.artifactkit_*` functions (`SUPABASE_RPC_NAMES`: twelve for artifacts, bodies, shares
+  and comments, twelve for grants, documents and the schema version), all `SECURITY INVOKER` with an empty
+  `search_path`, each doing one thing the ports need. None takes SQL text. Four helpers live in the private
+  `artifactkit` schema and are not callable by API roles;
 - explicit `revoke ... from public, anon, authenticated` and `grant execute ... to service_role` on every
   function, and `grant ... to service_role` on the tables.
 
 `artifactkit_put` writes the metadata, enforces the expected version (`create` / `cas` / `replace`) and
-inserts the new version bodies in one call. A stale write returns a conflict and changes nothing; a
+inserts the new version bodies in one call (and, since ADR 0007, the page's declaration: a caller that does not send it
+leaves the stored one alone). A stale write returns a conflict and changes nothing; a
 failure while storing a body rolls the metadata write back.
 
 ## One-time setup needs a privileged connection
@@ -68,9 +77,14 @@ version conflicts, rollback on a failed body write, comments, share/delete, and 
 PGlite serialises statements, so these show the guard is correct, not behaviour under a real
 multi-connection load.
 
-## Optional collaboration migration
+## Optional collaboration and analytics migrations
 
-For persistent artifact state, link access settings, and the existing `LeadStore` port, apply
-`SUPABASE_COLLABORATION_SCHEMA_SQL` after the base schema, then wire the adapter's `state`, `access`,
-and `leads` ports as needed. `adapter.schema` includes both migrations for new installs. See
-[collaboration.md](collaboration.md). These tables and RPCs keep the same service-role-only model.
+For persistent artifact state, link access settings, the `LeadStore` port and view analytics, apply
+`SUPABASE_COLLABORATION_SCHEMA_SQL` and then `SUPABASE_ANALYTICS_SCHEMA_SQL` **after** `SUPABASE_SCHEMA_SQL`
+(which already includes the ADR 0007 native stores), then wire the adapter's `state`, `access`, `leads` and
+`analytics` ports as needed. `adapter.schema` is exactly those three in that order, for new installs. The exact
+operator order for an existing install, and why it is safe, is in [native-stores.md](native-stores.md#applying-it-next-to-the-collaboration-schema).
+See [collaboration.md](collaboration.md). These tables and RPCs keep the same service-role-only model: the
+collaboration migration adds `artifact_state`, `artifact_access` and `artifact_lead` (11 tables in all once the
+analytics `artifact_view` is applied) and the RPCs `artifactkit_state`, `artifactkit_access` and
+`artifactkit_leads`; analytics adds `artifactkit_record_view` and `artifactkit_analytics`.

@@ -2,7 +2,16 @@
  * One error type for the whole domain. `code` is what adapters (HTTP, MCP, CLI) map onto their own
  * vocabulary — the domain never imports a framework, so it cannot know about status codes.
  */
-export type DomainErrorCode = 'invalid' | 'conflict' | 'not_found' | 'forbidden' | 'unsupported';
+export type DomainErrorCode =
+  | 'invalid'
+  | 'conflict'
+  | 'not_found'
+  | 'forbidden'
+  | 'unsupported'
+  /** A cap is full (documents in the database); not transient. */
+  | 'quota_exceeded'
+  /** A budget (rows scanned, writes in a batch); narrow the call. */
+  | 'resource_exhausted';
 
 export class DomainError extends Error {
   readonly code: DomainErrorCode;
@@ -28,3 +37,7 @@ export const forbidden = (message: string, detail: Record<string, unknown> = {})
 /** The store cannot do what was asked (KV has no compare-and-set). Never a silent fallback. */
 export const unsupported = (message: string, detail: Record<string, unknown> = {}) =>
   new DomainError('unsupported', message, detail);
+export const quotaExceeded = (message: string, detail: Record<string, unknown> = {}) =>
+  new DomainError('quota_exceeded', message, detail);
+export const resourceExhausted = (message: string, detail: Record<string, unknown> = {}) =>
+  new DomainError('resource_exhausted', message, detail);

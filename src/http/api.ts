@@ -21,7 +21,6 @@ import {
   listArtifacts,
   publishArtifact,
   shareArtifact,
-  toCode,
   unshareArtifact,
   updateArtifact,
   type Deps,
@@ -31,12 +30,20 @@ import { createStateService } from '../application/state.ts';
 import { asArtifactId } from '../domain/artifact/artifact.ts';
 import { DomainError } from '../domain/errors.ts';
 import type { AuthPolicy, AuthContext, Principal } from '../mcp/auth.ts';
+import { createCapabilityService, type CapabilityServiceOptions } from '../application/capabilities/service.ts';
+import { createCapabilityRoutes, isCapabilityPath, unversioned } from './cap.ts';
+import { readActivity } from './events.ts';
+import { errorResponse, fail, json } from './json.ts';
 import { buildDocument } from './openapi.ts';
+import { UPLOAD_PATH, handleUpload } from './upload.ts';
+import { mintUploadTicket } from '../application/upload.ts';
 
 export interface ApiOptions {
   readonly deps: Deps;
   readonly auth: AuthPolicy;
   readonly baseUrl?: string;
+  /** Capability runtime options (ADR 0007): extra modules, or capabilities that read `prompt` until consented. */
+  readonly capabilities?: CapabilityServiceOptions;
 }
 
 export interface ApiHandler {
@@ -62,6 +69,16 @@ const ROUTES = [
   { method: 'PUT', path: '/api/artifacts/{id}/state/{key}', summary: 'Write a state value' },
   { method: 'DELETE', path: '/api/artifacts/{id}/state/{key}', summary: 'Delete a state value' },
   { method: 'GET', path: '/api/artifacts/{id}/events', summary: 'Activity since a cursor (long-poll)' },
+  { method: 'GET', path: '/api/artifacts/{id}/cap', summary: 'Capabilities this viewer can run' },
+  { method: 'GET', path: '/api/artifacts/{id}/cap/events', summary: 'Activity since a cursor, as this viewer may see it' },
+  { method: 'POST', path: '/api/artifacts/{id}/cap/{cap}', summary: 'Call one capability' },
+  { method: 'GET', path: '/api/artifacts/{id}/data/{path}', summary: 'Read a document or query a collection' },
+  { method: 'PUT', path: '/api/artifacts/{id}/data/{path}', summary: 'Set (replace) a document' },
+  { method: 'PATCH', path: '/api/artifacts/{id}/data/{path}', summary: 'Update (merge into) a document' },
+  { method: 'DELETE', path: '/api/artifacts/{id}/data/{path}', summary: 'Delete a document' },
+  { method: 'POST', path: '/api/artifacts/{id}/data', summary: 'Apply a batch of up to 50 writes' },
+  { method: 'POST', path: '/api/uploads', summary: 'Mint a one-time upload ticket (publish or update)' },
+  { method: 'PUT', path: '/api/artifacts/{id}/upload/{ticket}', summary: 'Upload a page with a ticket ({id} is "new" for a publish)' },
   { method: 'GET', path: '/api/webhooks', summary: 'List your webhook subscriptions' },
   { method: 'POST', path: '/api/webhooks', summary: 'Subscribe to events' },
   { method: 'DELETE', path: '/api/webhooks/{id}', summary: 'Remove a subscription' },
@@ -70,26 +87,28 @@ const ROUTES = [
   { method: 'POST', path: '/api/webhooks/drain', summary: 'Deliver what is due (cron or queue)' },
 ] as const;
 
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body, null, 2), {
-    status,
-    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
-  });
-
-const fail = (status: number, error: string, message: string, extra: Record<string, unknown> = {}) =>
-  json({ error, message, ...extra }, status);
-
 export function createApiHandler(options: ApiOptions): ApiHandler {
   const { deps, auth } = options;
   const base = (options.baseUrl ?? '').replace(/\/$/, '');
+  const capabilityRoutes = createCapabilityRoutes({ deps, auth, service: createCapabilityService(deps, options.capabilities) });
 
   const handler = async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
-    const path = url.pathname.replace(/\/$/, '') || '/';
+    const path = unversioned(url.pathname.replace(/\/$/, '') || '/');
     const method = request.method.toUpperCase();
 
     if (path === '/openapi.json') return json(buildDocument(base || url.origin));
     if (path === '/docs' && (method === 'GET' || method === 'HEAD')) return scalarDocs();
+
+    // Capability and data routes identify their own caller: a share-link visitor has no token at all.
+    if (isCapabilityPath(path)) {
+      const routed = await capabilityRoutes(request, path);
+      if (routed) return routed;
+    }
+
+    // The ticket in the URL is the credential here, so this route runs before authentication.
+    const upload = UPLOAD_PATH.exec(path);
+    if (upload) return handleUpload(deps, request, upload, (meta) => view(meta, base));
 
     const authorization = request.headers.get('authorization');
     const context: AuthContext = authorization ? { authorization } : {};
@@ -102,6 +121,23 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
     }
 
     try {
+      if (path === '/api/uploads' && method === 'POST') {
+        const body = await readJson(request);
+        const ticket = await mintUploadTicket(deps, {
+          operation: body.operation as 'publish' | 'update',
+          by: principal.id,
+          ...(typeof body.id === 'string' ? { id: body.id } : {}),
+          ...(typeof body.title === 'string' ? { title: body.title } : {}),
+          ...(typeof body.description === 'string' ? { description: body.description } : {}),
+          ...('capabilities' in body ? { capabilities: body.capabilities } : {}),
+          ...('contract' in body ? { contract: body.contract } : {}),
+          ...(body.normalize === true ? { normalize: true } : {}),
+          ...(typeof body.expectedVersion === 'number' ? { expectedVersion: body.expectedVersion } : {}),
+          ...(typeof body.ttlSeconds === 'number' ? { ttlSeconds: body.ttlSeconds } : {}),
+        });
+        return json({ ...ticket, url: `${base || new URL(request.url).origin}${ticket.path}`, method: 'PUT' }, 201);
+      }
+
       const published = /^\/api\/artifacts$/.exec(path);
       if (published) {
         if (method === 'POST') {
@@ -110,6 +146,9 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
             title: text(body, 'title'),
             html: text(body, 'html'),
             ...(typeof body.description === 'string' ? { description: body.description } : {}),
+            ...('capabilities' in body ? { capabilities: body.capabilities } : {}),
+            ...('contract' in body ? { contract: body.contract } : {}),
+            ...(body.normalize === true ? { normalize: true } : {}),
             owner: principal.id,
           });
           return json(view(result.meta, base), 201);
@@ -183,17 +222,7 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
         if (!deps.events) return fail(501, 'unsupported', 'This deployment keeps no event log');
         const id = asArtifactId(eventsRoute[1]);
         await getArtifact(deps, id);
-        const after = url.searchParams.get('after') ?? '0';
-        const limit = url.searchParams.get('limit') ?? undefined;
-        const waitSeconds = Math.min(Math.max(Number(url.searchParams.get('wait') ?? 0) || 0, 0), 25);
-        const service = deps.events as {
-          since(input: { artifactId: string; after: unknown; limit?: unknown }): Promise<{ events: unknown[]; cursor: number }>;
-          waitFor?(input: { artifactId: string; after: unknown; limit?: unknown; timeoutMs: number }): Promise<{ events: unknown[]; cursor: number }>;
-        };
-        const result =
-          waitSeconds > 0 && service.waitFor
-            ? await service.waitFor({ artifactId: id, after, ...(limit ? { limit } : {}), timeoutMs: waitSeconds * 1000 })
-            : await service.since({ artifactId: id, after, ...(limit ? { limit } : {}) });
+        const result = await readActivity(deps, id, url.searchParams);
         return json({ events: result.events, cursor: result.cursor });
       }
 
@@ -327,6 +356,9 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
               ...(Array.isArray(body.edits) ? { edits: body.edits as { oldStr: string; newStr: string }[] } : {}),
               ...(typeof body.title === 'string' ? { title: body.title } : {}),
               ...(typeof body.description === 'string' ? { description: body.description } : {}),
+              ...('capabilities' in body ? { capabilities: body.capabilities } : {}),
+              ...('contract' in body ? { contract: body.contract } : {}),
+              ...(body.normalize === true ? { normalize: true } : {}),
             });
             return json(view(meta, base));
           }
@@ -362,21 +394,14 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
 
       return fail(404, 'not_found', `No route for ${method} ${path}`, { routes: ROUTES });
     } catch (error) {
-      const code = toCode(error);
-      const detail = error instanceof DomainError ? error.detail : {};
-      if (code === 'not_found') return fail(404, 'not_found', messageOf(error), detail);
-      if (code === 'forbidden') return fail(403, 'forbidden', messageOf(error), detail);
-      if (code === 'conflict') return fail(409, 'conflict', messageOf(error), detail);
-      if (code === 'invalid') return fail(400, 'invalid', messageOf(error), detail);
-      console.error('[artifactkit api]', error);
-      return fail(500, 'internal', 'Unexpected error');
+      return errorResponse(error);
     }
   };
 
   return Object.assign(handler, { routes: ROUTES });
 }
 
-export function view(meta: { id: string; title: string; description: string; version: number; versions: readonly { version: number; bytes: number; createdAt: string }[]; shareToken: string | null }, base: string) {
+export function view(meta: { id: string; title: string; description: string; version: number; versions: readonly { version: number; bytes: number; createdAt: string }[]; shareToken: string | null; capabilities?: Record<string, unknown> | undefined; contract?: string | null | undefined }, base: string) {
   return {
     id: meta.id,
     title: meta.title,
@@ -385,6 +410,8 @@ export function view(meta: { id: string; title: string; description: string; ver
     versions: meta.versions.map((v) => ({ version: v.version, bytes: v.bytes, createdAt: v.createdAt })),
     url: `${base}/v/${meta.id}`,
     shareUrl: meta.shareToken ? `${base}/s/${meta.shareToken}` : null,
+    capabilities: meta.capabilities ?? {},
+    contract: meta.contract ?? null,
   };
 }
 
@@ -398,10 +425,6 @@ function text(body: Record<string, unknown>, key: string): string {
   const value = body[key];
   if (typeof value !== 'string' || value.trim().length === 0) throw new DomainError('invalid', `${key} is required`);
   return value;
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /** Scalar's CDN renderer over our OpenAPI document — the docs page is a 40-line HTML file. */

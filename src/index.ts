@@ -4,6 +4,7 @@ export * from './domain/comment/thread.ts';
 export * from './domain/errors.ts';
 export * from './domain/policy/contract.ts';
 export * from './domain/policy/csp.ts';
+export * from './domain/policy/fragment.ts';
 export * from './ports/index.ts';
 export * from './application/artifacts.ts';
 export * from './application/gate.ts';

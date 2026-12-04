@@ -1,0 +1,67 @@
+/**
+ * The `db` provider in the chrome: plain verbs go to the server; `watchDoc` and `watchQuery` become a
+ * snapshot stream. A watch is "read now, then re-read when the activity cursor says something under
+ * this path changed", coalesced so a burst of writes costs one read. Visibility is applied by the
+ * server on every read, so a revoked or newly-private document simply drops out of the next snapshot.
+ *
+ * If the server says the viewer lost access (`forbidden`), the stream ends with `revoked`, which is
+ * terminal for that listener as the contract describes.
+ */
+
+import type { CapabilityProvider } from '../host.ts';
+import type { ActivityWatcher } from './activity.ts';
+
+export function createDbProvider(inner: CapabilityProvider, activity: ActivityWatcher): CapabilityProvider {
+  return {
+    call: (op, args) => inner.call(op, args),
+
+    subscribe(op, args, sink) {
+      if (op !== 'watchDoc' && op !== 'watchQuery') throw Object.assign(new Error(`db has no stream "${op}"`), { code: 'capability_removed' });
+      const path = String(args.path ?? '');
+      const read = () => (op === 'watchDoc' ? inner.call('get', { path }) : inner.call('query', { path, query: args.query }));
+      // `me` resolves server-side, so a path containing it cannot be matched against event paths here.
+      const hasMe = path.split('/').includes('me');
+      const relevant = (eventPath: string | undefined) => {
+        if (eventPath === undefined || hasMe) return true;
+        return op === 'watchDoc' ? eventPath === path : eventPath.startsWith(`${path}/`);
+      };
+
+      let alive = true;
+      let inflight = false;
+      let again = false;
+      const refresh = async (): Promise<void> => {
+        if (!alive) return;
+        if (inflight) {
+          again = true;
+          return;
+        }
+        inflight = true;
+        try {
+          const value = await read();
+          if (alive) sink.data(value);
+        } catch (error) {
+          if (!alive) return;
+          const e = error as { code?: string; message?: string };
+          alive = false;
+          stop();
+          sink.error({ code: e.code === 'forbidden' ? 'revoked' : e.code === 'invalid' ? 'invalid_argument' : (e.code ?? 'unavailable'), message: e.message ?? 'The subscription failed' });
+        } finally {
+          inflight = false;
+          if (again && alive) {
+            again = false;
+            void refresh();
+          }
+        }
+      };
+
+      const stop = activity.on((record) => {
+        if (record.event.type === 'artifact.data.changed' && relevant(record.event.path)) void refresh();
+      });
+      void refresh();
+      return () => {
+        alive = false;
+        stop();
+      };
+    },
+  };
+}

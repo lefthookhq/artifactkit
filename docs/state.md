@@ -94,6 +94,11 @@ globalThis.artifactkit = { storage };
 
 ## Related capabilities
 
+- **The capability runtime.** `artifactkit.storage` is now an alias over the single capability channel
+  (`artifactkit.cap`, [ADR 0007](adr/0007-capability-runtime.md)); `window.storage` is installed beside it. Key-value
+  state is for a page's own bits; documents, queries, live snapshots and per-person private data are the `db`
+  capability. See [capabilities](capabilities.md).
+
 - **Events.** `artifact.state.changed` is published to the `EventSink` (never with the value).
   The [activity cursor](activity.md) and [webhook delivery](webhooks.md) are implemented;
   your host must wire the event log and delivery service and run the webhook drain.

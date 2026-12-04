@@ -117,6 +117,66 @@
       "types": "./dist/browser/comments.d.ts",
       "default": "./dist/browser/comments.js"
     },
+    "./browser/compat": {
+      "types": "./dist/browser/compat.d.ts",
+      "default": "./dist/browser/compat.js"
+    },
+    "./browser/cap-bridge": {
+      "types": "./dist/browser/cap-bridge.d.ts",
+      "default": "./dist/browser/cap-bridge.js"
+    },
+    "./browser/providers": {
+      "types": "./dist/browser/providers/index.d.ts",
+      "default": "./dist/browser/providers/index.js"
+    },
+    "./adapters/room": {
+      "types": "./dist/adapters/room/index.d.ts",
+      "default": "./dist/adapters/room/index.js"
+    },
+    "./adapters/anthropic": {
+      "types": "./dist/adapters/anthropic/index.d.ts",
+      "default": "./dist/adapters/anthropic/index.js"
+    },
+    "./adapters/mcp": {
+      "types": "./dist/adapters/mcp/index.d.ts",
+      "default": "./dist/adapters/mcp/index.js"
+    },
+    "./adapters/grants": {
+      "types": "./dist/adapters/grants/index.d.ts",
+      "default": "./dist/adapters/grants/index.js"
+    },
+    "./adapters/docstore": {
+      "types": "./dist/adapters/docstore/index.d.ts",
+      "default": "./dist/adapters/docstore/index.js"
+    },
+    "./capabilities": {
+      "types": "./dist/application/capabilities/service.d.ts",
+      "default": "./dist/application/capabilities/service.js"
+    },
+    "./browser/shim": {
+      "types": "./dist/browser/shim.d.ts",
+      "default": "./dist/browser/shim.js"
+    },
+    "./browser/mount": {
+      "types": "./dist/browser/mount.d.ts",
+      "default": "./dist/browser/mount.js"
+    },
+    "./capabilities/assets": {
+      "types": "./dist/application/capabilities/assets.d.ts",
+      "default": "./dist/application/capabilities/assets.js"
+    },
+    "./capabilities/files": {
+      "types": "./dist/application/capabilities/files.d.ts",
+      "default": "./dist/application/capabilities/files.js"
+    },
+    "./adapters/files": {
+      "types": "./dist/adapters/files/index.d.ts",
+      "default": "./dist/adapters/files/index.js"
+    },
+    "./http/blob": {
+      "types": "./dist/http/blob.d.ts",
+      "default": "./dist/http/blob.js"
+    },
     "./browser/protocol": {
       "types": "./dist/browser/protocol.d.ts",
       "default": "./dist/browser/protocol.js"
@@ -144,7 +204,7 @@
     "registry": "https://registry.npmjs.org"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "node scripts/build-compat-shim.mjs && tsc -p tsconfig.build.json",
     "prepare": "npm run build",
     "prepublishOnly": "npm run build && npm test",
     "release": "node scripts/release-policy.mjs --publish && changeset publish --no-git-tag --from-pack-dir release-pack",
@@ -162,7 +222,10 @@
     "test:package": "npm run build && node scripts/check-package.mjs",
     "test:release": "node --test tests/release.test.mjs",
     "demo:comments": "npm run build && node --import tsx examples/comment-viewer.ts",
-    "example:presentation": "node --import tsx examples/presentation/build.ts"
+    "example:presentation": "node --import tsx examples/presentation/build.ts",
+    "check:contract": "node --import tsx scripts/check-contract.ts",
+    "demo:queue": "node --import tsx scripts/demo-queue-host.ts",
+    "build:shim": "node scripts/build-compat-shim.mjs"
   },
   "devDependencies": {
     "@changesets/cli": "3.1.0",

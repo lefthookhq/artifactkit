@@ -21,6 +21,12 @@ export interface StoreCapabilities {
   readonly consistentListings: boolean;
   /** Are bodies written all-or-nothing with their metadata? */
   readonly transactionalBodies: boolean;
+  /**
+   * Does `put` keep the runtime `capabilities` and `contract` fields of the metadata? Optional so
+   * existing adapters stay valid; absent means false, and publishing a page that declares
+   * capabilities to such a store is refused as `unsupported` instead of silently losing them.
+   */
+  readonly keepsRuntimeDeclaration?: boolean;
 }
 
 export interface ArtifactStore {
@@ -242,6 +248,16 @@ export interface Runtime extends Clock {
   readonly events: EventSink;
   readonly lock?: Lock;
 }
+
+export * from './grant-store.ts';
+export * from './principal-directory.ts';
+export * from './doc-store.ts';
+export * from './upload-ticket.ts';
+export * from './asset-store.ts';
+export * from './file-source.ts';
+export * from './room-hub.ts';
+export * from './sampler.ts';
+export * from './tool-gateway.ts';
 
 export const NO_EVENTS: EventSink = { publish: async () => {} };
 

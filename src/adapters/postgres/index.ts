@@ -11,9 +11,12 @@
  */
 
 import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts';
+import type { DeclaredCapabilities } from '../../domain/capability/registry.ts';
 import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
 import { conflict } from '../../domain/errors.ts';
-import type { ArtifactStore, BodyStore, CommentStore, StateStore } from '../../ports/index.ts';
+import type { ArtifactStore, BodyStore, CommentStore, DocStore, GrantStore, StateStore } from '../../ports/index.ts';
+import { POSTGRES_DIALECT, runtimeSchemaSql } from '../sql/runtime-schema.ts';
+import { createRpcDocStore, createRpcGrantStore, type RpcCall, type RpcDocStoreOptions } from '../sql/rpc-stores.ts';
 import { STATE_SCHEMA_SQL, createPostgresStateStore } from './state.ts';
 import { EVENTS_SCHEMA_SQL, createPostgresEventLog } from './events.ts';
 
@@ -31,6 +34,10 @@ export interface PgAdapter {
   readonly comments: CommentStore;
   readonly state: StateStore;
   readonly events: ReturnType<typeof createPostgresEventLog>;
+  /** Who besides the owner may use an artifact (ADR 0007). */
+  readonly grants: GrantStore;
+  /** The `db` capability's documents, with native queries and atomic batches (ADR 0007). */
+  readonly docs: DocStore;
   /** Run once at boot (idempotent). Exported as a string so deployments can paste it into a migration. */
   readonly schema: string;
 }
@@ -86,11 +93,56 @@ create table if not exists comment (
   created_at   timestamptz not null
 );
 create index if not exists comment_thread_id on comment (thread_id, created_at);
+
+-- ADR 0007: the runtime declaration a page published. Nullable, so rows written before it are valid
+-- and an older adapter that never names these columns neither fails nor erases them.
+alter table artifact_meta add column if not exists capabilities jsonb;
+alter table artifact_meta add column if not exists contract text;
 `;
+
+/** Grants and documents (ADR 0007 step 5): tables, helper functions and the entry points the adapter calls. */
+export const RUNTIME_SCHEMA_SQL = runtimeSchemaSql(POSTGRES_DIALECT);
 
 const iso = (value: unknown): string => new Date(value as string | Date).toISOString();
 
-export function createPostgresAdapter(pool: PgLike): PgAdapter {
+const isJson = (value: unknown): boolean => value !== null && typeof value === 'object';
+
+/**
+ * Call one of the runtime functions with named arguments. Function and parameter names come from
+ * constants in this package, never from a caller; values always travel as bind parameters.
+ */
+function callFunction(pool: PgLike): RpcCall {
+  return async <T>(fn: string, args: Record<string, unknown>): Promise<T> => {
+    const names = Object.keys(args);
+    const params = names.map((name, i) => `${name} => $${i + 1}${isJson(args[name]) ? '::jsonb' : ''}`);
+    const values = names.map((name) => (isJson(args[name]) ? JSON.stringify(args[name]) : args[name]));
+    const result = await pool.query(`select ${fn}(${params.join(', ')}) as result`, values);
+    return (result.rows[0] as { result: T }).result;
+  };
+}
+
+/** A missing function or column means the migration has not been (re)run: say so instead of surfacing a bare SQL error. */
+function outOfDate(error: unknown): unknown {
+  const code = (error as { code?: string } | null)?.code;
+  if (code === '42883' || code === '42703' || code === '42P01') {
+    return new Error(
+      'artifactkit schema is not installed or is out of date. Run adapter.schema (idempotent) with a privileged connection, then retry.',
+      { cause: error },
+    );
+  }
+  return error;
+}
+
+export function createPostgresAdapter(rawPool: PgLike, options: RpcDocStoreOptions = {}): PgAdapter {
+  const pool: PgLike = {
+    async query(text, values) {
+      try {
+        return await rawPool.query(text, values);
+      } catch (error) {
+        throw outOfDate(error);
+      }
+    },
+  };
   /** Bodies written by this request, not yet flushed with their metadata. */
   const pending = new Map<string, string>();
 
@@ -111,11 +163,11 @@ export function createPostgresAdapter(pool: PgLike): PgAdapter {
   };
 
   const store: ArtifactStore = {
-    capabilities: { atomicConditionalWrite: true, consistentListings: true, transactionalBodies: true },
+    capabilities: { atomicConditionalWrite: true, consistentListings: true, transactionalBodies: true, keepsRuntimeDeclaration: true },
 
     async get(id) {
       const meta = await pool.query(
-        `select id, title, description, owner, version, share_token, created_at, updated_at
+        `select id, title, description, owner, version, share_token, created_at, updated_at, capabilities, contract
            from artifact_meta where id = $1`,
         [id],
       );
@@ -133,11 +185,11 @@ export function createPostgresAdapter(pool: PgLike): PgAdapter {
       const expect = options?.expectVersion;
       if (expect === null) {
         const inserted = await pool.query(
-          `insert into artifact_meta (id, title, description, owner, version, share_token, created_at, updated_at)
-           values ($1,$2,$3,$4,$5,$6,$7,$8)
+          `insert into artifact_meta (id, title, description, owner, version, share_token, created_at, updated_at, capabilities, contract)
+           values ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10)
            on conflict (id) do nothing
            returning id`,
-          [meta.id, meta.title, meta.description, meta.owner, meta.version, meta.shareToken, meta.createdAt, meta.updatedAt],
+          [meta.id, meta.title, meta.description, meta.owner, meta.version, meta.shareToken, meta.createdAt, meta.updatedAt, ...declaration(meta)],
         );
         if (inserted.rows.length === 0) throw conflict('An artifact with this id already exists', { id: meta.id });
         await writeVersions(meta);
@@ -147,10 +199,11 @@ export function createPostgresAdapter(pool: PgLike): PgAdapter {
       if (typeof expect === 'number') {
         const updated = await pool.query(
           `update artifact_meta
-              set title = $2, description = $3, version = $4, share_token = $5, updated_at = $6
+              set title = $2, description = $3, version = $4, share_token = $5, updated_at = $6,
+                  capabilities = $8::jsonb, contract = $9
             where id = $1 and version = $7
             returning id`,
-          [meta.id, meta.title, meta.description, meta.version, meta.shareToken, meta.updatedAt, expect],
+          [meta.id, meta.title, meta.description, meta.version, meta.shareToken, meta.updatedAt, expect, ...declaration(meta)],
         );
         if (updated.rows.length === 0) {
           const current = await pool.query('select version from artifact_meta where id = $1', [meta.id]);
@@ -167,9 +220,10 @@ export function createPostgresAdapter(pool: PgLike): PgAdapter {
 
       // No expectation: a plain replace (used by share/unshare, which do not change the version).
       const updated = await pool.query(
-        `update artifact_meta set title = $2, description = $3, version = $4, share_token = $5, updated_at = $6
+        `update artifact_meta set title = $2, description = $3, version = $4, share_token = $5, updated_at = $6,
+                capabilities = $7::jsonb, contract = $8
           where id = $1 returning id`,
-        [meta.id, meta.title, meta.description, meta.version, meta.shareToken, meta.updatedAt],
+        [meta.id, meta.title, meta.description, meta.version, meta.shareToken, meta.updatedAt, ...declaration(meta)],
       );
       if (updated.rows.length === 0) throw conflict('No such artifact', { id: meta.id });
     },
@@ -180,7 +234,7 @@ export function createPostgresAdapter(pool: PgLike): PgAdapter {
 
     async list(owner, options) {
       const rows = await pool.query(
-        `select id, title, description, owner, version, share_token, created_at, updated_at
+        `select id, title, description, owner, version, share_token, created_at, updated_at, capabilities, contract
            from artifact_meta where owner = $1 order by updated_at desc limit $2`,
         [owner, options?.limit ?? 50],
       );
@@ -283,7 +337,9 @@ export function createPostgresAdapter(pool: PgLike): PgAdapter {
     comments,
     state: createPostgresStateStore(pool),
     events: createPostgresEventLog(pool),
-    schema: `${SCHEMA_SQL}\n${STATE_SCHEMA_SQL}\n${EVENTS_SCHEMA_SQL}`,
+    grants: createRpcGrantStore(callFunction(pool)),
+    docs: createRpcDocStore(callFunction(pool), options),
+    schema: `${SCHEMA_SQL}\n${STATE_SCHEMA_SQL}\n${EVENTS_SCHEMA_SQL}\n${RUNTIME_SCHEMA_SQL}`,
   };
 }
 
@@ -303,7 +359,17 @@ function toMeta(row: Record<string, unknown>, versions: Record<string, unknown>[
     shareToken: (row.share_token as string | null) ?? null,
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
+    // A row with no declaration stays exactly as it was before ADR 0007 (no keys), so metadata read
+    // from here equals what memory returns for the same publish.
+    ...(row.capabilities == null
+      ? {}
+      : { capabilities: row.capabilities as DeclaredCapabilities, contract: (row.contract as string | null) ?? null }),
   };
+}
+
+/** The `capabilities`/`contract` columns for a write: both null when the artifact declares nothing. */
+function declaration(meta: ArtifactMeta): [string | null, string | null] {
+  return [meta.capabilities === undefined ? null : JSON.stringify(meta.capabilities), meta.contract ?? null];
 }
 
 async function hydrateThread(pool: PgLike, row: Record<string, unknown>): Promise<ThreadState> {

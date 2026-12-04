@@ -9,7 +9,10 @@ import { DomainError, conflict, forbidden, notFound, invalid, type DomainErrorCo
 import { DEFAULT_LIMITS, type Limits } from '../domain/policy/contract.ts';
 import { accessFor, DEFAULT_ACCESS } from '../domain/access.ts';
 import { artifactCsp } from '../domain/policy/csp.ts';
-import type { ArtifactStore, BodyStore, CommentStore, Runtime, StateStore, AccessStore, LeadStore, AnalyticsStore } from '../ports/index.ts';
+import { normalizeFragment } from '../domain/policy/fragment.ts';
+import { unsupported } from '../domain/errors.ts';
+import type { AccessStore, AnalyticsStore, ArtifactStore, AssetStore, BodyStore, CommentStore, DocStore, FileSourceRegistry, GrantStore, LeadStore, PrincipalDirectory, RoomHub, Runtime, Sampler, StateStore, ToolGateway, UploadTicketLedger } from '../ports/index.ts';
+import { assertDeclarationServable } from './capabilities/declaration.ts';
 
 export interface Deps {
   readonly store: ArtifactStore;
@@ -33,6 +36,35 @@ export interface Deps {
   readonly events?: { since(input: { artifactId: string; after: unknown; limit?: unknown }): Promise<{ events: unknown[]; cursor: number }> };
   readonly runtime: Runtime;
   readonly limits?: Limits;
+  /**
+   * The capability runtime's ports (ADR 0007). All optional: a deployment that wires none of them is
+   * the single-owner deployment it always was. `docs` defaults to a state-backed store when `state`
+   * is present; `grants` and `directory` default to "owner only".
+   */
+  readonly caps?: RuntimePorts;
+  /**
+   * The host verifies visitors' email by its own means (and passes `AccessIdentity` to the use cases), so
+   * link roles above `viewer` are meaningful even with no `PrincipalDirectory` (ADR 0006 section 3).
+   */
+  readonly verifiesVisitors?: boolean;
+}
+
+export interface RuntimePorts {
+  readonly grants?: GrantStore;
+  readonly directory?: PrincipalDirectory;
+  readonly docs?: DocStore;
+  /** One-time upload tickets; absent means `artifact_upload_url` and the upload route are `unsupported`. */
+  readonly tickets?: UploadTicketLedger;
+  /** Where `assets` keeps bytes. Absent means a page cannot declare `assets` here. */
+  readonly assets?: AssetStore;
+  /** The file sources this host registered, by name. Absent means a page cannot declare `files` here. */
+  readonly files?: FileSourceRegistry;
+  /** `room`: absent means the capability is not served. */
+  readonly rooms?: RoomHub;
+  /** `sample`: absent means the capability is not served (it cannot work without a model). */
+  readonly sampler?: Sampler;
+  /** `mcp`: the servers the host registered. Absent means the capability is not served. */
+  readonly tools?: ToolGateway;
 }
 
 const limitsOf = (deps: Deps): Limits => deps.limits ?? DEFAULT_LIMITS;
@@ -43,17 +75,31 @@ export interface PublishResult {
 
 export async function publishArtifact(
   deps: Deps,
-  input: { title: string; html: string; description?: string; owner: string },
+  input: {
+    title: string;
+    html: string;
+    description?: string;
+    owner: string;
+    /** The runtime capabilities the page declares (ADR 0007); validated against the registry. */
+    capabilities?: unknown;
+    contract?: unknown;
+    /** Opt in to wrapping an HTML fragment into the complete document the contract requires. */
+    normalize?: boolean;
+  },
 ): Promise<PublishResult> {
   const artifact = Artifact.create({
     id: deps.runtime.ids.artifactId(),
     title: input.title,
     ...(input.description === undefined ? {} : { description: input.description }),
-    html: input.html,
+    html: input.normalize === true ? normalizeFragment(input.html) : input.html,
     owner: input.owner,
     now: deps.runtime.now(),
     limits: limitsOf(deps),
+    ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
+    ...(input.contract === undefined ? {} : { contract: input.contract }),
   });
+  assertStoreKeepsDeclaration(deps, artifact.snapshot());
+  await assertDeclarationServable(deps, artifact.snapshot().capabilities, input.owner);
 
   await persistWithBodies(deps, artifact.snapshot(), artifact.bodies(), { expectVersion: null });
   await deps.runtime.events.publish(artifact.pullEvents());
@@ -70,6 +116,13 @@ export interface UpdateArtifactInput {
   readonly edits?: readonly { readonly oldStr: string; readonly newStr: string }[];
   readonly title?: string;
   readonly description?: string;
+  /** Omit to carry the stored set forward, `{}` to clear, non-empty for the full new set. */
+  readonly capabilities?: unknown;
+  readonly contract?: unknown;
+  /** Opt in to wrapping a replacement `html` fragment into a complete document (edits are never normalized). */
+  readonly normalize?: boolean;
+  /** The caller's level already authorises writing (an `admin` grant); see `Artifact.update`. */
+  readonly authorised?: boolean;
 }
 
 export async function updateArtifact(deps: Deps, input: UpdateArtifactInput): Promise<ArtifactMeta> {
@@ -84,20 +137,42 @@ export async function updateArtifact(deps: Deps, input: UpdateArtifactInput): Pr
       const settings = (await deps.access.get(artifact.id))?.settings ?? DEFAULT_ACCESS;
       editorAuthorized = accessFor({ owner: artifact.owner, validLink: artifact.meta.shareToken === token && await deps.store.resolveShare(token) === artifact.id, identity, settings }).edit;
     }
-    if (!editorAuthorized) artifact.assertOwner(input.by);
+    const authorised = input.authorised === true || editorAuthorized;
+    if (!authorised) artifact.assertOwner(input.by);
     artifact.update({
       editorAuthorized,
+      ...(input.authorised === true ? { authorised: true } : {}),
+      ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
+      ...(input.contract === undefined ? {} : { contract: input.contract }),
       expectedVersion: input.expectedVersion,
       by: input.by,
       now: deps.runtime.now(),
       limits: limitsOf(deps),
-      ...(input.html === undefined ? {} : { html: input.html }),
+      ...(input.html === undefined ? {} : { html: input.normalize === true ? normalizeFragment(input.html) : input.html }),
       ...(input.edits === undefined ? {} : { edits: input.edits }),
       ...(input.title === undefined ? {} : { title: input.title }),
       ...(input.description === undefined ? {} : { description: input.description }),
     });
+    assertStoreKeepsDeclaration(deps, artifact.snapshot());
+    // Only when the declaration was part of this update: `artifact.publish` from a page carries the stored set forward.
+    if (input.capabilities !== undefined) await assertDeclarationServable(deps, artifact.snapshot().capabilities, input.by, authorised ? 'admin' : 'owner');
     return artifact.snapshot();
   });
+}
+
+/**
+ * A store that cannot keep the declaration would drop it and the page would silently lose its
+ * capabilities on the next read. Refuse at the door, in words that name the way out.
+ */
+function assertStoreKeepsDeclaration(deps: Deps, meta: ArtifactMeta): void {
+  const declares = Object.keys(meta.capabilities ?? {}).length > 0;
+  if (declares && deps.store.capabilities.keepsRuntimeDeclaration !== true) {
+    throw unsupported(
+      'This deployment\'s artifact store does not keep runtime capabilities (memory, filesystem, Cloudflare KV, Postgres and Supabase do; ' +
+        'see ADR 0007). Publish without `capabilities`, or use a store that does.',
+      { capabilities: Object.keys(meta.capabilities ?? {}) },
+    );
+  }
 }
 
 export async function getArtifact(deps: Deps, id: string, version?: number): Promise<{ meta: ArtifactMeta; html: string }> {
@@ -140,6 +215,10 @@ export async function deleteArtifact(deps: Deps, input: { id: string; by: string
     await deps.state?.removeArtifact?.(artifact.id);
     await deps.store.remove(artifact.id);
     const bodiesDeleted = await deps.bodies.removeArtifact(artifact.id);
+    // Data and grants belong to the artifact and go with it.
+    await deps.caps?.grants?.removeArtifact(artifact.id);
+    await deps.caps?.docs?.removeArtifact(artifact.id);
+    await deps.caps?.assets?.removeArtifact(artifact.id);
     return { bodiesDeleted };
   });
 }
@@ -151,6 +230,8 @@ export interface ServedArtifact {
   readonly csp: string;
   readonly cacheControl: string;
   readonly frameAncestors: readonly string[];
+  /** The page declares runtime capabilities, so a serving adapter should install the capability shim. */
+  readonly declaresCapabilities: boolean;
 }
 
 export interface ViewTokenClaims {
@@ -231,9 +312,14 @@ async function served(
   if (record) await recordView(deps, artifact.meta.id, servedVersion, channel);
   return {
     html,
-    csp: artifactCsp({ limits: limitsOf(deps), frameAncestors }),
+    csp: artifactCsp({
+      limits: limitsOf(deps),
+      frameAncestors,
+      ...(artifact.meta.capabilities?.assets !== undefined ? { assetsSelf: true } : {}),
+    }),
     cacheControl,
     frameAncestors,
+    declaresCapabilities: Object.keys(artifact.meta.capabilities ?? {}).length > 0,
   };
 }
 
@@ -250,7 +336,7 @@ async function recordView(deps: Deps, id: ArtifactMeta['id'], version: number, c
   }
 }
 
-async function verifyViewToken(deps: Deps, token: string | null): Promise<ViewTokenClaims | null> {
+export async function verifyViewToken(deps: Deps, token: string | null): Promise<ViewTokenClaims | null> {
   if (!token) return null;
   // The payload itself contains dots (`v1.<id>.<exp>`), so the signature is the last segment.
   const cut = token.lastIndexOf('.');
@@ -261,6 +347,8 @@ async function verifyViewToken(deps: Deps, token: string | null): Promise<ViewTo
   const ok = await deps.runtime.signer.verify(payload, signature);
   if (!ok) return null;
   const [version, id, exp, encoded, extra] = payload.split('.');
+  // The version prefix is part of what is signed and is matched exactly: a token minted for another
+  // purpose (`blob1.<id>.<exp>`) must never parse as a view token for the same artifact.
   if (!id || !exp || !/^\d{1,12}$/.test(exp) || extra) return null;
   if (version === 'v1' && !encoded) return { id, exp: Number(exp) };
   if (version !== 'v2' || !encoded) return null;

@@ -8,11 +8,14 @@ import { mkdir, readdir, readFile, rm, writeFile, rename } from 'node:fs/promise
 import { dirname, join } from 'node:path';
 import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts';
 import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
-import type { ArtifactStore, BodyStore, CommentStore, LeadStore, StateStore } from '../../ports/index.ts';
+import { docStoreOverState } from '../docstore/over-state.ts';
+import type { ArtifactStore, BodyStore, CommentStore, AssetStore, DocStore, GrantStore, LeadStore, StateStore } from '../../ports/index.ts';
 import { createFsStateStore } from './state.ts';
 import { createFsEventLog } from './events.ts';
 import { createFsLeadStore } from './lead.ts';
+import { createFsGrantStore } from './grants.ts';
 import { conflict } from '../../domain/errors.ts';
+import { createFsAssetStore } from './assets.ts';
 
 export interface FsAdapter {
   readonly store: ArtifactStore;
@@ -21,6 +24,12 @@ export interface FsAdapter {
   readonly state: StateStore;
   /** The email gate's list (ADR 0004). Unused unless a deployment enables the gate. */
   readonly leads: LeadStore;
+  /** Who besides the owner may use an artifact (ADR 0007). */
+  readonly grants: GrantStore;
+  /** The `db` capability's documents, as a state-backed store with its limits declared. */
+  readonly docs: DocStore;
+  /** The `assets` capability's bytes (ADR 0007, Tier 2). */
+  readonly assets: AssetStore;
   readonly events: ReturnType<typeof createFsEventLog>;
 }
 
@@ -47,7 +56,7 @@ export function createFsAdapter(root: string): FsAdapter {
   const threadPath = (id: string) => join(root, 'threads', `${id}.json`);
 
   const store: ArtifactStore = {
-    capabilities: { atomicConditionalWrite: false, consistentListings: true, transactionalBodies: false },
+    capabilities: { atomicConditionalWrite: false, consistentListings: true, transactionalBodies: false, keepsRuntimeDeclaration: true },
 
     async get(id) {
       return readJson<ArtifactMeta>(metaPath(id));
@@ -149,12 +158,16 @@ export function createFsAdapter(root: string): FsAdapter {
     },
   };
 
+  const state = createFsStateStore(root);
   return {
     store,
     bodies,
     comments,
-    state: createFsStateStore(root),
+    state,
+    docs: docStoreOverState(state),
+    assets: createFsAssetStore(root),
     leads: createFsLeadStore(root),
+    grants: createFsGrantStore(root),
     events: createFsEventLog(root),
   };
 }
