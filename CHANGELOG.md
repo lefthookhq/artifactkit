@@ -1,5 +1,12 @@
 # @artifactkitdev/core
 
+## 0.2.3
+
+### Patch Changes
+
+- 877b117: Prepare the first public npm prerelease of ArtifactKit, including the capability runtime, durable Supabase upload tickets, adapters, browser bridges, and CLI.
+- c84c3c1: Prepare a follow-up preview to verify the protected GitHub Actions release workflow and npm provenance after the initial local bootstrap publication. Runtime behavior is unchanged.
+
 ## 0.2.3-next.1
 
 ### Patch Changes
