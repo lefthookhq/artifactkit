@@ -73,9 +73,11 @@ export const userModule: CapabilityModule = {
           switch (args.name) {
             case 'data.write':
               return canWriteShared(rulesOf(ctx), { id: ctx.principal.id, level: ctx.level });
-            case 'files.write':
             case 'assets.write':
-              // Those capabilities are not served by this kit version, so nothing is writable through them.
+              // Uploading is writer-only and needs the page to have declared `assets`.
+              return ctx.declared.assets !== undefined && atLeast(ctx.level, 'admin');
+            case 'files.write':
+              // `files` is read-only by construction: there is nothing to write through it.
               return false;
             default:
               // "people.add" is the share menu's own control; this kit has none, and an unknown name is false.

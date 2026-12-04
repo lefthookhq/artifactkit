@@ -150,13 +150,50 @@ const DESCRIPTORS: readonly CapabilityDescriptor[] = [
     summary: 'offer a generated file; the viewer confirms in the chrome',
     validate: none('downloads'),
   },
-  ...(['assets', 'files', 'room', 'sample', 'mcp', 'dictation'] as const).map(
+  {
+    name: 'assets',
+    aliases: [],
+    status: 'served',
+    // Writer-only, like Claude: a viewer below `admin` resolves null and still sees the images
+    // (the blob route needs no capability), they just cannot upload or delete.
+    minLevel: 'admin',
+    writerOnly: true,
+    alwaysServed: false,
+    chromeOnly: false,
+    requiresPrincipal: true,
+    summary: 'store images, SVG, video, PDF, fonts and text files for the artifact; served at /_blob/<id>',
+    validate: none('assets'),
+  },
+  {
+    name: 'files',
+    aliases: [],
+    status: 'served',
+    minLevel: 'view',
+    writerOnly: false,
+    alwaysServed: false,
+    chromeOnly: false,
+    requiresPrincipal: true,
+    summary: 'read-only list/read/download of a host-registered file source, as the viewer',
+    validate(config) {
+      // Claude names the source `project`; this kit calls it `source`. Either is accepted and stored as `source`.
+      const c = exact('files', config, ['source', 'project']);
+      const name = c.source ?? c.project;
+      if (c.source !== undefined && c.project !== undefined && c.source !== c.project) {
+        throw invalid('capabilities.files names its source twice ("source" and "project") with different values; use "source"');
+      }
+      if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(name)) {
+        throw invalid('capabilities.files.source is the name of a file source the host registered, like { "source": "project-docs" }');
+      }
+      return { source: name };
+    },
+  },
+  ...(['room', 'sample', 'mcp', 'dictation'] as const).map(
     (name): CapabilityDescriptor => ({
       name,
       aliases: [],
       status: 'planned',
-      minLevel: name === 'assets' ? 'admin' : name === 'room' ? 'interact' : 'view',
-      writerOnly: name === 'assets',
+      minLevel: name === 'room' ? 'interact' : 'view',
+      writerOnly: false,
       alwaysServed: false,
       chromeOnly: name === 'dictation',
       requiresPrincipal: false,

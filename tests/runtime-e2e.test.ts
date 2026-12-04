@@ -43,7 +43,7 @@ describe('the Application Queue page, end to end', () => {
     assert.equal(Object.isFrozen(db), true);
     assert.equal(page.claude.use('db'), page.claude.use('db'), 'a served capability is memoised: the same promise object');
     assert.equal(await page.claude.use('nonsense'), null);
-    assert.equal(await page.claude.use('assets'), null, 'a planned capability is simply absent');
+    assert.equal(await page.claude.use('dictation'), null, 'a planned capability is simply absent');
     assert.equal(await page.claude.use('comments'), null, 'not declared');
     assert.equal(await page.claude.use('artifact'), null, 'not declared');
     assert.equal(Object.isFrozen(page.claude), true);

@@ -72,7 +72,7 @@ describe('capability declaration', () => {
   });
 
   it('refuses a planned capability instead of letting the page silently get null', () => {
-    assert.throws(() => validateCapabilities({ assets: {} }), /does not serve it yet/);
+    assert.throws(() => validateCapabilities({ dictation: {} }), /does not serve it yet/);
   });
 
   it('refuses bad config in words that name the fix', () => {

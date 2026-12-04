@@ -13,6 +13,7 @@ import {
   mergeDeclaration,
   type DeclaredCapabilities,
 } from '../capability/registry.ts';
+import { privateCapabilities } from '../capability/visibility.ts';
 
 export type ArtifactId = string & { readonly __brand: 'ArtifactId' };
 
@@ -100,6 +101,19 @@ export type ArtifactEvent =
       readonly deleted?: boolean;
       readonly by: string;
     }
+  /**
+   * An asset was stored or removed (ADR 0005, `assets`). Names the asset, its type and its size and
+   * never carries a byte: the log is for "what happened", the blob route is for the content.
+   */
+  | {
+      readonly type: 'artifact.asset.uploaded';
+      readonly id: ArtifactId;
+      readonly assetId: string;
+      readonly contentType: string;
+      readonly bytes: number;
+      readonly by: string;
+    }
+  | { readonly type: 'artifact.asset.deleted'; readonly id: ArtifactId; readonly assetId: string; readonly by: string }
   | { readonly type: 'comment.thread.created'; readonly id: ArtifactId; readonly threadId: string; readonly by: string }
   | {
       readonly type: 'comment.thread.resolved';
@@ -249,6 +263,10 @@ export class Artifact {
             ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
             ...(input.contract === undefined ? {} : { contract: input.contract }),
           });
+    if (declared && this.#state.shareToken) {
+      const blocked = privateCapabilities(declared.capabilities);
+      if (blocked.length > 0) throw refuseShared(this.#state.id, blocked, 'declare');
+    }
     const entry: VersionEntry = {
       version: this.#state.version + 1,
       html,
@@ -279,6 +297,8 @@ export class Artifact {
 
   /** Idempotent: sharing an already-shared artifact keeps the existing link rather than breaking it. */
   share(input: { token: string; by: string }): { token: string; changed: boolean } {
+    const blocked = privateCapabilities(this.#state.capabilities);
+    if (blocked.length > 0) throw refuseShared(this.#state.id, blocked, 'share');
     if (this.#state.shareToken === input.token) return { token: input.token, changed: false };
     this.#state = { ...this.#state, shareToken: input.token };
     this.#events.push({ type: 'artifact.shared', id: this.#state.id, by: input.by });
@@ -323,6 +343,21 @@ export class Artifact {
 }
 
 export const bodyKey = (id: ArtifactId, version: number): string => `${id}/${version}`;
+
+/** A declaring artifact is organisation-internal (see `capability/visibility.ts`); the message names the way out. */
+function refuseShared(id: ArtifactId, names: readonly string[], act: 'declare' | 'share') {
+  const list = names.join(', ');
+  return act === 'share'
+    ? forbidden(
+        `This artifact declares ${list}, which keeps it internal: a public share link is refused. ` +
+          'Publish a copy without that capability to share it, or give people access through grants.',
+        { id, capabilities: [...names] },
+      )
+    : forbidden(
+        `${list} cannot be declared on an artifact that has a public share link. Unshare it first (artifact_unshare), then declare it.`,
+        { id, capabilities: [...names] },
+      );
+}
 
 function notFoundVersion(id: ArtifactId, version: number) {
   return Object.assign(new Error(`Artifact ${id} has no version ${version}`), { code: 'not_found' as const });

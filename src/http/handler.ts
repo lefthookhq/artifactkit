@@ -13,6 +13,7 @@ import { withCommentPicker } from '../browser/comment-picker.ts';
 import { ARTIFACT_ID_PATTERN } from '../domain/artifact/artifact.ts';
 import { createInProcessRateLimit } from '../adapters/memory/rate-limit.ts';
 import { GATE_CSP, renderGatePage } from './gate-page.ts';
+import { createBlobHandler } from './blob.ts';
 import type { AnalyticsSink, LeadStore, RateLimiter } from '../ports/index.ts';
 
 /**
@@ -58,6 +59,8 @@ const MAX_FORM_BYTES = 4096;
 export function createArtifactHandler(options: HandlerOptions): (request: Request) => Promise<Response> {
   const nowSeconds = options.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
   const gate = options.gate;
+  // `/_blob/<id>` exists only where the deployment wired an asset store (ADR 0005, `assets`).
+  const blobs = options.deps.caps?.assets ? createBlobHandler(options.deps) : undefined;
 
   // Created once per handler, so the windows outlive a request. Two budgets: the reader's, which is
   // the one that stops a script working through a list, and the artifact's, which is the blunt cap.
@@ -73,6 +76,10 @@ export function createArtifactHandler(options: HandlerOptions): (request: Reques
 
     const method = request.method.toUpperCase();
     const url = new URL(request.url);
+    if (blobs) {
+      const served = await blobs(request, url.pathname);
+      if (served) return served;
+    }
     const view = /^\/v\/([^/]+)\/?$/.exec(url.pathname);
     const share = /^\/s\/([^/]+)\/?$/.exec(url.pathname);
     const gated = gate?.enabled === true && Boolean(share?.[1] && SHARE_TOKEN.test(share[1])) && readerLimit !== undefined;

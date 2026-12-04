@@ -8,7 +8,8 @@ import { DomainError, conflict, forbidden, notFound, invalid, type DomainErrorCo
 import { DEFAULT_LIMITS, type Limits } from '../domain/policy/contract.ts';
 import { artifactCsp } from '../domain/policy/csp.ts';
 import { unsupported } from '../domain/errors.ts';
-import type { ArtifactStore, BodyStore, CommentStore, DocStore, GrantStore, PrincipalDirectory, Runtime, StateStore } from '../ports/index.ts';
+import type { ArtifactStore, AssetStore, BodyStore, CommentStore, DocStore, FileSourceRegistry, GrantStore, PrincipalDirectory, Runtime, StateStore } from '../ports/index.ts';
+import { assertDeclarationServable } from './capabilities/declaration.ts';
 
 export interface Deps {
   readonly store: ArtifactStore;
@@ -41,6 +42,10 @@ export interface RuntimePorts {
   readonly grants?: GrantStore;
   readonly directory?: PrincipalDirectory;
   readonly docs?: DocStore;
+  /** Where `assets` keeps bytes. Absent means a page cannot declare `assets` here. */
+  readonly assets?: AssetStore;
+  /** The file sources this host registered, by name. Absent means a page cannot declare `files` here. */
+  readonly files?: FileSourceRegistry;
 }
 
 const limitsOf = (deps: Deps): Limits => deps.limits ?? DEFAULT_LIMITS;
@@ -73,6 +78,7 @@ export async function publishArtifact(
     ...(input.contract === undefined ? {} : { contract: input.contract }),
   });
   assertStoreKeepsDeclaration(deps, artifact.snapshot());
+  await assertDeclarationServable(deps, artifact.snapshot().capabilities, input.owner);
 
   await persistWithBodies(deps, artifact.snapshot(), artifact.bodies(), { expectVersion: null });
   await deps.runtime.events.publish(artifact.pullEvents());
@@ -114,6 +120,8 @@ export async function updateArtifact(deps: Deps, input: UpdateArtifactInput): Pr
       ...(input.description === undefined ? {} : { description: input.description }),
     });
     assertStoreKeepsDeclaration(deps, artifact.snapshot());
+    // Only when the declaration was part of this update: `artifact.publish` from a page carries the stored set forward.
+    if (input.capabilities !== undefined) await assertDeclarationServable(deps, artifact.snapshot().capabilities, input.by, input.authorised === true ? 'admin' : 'owner');
     return artifact.snapshot();
   });
 }
@@ -175,6 +183,7 @@ export async function deleteArtifact(deps: Deps, input: { id: string; by: string
     // Data and grants belong to the artifact and go with it.
     await deps.caps?.grants?.removeArtifact(artifact.id);
     await deps.caps?.docs?.removeArtifact(artifact.id);
+    await deps.caps?.assets?.removeArtifact(artifact.id);
     return { bodiesDeleted };
   });
 }
@@ -250,7 +259,11 @@ async function served(
   if (record) await recordView(deps, artifact.meta.id, servedVersion, channel);
   return {
     html,
-    csp: artifactCsp({ limits: limitsOf(deps), frameAncestors }),
+    csp: artifactCsp({
+      limits: limitsOf(deps),
+      frameAncestors,
+      ...(artifact.meta.capabilities?.assets !== undefined ? { assetsSelf: true } : {}),
+    }),
     cacheControl,
     frameAncestors,
   };
@@ -269,7 +282,7 @@ async function recordView(deps: Deps, id: ArtifactMeta['id'], version: number, c
   }
 }
 
-async function verifyViewToken(deps: Deps, token: string | null): Promise<ViewTokenClaims | null> {
+export async function verifyViewToken(deps: Deps, token: string | null): Promise<ViewTokenClaims | null> {
   if (!token) return null;
   // The payload itself contains dots (`v1.<id>.<exp>`), so the signature is the last segment.
   const cut = token.lastIndexOf('.');
@@ -279,8 +292,10 @@ async function verifyViewToken(deps: Deps, token: string | null): Promise<ViewTo
   if (!payload || !signature) return null;
   const ok = await deps.runtime.signer.verify(payload, signature);
   if (!ok) return null;
-  const [, id, exp] = payload.split('.');
-  if (!id || !exp || !/^\d{1,12}$/.test(exp)) return null;
+  const [prefix, id, exp] = payload.split('.');
+  // The prefix is part of what is signed: without this check a token minted for another purpose
+  // (`blob1.<id>.<exp>`) would parse as a view token for the same artifact.
+  if (prefix !== 'v1' || !id || !exp || !/^\d{1,12}$/.test(exp)) return null;
   return { id, exp: Number(exp) };
 }
 
