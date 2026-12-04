@@ -6,12 +6,13 @@
 import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts';
 import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
 import { docStoreOverState } from '../docstore/over-state.ts';
-import type { ArtifactStore, BodyStore, CommentStore, DocStore, GrantStore, LeadStore, StateStore } from '../../ports/index.ts';
+import type { ArtifactStore, BodyStore, CommentStore, AssetStore, DocStore, GrantStore, LeadStore, StateStore } from '../../ports/index.ts';
 import { createMemoryStateStore } from './state.ts';
 import { createMemoryEventLog } from './events.ts';
 import { createMemoryLeadStore } from './lead.ts';
 import { createMemoryGrantStore } from './grants.ts';
 import { conflict } from '../../domain/errors.ts';
+import { createMemoryAssetStore } from './assets.ts';
 
 export interface MemoryAdapter {
   readonly store: ArtifactStore;
@@ -24,6 +25,8 @@ export interface MemoryAdapter {
   readonly grants: GrantStore;
   /** The `db` capability's documents, as a state-backed store with its limits declared. */
   readonly docs: DocStore;
+  /** The `assets` capability's bytes (ADR 0005, Tier 2). */
+  readonly assets: AssetStore;
   readonly events: ReturnType<typeof createMemoryEventLog>;
   /** Everything, for assertions in tests and for the demo server. */
   readonly inspect: { readonly metas: Map<string, ArtifactMeta>; readonly bodies: Map<string, string> };
@@ -114,5 +117,5 @@ export function createMemoryAdapter(): MemoryAdapter {
     },
   };
 
-  return { store, bodies: bodyStore, comments: commentStore, state, leads: createMemoryLeadStore(), grants: createMemoryGrantStore(), docs: docStoreOverState(state), events, inspect: { metas, bodies } };
+  return { store, bodies: bodyStore, comments: commentStore, state, leads: createMemoryLeadStore(), grants: createMemoryGrantStore(), docs: docStoreOverState(state), assets: createMemoryAssetStore(), events, inspect: { metas, bodies } };
 }
