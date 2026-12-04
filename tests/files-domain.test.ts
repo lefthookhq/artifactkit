@@ -91,6 +91,15 @@ describe('paging', () => {
     assert.equal(third.entries.length, 200);
     assert.equal(third.cursor, undefined);
   });
+  it('a cursor for a folder outside Latin-1 round-trips (it used to throw InvalidCharacterError from btoa)', () => {
+    for (const folder of ['日本語', 'dossier/été', '😀/emoji', 'ディレクトリ/ファイル']) {
+      const cursor = encodeCursor(500, folder, true);
+      assert.match(cursor, /^[A-Za-z0-9_-]+$/, 'still URL-safe');
+      assert.equal(decodeCursor(cursor, folder, true), 500);
+      assert.equal(fileCode(() => decodeCursor(cursor, `${folder}x`, true)), 'bad_request');
+    }
+    assert.equal(encodeCursor(10, 'src', false), 'eyJvIjoxMCwiayI6ImY6c3JjIn0', 'ASCII cursors are byte-identical to what a bare btoa produced');
+  });
   it('a cursor belongs to one listing, and malformed cursors are bad_request', () => {
     const cursor = encodeCursor(10, 'src', false);
     assert.equal(decodeCursor(cursor, 'src', false), 10);

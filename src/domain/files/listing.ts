@@ -5,6 +5,7 @@
  * be replayed against a different folder (`bad_request` if it is).
  */
 
+import { decodeBase64Url, encodeBase64Url } from '../base64url.ts';
 import { fileError } from './errors.ts';
 import { MAX_LIST_PAGE } from './limits.ts';
 import { comparePaths } from './paths.ts';
@@ -16,8 +17,13 @@ export interface ListedEntry {
   readonly createdAt?: string;
 }
 
-const b64url = (s: string): string => btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-const unb64url = (s: string): string => atob(s.replace(/-/g, '+').replace(/_/g, '/'));
+// The cursor embeds the folder path, and a path may hold any Unicode. `btoa` only takes Latin-1 and
+// throws on a folder like 日本語, so the JSON goes through UTF-8 bytes first (the shared helper). For
+// ASCII paths the bytes are identical to what a bare btoa produced; a cursor containing Latin-1
+// characters from before this change would not decode, but none shipped (nothing was published) and a
+// cursor only lives as long as one paging session.
+const b64url = encodeBase64Url;
+const unb64url = decodeBase64Url;
 
 /** What the cursor is bound to: the folder and whether the listing is recursive. */
 const bind = (path: string, recursive: boolean): string => `${recursive ? 'r' : 'f'}:${path}`;

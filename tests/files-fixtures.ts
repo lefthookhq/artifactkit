@@ -66,15 +66,15 @@ export interface Built {
   change(path: string, content: string): Promise<void>;
 }
 
-export const builders: [string, () => Promise<Built>][] = [
+export const buildersFor = (treeOf: () => Record<string, string | Uint8Array>): [string, () => Promise<Built>][] => [
   ['memory', async () => {
-    const tree = projectTree();
+    const tree = treeOf();
     let source = createMemoryFileSource(tree);
     return { get source() { return source; }, async change(path, content) { tree[path] = content; source = createMemoryFileSource(tree); } };
   }],
   ['local', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'artifactkit-files-'));
-    await writeTree(dir, projectTree());
+    await writeTree(dir, treeOf());
     await mkdir(join(dir, '.git'), { recursive: true });
     await writeFile(join(dir, '.git', 'config'), '[remote "origin"]\n\turl = https://user:token@example.com/x.git\n');
     return {
@@ -88,7 +88,7 @@ export const builders: [string, () => Promise<Built>][] = [
   }],
   ['git', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'artifactkit-git-'));
-    await writeTree(dir, projectTree());
+    await writeTree(dir, treeOf());
     git(dir, 'init', '-q', '-b', 'main');
     git(dir, 'add', '-A');
     git(dir, '-c', 'core.hooksPath=/dev/null', 'commit', '-q', '-m', 'init');
@@ -103,5 +103,15 @@ export const builders: [string, () => Promise<Built>][] = [
     };
   }],
 ];
+
+export const builders = buildersFor(projectTree);
+
+/** A folder whose name is outside Latin-1 and holds more than one page, for the listing cursor. */
+export const UNICODE_DIR = '日本語/ディレクトリ';
+export const unicodeBuilders = buildersFor(() => {
+  const tree: Record<string, string | Uint8Array> = { 'README.md': 'x\n' };
+  for (let i = 0; i < 620; i++) tree[`${UNICODE_DIR}/ファイル${String(i).padStart(4, '0')}.txt`] = `n ${i}\n`;
+  return tree;
+});
 
 export { enc };

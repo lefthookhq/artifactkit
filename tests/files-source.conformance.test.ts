@@ -5,7 +5,7 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { BIG, builders, enc } from './files-fixtures.ts';
+import { BIG, UNICODE_DIR, builders, enc, unicodeBuilders } from './files-fixtures.ts';
 
 const fileCode = async (promise: Promise<unknown>): Promise<string> => {
   try {
@@ -202,6 +202,32 @@ for (const [name, fresh] of builders) {
         assert.equal(await fileCode(source.read(path)), 'not_found', path);
       }
       assert.deepEqual((await source.list({ path: 'src' })).entries.map((e) => e.path), ['src/index.ts', 'src/util']);
+    });
+  });
+}
+
+for (const [name, fresh] of unicodeBuilders) {
+  describe(`[${name}] FileSource listing cursor with non-Latin-1 names`, () => {
+    it('pages a folder with a Unicode name and more than 500 entries, flat and recursive', async () => {
+      const { source } = await fresh();
+      for (const recursive of [false, true]) {
+        const seen: string[] = [];
+        let cursor: string | undefined;
+        let pages = 0;
+        do {
+          const page = await source.list({ path: UNICODE_DIR, recursive, ...(cursor ? { cursor } : {}) });
+          seen.push(...page.entries.map((e) => e.path));
+          cursor = page.cursor;
+          pages++;
+        } while (cursor);
+        assert.equal(pages, 2, `recursive=${recursive}`);
+        assert.equal(new Set(seen).size, 620);
+        assert.deepEqual(seen, [...seen].sort());
+      }
+      // the cursor is still bound to its own listing
+      const first = await source.list({ path: UNICODE_DIR });
+      assert.equal(await fileCode(source.list({ path: '日本語', cursor: first.cursor as string })), 'bad_request');
+      assert.equal(await fileCode(source.list({ path: UNICODE_DIR, recursive: true, cursor: first.cursor as string })), 'bad_request');
     });
   });
 }
