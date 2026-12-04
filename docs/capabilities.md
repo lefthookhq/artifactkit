@@ -180,10 +180,16 @@ conformance entry for every adapter.
 
 | port | memory | fs | KV | postgres / supabase |
 |---|---|---|---|---|
-| `ArtifactStore` keeps `capabilities`/`contract` | yes | yes | yes | **no**: publishing a declaration is refused as `unsupported` |
-| `GrantStore` | yes | yes | not yet | not yet |
-| `DocStore` | state-backed | state-backed | state-backed (no conditional put) | not yet (native `documents` table is a later slice) |
+| `ArtifactStore` keeps `capabilities`/`contract` | yes | yes | yes | yes (columns on the artifact row; run the migration first, see [native-stores](native-stores.md)) |
+| `GrantStore` | yes | yes | not yet | yes (`artifact_grant`) |
+| `DocStore` | state-backed | state-backed | state-backed (no conditional put) | native (`artifact_document`): SQL where/order/limit/cursor, atomic batch, atomic conditional write |
+| `AssetStore` | not yet | not yet | not yet | not yet (TODO when its port lands) |
 | `PrincipalDirectory` | reference (tokens in config) | same | same | yours (seanspeaks.me supplies a Supabase-backed one) |
+
+What differs on the native stores (full list, SQL/evaluator agreement and upgrade notes in
+[native-stores](native-stores.md)): object key order is not preserved, U+0000 and unpaired surrogates in a document
+are refused, and a few query shapes (object-valued comparisons, ordering by arrays/objects) are finished by the
+application's evaluator instead of SQL.
 
 ## Known gaps
 

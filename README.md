@@ -65,6 +65,7 @@ can see an `import` crossing that boundary the other way, it is a bug.
 | Port | What the core needs | Reference implementations |
 |---|---|---|
 | `ArtifactStore` | metadata + share index, with capabilities | memory, fs, Cloudflare KV, Postgres, Supabase |
+| `GrantStore`, `DocStore` | grants and the `db` capability's documents (ADR 0005; [native stores](docs/native-stores.md)) | memory, fs, KV (docs, state-backed), Postgres, Supabase |
 | `BodyStore` | version bodies, keyed `<id>/<version>` | memory, fs, KV, Postgres, Supabase |
 | `CommentStore` | threads and comments | memory, fs, KV, Postgres, Supabase |
 | `Clock`, `IdSource` | time and ids, injectable | node runtime |

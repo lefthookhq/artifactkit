@@ -14,9 +14,12 @@ const adapter = createSupabaseAdapter(
 const deps = { store: adapter.store, bodies: adapter.bodies, comments: adapter.comments, runtime };
 ```
 
-Provides `ArtifactStore`, `BodyStore` and `CommentStore`. Artifact state and the event log are not
-part of this adapter (leave `deps.state` unset). Capabilities are all true, because each write is one
-RPC and therefore one transaction.
+Provides `ArtifactStore`, `BodyStore`, `CommentStore` and, for the ADR 0005 runtime, `GrantStore` (`adapter.grants`)
+and `DocStore` (`adapter.docs`); wire the last two as `deps.caps = { grants: adapter.grants, docs: adapter.docs }`.
+Artifact state and the event log are not part of this adapter (leave `deps.state` unset). Capabilities are all
+true, because each write is one RPC and therefore one transaction, and the artifact store keeps the page's runtime
+declaration (`capabilities`, `contract`). How the grant and document stores work, what to run when upgrading an
+existing install, and how to roll back: [native-stores.md](native-stores.md).
 
 The core commits each operation through the optional `ArtifactStore.putWithBodies` method. Its body
 bundle stays paired with that operation's metadata through the atomic RPC, so concurrent updates can
@@ -31,15 +34,18 @@ for concurrent writes.
 
 `SUPABASE_SCHEMA_SQL` (also `adapter.schema`) is idempotent and creates:
 
-- a private schema `artifactkit` with five tables, **not** exposed through the Data API, RLS enabled
+- a private schema `artifactkit` with seven tables (the five below plus `artifact_grant` and `artifact_document`), **not** exposed through the Data API, RLS enabled
   on all of them with no policies, and no privileges for `anon` or `authenticated`;
-- twelve narrow `public.artifactkit_*` functions (`SUPABASE_RPC_NAMES`), all `SECURITY INVOKER` with an
-  empty `search_path`, each doing one thing the ports need. None takes SQL text;
+- twenty-four narrow `public.artifactkit_*` functions (`SUPABASE_RPC_NAMES`: twelve for artifacts, bodies, shares
+  and comments, twelve for grants, documents and the schema version), all `SECURITY INVOKER` with an empty
+  `search_path`, each doing one thing the ports need. None takes SQL text. Four helpers live in the private
+  `artifactkit` schema and are not callable by API roles;
 - explicit `revoke ... from public, anon, authenticated` and `grant execute ... to service_role` on every
   function, and `grant ... to service_role` on the tables.
 
 `artifactkit_put` writes the metadata, enforces the expected version (`create` / `cas` / `replace`) and
-inserts the new version bodies in one call. A stale write returns a conflict and changes nothing; a
+inserts the new version bodies in one call (and, since ADR 0005, the page's declaration: a caller that does not send it
+leaves the stored one alone). A stale write returns a conflict and changes nothing; a
 failure while storing a body rolls the metadata write back.
 
 ## One-time setup needs a privileged connection

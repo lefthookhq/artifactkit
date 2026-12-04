@@ -1,6 +1,6 @@
 # ADR 0005 — A capability runtime, so an artifact page written for Claude runs here
 
-**Status:** accepted; steps 1-3 implemented (see Amendments) · **Date:** 2026-12-04
+**Status:** accepted; steps 1-3 and the Postgres/Supabase part of step 5 implemented (see Amendments) · **Date:** 2026-12-04
 
 ## Context
 
@@ -251,3 +251,35 @@ Where reality forced a change, or where the ADR left a gap, in the order they ca
     handler (the package exports the source for an embedder to bundle), HTML fragments are not accepted as pages
     (Claude wraps them; the page contract is unchanged), and `GrantStore`/`DocStore` have memory and filesystem
     adapters only.
+
+## Amendments (2026-12-04, from implementing step 5: native Postgres and Supabase stores)
+
+12. **Amendment 4 is lifted.** Postgres and Supabase now keep `capabilities` and `contract` (nullable columns on the
+    artifact row) and declare `keepsRuntimeDeclaration: true`, so a declaring publish is no longer `unsupported` there.
+    The refusal stays for any adapter that does not declare it. The Supabase adapter checks
+    `artifactkit_schema_version()` before the first write that carries a declaration, because an older
+    `artifactkit_put` would accept it and drop it; a caller that never sends the keys (older code) leaves a stored
+    declaration alone.
+13. **The native `GrantStore` and `DocStore` are SQL functions, not client-side SQL.** The ADR assumed a `documents`
+    table the adapter queries. The injected Postgres pool has no transaction handle, so an atomic batch could not be
+    built from separate queries, and the Supabase adapter may only call RPCs. Both stores are therefore the same set of
+    functions (`src/adapters/sql/runtime-schema.ts`, rendered for each home) behind one store implementation
+    (`src/adapters/sql/rpc-stores.ts`) that only calls `fn(args)`. No function takes SQL text; there is no dynamic SQL.
+    The table is `artifact_document` (`artifactkit.artifact_document` on Supabase) with `parent`, `id`, `data jsonb`,
+    `version`, `created_at`, `updated_at`, `updated_by`; a GIN `jsonb_path_ops` index over `data` answers a containment
+    prefilter derived from equality clauses, instead of generated columns, because the queried fields are chosen by pages.
+14. **`DocStore.query` has a stated result shape.** The application runs a query again over a store's result (after its
+    per-document read filter), so a native result must be in evaluator order, one row beyond the page, and must start
+    at the cursor's own document when it still matches. Without that the second pass cuts by value and drops rows tied
+    on the ordered field. Written on the port.
+15. **Pushdown is exact or it is not done.** Clauses whose SQL semantics differ from `domain/db/query.ts` (object values:
+    jsonb ignores key order; UTF-16 versus code-point order for characters from U+E000 up; ordering by arrays or
+    objects) are left to the evaluator: the adapter returns every document that can still match, bounded by
+    `maxDocsPerCollection` (default 50,000 for native stores), and the application finishes. Property tests against
+    random documents and cursor chains hold the SQL path to the evaluator.
+16. **`DocStore.countIn` (optional) added**, and `application/db.ts` uses it for the per-collection room check, so a
+    create no longer reads a whole collection to count it.
+17. **Declared differences on the native stores:** object key order is not preserved; U+0000 and unpaired surrogates
+    in a document are refused; a batch is capped at 200 writes per call (the application caps it at 50).
+18. **Still open:** `AssetStore` has no native adapter (its port is being written separately). Operator guide, upgrade
+    and rollback: `docs/native-stores.md`.
