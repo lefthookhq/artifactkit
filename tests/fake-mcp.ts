@@ -33,7 +33,16 @@ export function fakeMcp(tools: FakeTool[], options: { token?: string } = {}): Fa
     const body = JSON.parse(String(init.body)) as { id?: number; method: string; params?: Record<string, unknown> };
     log.push({ method: body.method, ...(body.method === 'tools/call' ? { tool: String(body.params?.name), args: body.params?.arguments } : {}), headers, session: headers['mcp-session-id'] ?? null });
     if (self.mode.network) throw new TypeError('fetch failed');
-    if (self.mode.hang) await new Promise((_, reject) => init.signal?.addEventListener('abort', () => reject(init.signal?.reason ?? new DOMException('aborted', 'AbortError'))));
+    if (self.mode.hang) {
+      // A real fetch waiting on a socket keeps the event loop alive; a bare pending promise does not.
+      // `AbortSignal.timeout` timers are unref'd, so without a ref'd handle here the process finds nothing
+      // left to wait for and the test runner cancels the test ("event loop has already resolved"), which
+      // is what Node 22 does and Node 24 happened to tolerate. Hold one until the request is aborted.
+      await new Promise((_, reject) => {
+        const hold = setInterval(() => {}, 1 << 30);
+        init.signal?.addEventListener('abort', () => { clearInterval(hold); reject(init.signal?.reason ?? new DOMException('aborted', 'AbortError')); }, { once: true });
+      });
+    }
     if (options.token && headers.authorization !== `Bearer ${options.token}`) return new Response('no', { status: 401 });
     if (self.mode.status) return new Response('x', { status: self.mode.status, headers: self.mode.retryAfter ? { 'retry-after': String(self.mode.retryAfter) } : {} });
 
