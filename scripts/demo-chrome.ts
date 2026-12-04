@@ -10,7 +10,7 @@ import { createActivityWatcher, createDbProvider, createHttpProvider, fetchManif
 export async function mount(options: { artifactId: string; token: string; frame: HTMLIFrameElement }): Promise<void> {
   const http = { artifactId: options.artifactId, headers: () => ({ authorization: `Bearer ${options.token}` }) };
   const activity = createActivityWatcher({
-    fetchEvents: async (after) => (await fetch(`/api/artifacts/${options.artifactId}/events?after=${after}`, { headers: http.headers() })).json(),
+    fetchEvents: async (after) => (await fetch(`/api/artifacts/${options.artifactId}/cap/events?after=${after}`, { headers: http.headers() })).json(),
     intervalMs: 500,
   });
   const manifest = await fetchManifest(http);

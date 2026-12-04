@@ -3,6 +3,7 @@
  *
  *   GET  /api/artifacts/{id}/cap                   what this viewer can run (the chrome's manifest)
  *   POST /api/artifacts/{id}/cap/{cap}             one capability call { op, args } -> { result }
+ *   GET  /api/artifacts/{id}/cap/events            what changed since a cursor, for THIS viewer (`events` is reserved)
  *   GET  /api/artifacts/{id}/data/{path}           a document (even segments) or a collection (odd)
  *   PUT|PATCH|DELETE /api/artifacts/{id}/data/{path}   set | update | delete one document
  *   POST /api/artifacts/{id}/data                  { ops: [...] } a batch, at most 50
@@ -27,6 +28,9 @@ import { getArtifact } from '../application/artifacts.ts';
 import { dbActorOf } from '../application/capabilities/db.ts';
 import type { CapabilityService } from '../application/capabilities/service.ts';
 import type { AuthPolicy } from '../mcp/auth.ts';
+import { accessFor } from '../domain/db/rules.ts';
+import { parseSegments } from '../domain/db/path.ts';
+import { readActivity } from './events.ts';
 import { errorResponse, fail, json } from './json.ts';
 
 export interface CapRoutesOptions {
@@ -90,6 +94,32 @@ export function createCapabilityRoutes(options: CapRoutesOptions) {
     return raw;
   };
 
+  /**
+   * The activity cursor as one viewer may see it. The chrome polls this with the same credential it
+   * calls capabilities with, which the API's own `/events` (the deployment's AuthPolicy) would refuse
+   * for a directory or share-link viewer. Only the kinds a page reacts to are passed on, and no actor
+   * ids; a document change is shown only if this viewer could read that path, so another person's
+   * private subtree is not even named. The cursor still advances past what was held back.
+   */
+  async function viewerActivity(ctx: Awaited<ReturnType<CapabilityService['context']>>, params: URLSearchParams) {
+    const page = await readActivity(deps, ctx.artifactId, params);
+    const actor = dbActorOf(ctx);
+    const events: unknown[] = [];
+    for (const record of page.events as { event: { type: string; path?: string } & Record<string, unknown> }[]) {
+      const { type, path } = record.event;
+      const shown =
+        type === 'artifact.published' || type === 'artifact.updated'
+          ? true
+          : type === 'artifact.data.changed' && typeof path === 'string'
+            ? accessFor(actor.rules, parseSegments(path), { id: actor.principalId, level: actor.level }).read
+            : false;
+      if (!shown) continue;
+      const { by: _by, ...event } = record.event;
+      events.push({ ...record, event });
+    }
+    return { events, cursor: page.cursor };
+  }
+
   return async function handle(request: Request, rawPath: string): Promise<Response | null> {
     const path = unversioned(rawPath);
     const method = request.method.toUpperCase();
@@ -103,6 +133,11 @@ export function createCapabilityRoutes(options: CapRoutesOptions) {
         const asLevel = asLevelOf(request);
         const ctx = await service.context({ artifactId, principal: who.principal, viaLink: who.viaLink, ...(asLevel ? { asLevel } : {}) });
 
+        if (cap[2] === 'events') {
+          if (method !== 'GET') return fail(405, 'method_not_allowed', 'GET only');
+          if (!deps.events) return fail(501, 'unsupported', 'This deployment keeps no event log');
+          return json(await viewerActivity(ctx, new URL(request.url).searchParams));
+        }
         if (!cap[2]) {
           if (method !== 'GET') return fail(405, 'method_not_allowed', 'GET only');
           return json({ contract: ctx.meta.contract ?? CONTRACT, level: ctx.level, comment: ctx.comment, version: ctx.meta.version, manifest: service.manifest(ctx) });

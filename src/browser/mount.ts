@@ -6,21 +6,36 @@
  *   // later, when the frame goes away:
  *   chrome.dispose();
  *
- * It fetches the manifest (what THIS viewer may run), builds one HTTP provider per entry (the `db`
- * one wrapped so snapshots refresh from the activity cursor), starts that cursor poll, and routes the
- * frame's `artifactkit.cap` messages through `createCapabilityHost`. The host accepts a message only
- * from the frame it was given, so the page cannot speak for anyone else.
+ * It fetches the manifest (what THIS viewer may run), builds one provider per entry, starts the
+ * activity cursor poll (`GET …/cap/events`, authenticated like every capability call, so a directory
+ * or share-link viewer is not refused by the API's own policy), and routes the frame's
+ * `artifactkit.cap` messages through `createCapabilityHost`. The host accepts a message only from the
+ * frame it was given, so the page cannot speak for anyone else.
  *
- * Chrome-only capabilities (`downloads`, `comments`' composer, `permissions`' panel) need UI this
- * module does not own: pass them as `providers` (see `createDownloadsProvider` and friends) and they
- * replace or add to the HTTP ones. Anything left unprovided answers `not_granted` to the page, which
- * is what `claude.use` turns into `null`.
+ * A raw HTTP proxy is right for plain JSON capabilities only. The others get the provider that makes
+ * them work: `db` (snapshots refresh from the poll), `assets` (bytes become base64), `mcp` and `room`
+ * (call cache, watches, long-poll streams). `files` passes through except `download`, which needs the
+ * viewer's confirmation and device and so is refused (`unavailable`) unless the chrome supplies a files
+ * provider. Capabilities that exist only in the chrome (`downloads`, `dictation`) and the ones that
+ * spend something on the viewer's behalf (`sample`, which needs a consent) are advertised ONLY when the
+ * chrome passed a provider for them in `providers`; otherwise they are left out of the manifest too, so
+ * `claude.use` returns null instead of a namespace whose every call fails. `sample` takes its consent
+ * from a supplied `permissions` provider.
+ *
+ * The `comments` composer and the `permissions` panel are UI this module does not own: pass those as
+ * `providers` (`createCommentsProvider`, `createPermissionsProvider`) and they replace the HTTP ones.
+ * Without them the page still reads, writes and resolves comments, and the composer calls fail.
  */
 
 import { createCapabilityHost, type CapabilityHost, type CapabilityProvider } from './host.ts';
-import { createActivityWatcher, type ActivityWatcher } from './providers/activity.ts';
+import { createActivityWatcher, ActivityPollError, type ActivityError, type ActivityWatcher } from './providers/activity.ts';
+import { createAssetsProvider } from './providers/assets.ts';
+import { consentFromPermissions } from './providers/consent.ts';
 import { createDbProvider } from './providers/db.ts';
 import { createHttpProvider, fetchManifest, type HttpProviderOptions } from './providers/http.ts';
+import { createMcpProvider } from './providers/mcp.ts';
+import { createRoomProvider } from './providers/room.ts';
+import { createSampleProvider } from './providers/sample.ts';
 
 export interface MountOptions {
   /** The iframe (or any object with a `contentWindow`) the artifact runs in. */
@@ -37,6 +52,10 @@ export interface MountOptions {
   readonly onNewVersion?: (version: number) => void;
   /** Poll interval for the activity cursor. Default 2000 ms. */
   readonly pollMs?: number;
+  /** The activity poll was refused or failed (once per failing streak). `auth` is true for 401/403: sign-in lapsed or access was removed. */
+  readonly onActivityError?: (error: ActivityError) => void;
+  /** The poll works again after a failing streak. */
+  readonly onActivityRecovered?: () => void;
   /** Chrome-only or custom providers, by capability name; they win over the HTTP-backed ones. */
   readonly providers?: Readonly<Record<string, CapabilityProvider>>;
   /** Where to listen for the frame's messages. Default `window`. */
@@ -62,27 +81,75 @@ export async function mountCapabilities(options: MountOptions): Promise<MountedC
 
   const activity = createActivityWatcher({
     fetchEvents: async (after) => {
-      const response = await request(`${base}/events?after=${after}`, { headers: options.headers?.() ?? {}, credentials: 'same-origin', cache: 'no-store' });
-      if (!response.ok) return { events: [], cursor: after };
+      const response = await request(`${base}/cap/events?after=${after}`, { headers: options.headers?.() ?? {}, credentials: 'same-origin', cache: 'no-store' });
+      if (!response.ok) {
+        const body = (await response.json().catch(() => ({}))) as { error?: unknown; message?: unknown };
+        throw new ActivityPollError(
+          response.status,
+          typeof body.error === 'string' ? body.error : 'unavailable',
+          typeof body.message === 'string' ? body.message : `The activity poll failed (${response.status})`,
+        );
+      }
       return (await response.json()) as { events: never[]; cursor: number };
     },
     intervalMs: options.pollMs ?? 2000,
     ...(options.loadedVersion === undefined ? {} : { loadedVersion: options.loadedVersion }),
     ...(options.onNewVersion ? { onNewVersion: options.onNewVersion } : {}),
+    ...(options.onActivityError ? { onError: options.onActivityError } : {}),
+    ...(options.onActivityRecovered ? { onRecovered: options.onActivityRecovered } : {}),
   });
 
-  const manifest = await fetchManifest(http);
+  const supplied = options.providers ?? {};
+  const unavailable = (what: string) => Object.assign(new Error(`${what} needs the viewer's own UI, which this viewer did not provide`), { code: 'unavailable' });
+  const serverManifest = await fetchManifest(http);
+  const manifest: typeof serverManifest = [];
   const providers: Record<string, CapabilityProvider> = {};
-  for (const entry of manifest) {
+  for (const entry of serverManifest) {
     // Only `artifact` gets the chrome-supplied version: it must be the one this frame loaded, never
     // something the page sent, so it is merged over the page's arguments by the provider.
     const inner = createHttpProvider(entry.name, {
       ...http,
       ...(entry.name === 'artifact' && options.loadedVersion !== undefined ? { trusted: () => ({ loadedVersion: options.loadedVersion }) } : {}),
     });
-    providers[entry.name] = entry.name === 'db' ? createDbProvider(inner, activity) : inner;
+    let provider: CapabilityProvider | null;
+    switch (entry.name) {
+      case 'db':
+        provider = createDbProvider(inner, activity);
+        break;
+      case 'assets':
+        provider = createAssetsProvider(inner);
+        break;
+      case 'mcp':
+        provider = createMcpProvider(inner);
+        break;
+      case 'room':
+        provider = createRoomProvider(inner);
+        break;
+      case 'files':
+        // list and read are plain; a download is the viewer's to confirm and save.
+        provider = { call: (op, args) => (op === 'download' ? Promise.reject(unavailable('Saving a file')) : inner.call(op, args)) };
+        break;
+      case 'sample': {
+        const permissions = supplied.permissions;
+        provider = permissions ? createSampleProvider(inner, { consent: consentFromPermissions(permissions, 'sample') }) : null;
+        break;
+      }
+      default:
+        // Chrome-only entries have no server to proxy to: a caller-supplied provider or nothing.
+        provider = entry.chromeOnly ? null : inner;
+    }
+    if (provider) {
+      providers[entry.name] = provider;
+      manifest.push(entry);
+    }
   }
-  Object.assign(providers, options.providers ?? {});
+  // What the chrome supplied wins, and is advertised even if the server's manifest lacked it only when
+  // the server listed it (the server decides who may use what; the chrome decides how it is shown).
+  for (const [name, provider] of Object.entries(supplied)) {
+    providers[name] = provider;
+    const entry = serverManifest.find((e) => e.name === name);
+    if (entry && !manifest.some((e) => e.name === name)) manifest.push(entry);
+  }
 
   const host = createCapabilityHost({
     frame: () => options.frame.contentWindow,

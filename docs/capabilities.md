@@ -492,11 +492,19 @@ const chrome = await mountCapabilities({
 chrome.dispose();
 ```
 
-It fetches the manifest (what *this* viewer may run), builds one HTTP provider per entry (wrapping `db` so
-snapshots refresh from the activity cursor, polled every 2 s by default), and routes the frame's
+It fetches the manifest (what *this* viewer may run), builds one provider per entry (`db` wrapped so snapshots
+refresh from the activity cursor, polled every 2 s by default from `GET …/cap/events`, which is authenticated like
+every other `/cap` call, so a directory or share-link viewer is not refused by the API's own policy; `assets`
+wrapped so bytes become base64; `mcp` and `room` wrapped for their caches and streams; `files` without `download`,
+which the chrome must supply), and routes the frame's
 `artifactkit.cap` messages through `createCapabilityHost`, which accepts a message only from that frame. Chrome-only
 capabilities (`downloads`, the `comments` composer, the `permissions` panel) need UI the helper does not own; pass
-them as `providers` and they win over the HTTP ones, and anything left unprovided reads as `null` to the page.
+them as `providers` and they win over the HTTP ones. A capability that exists only in the chrome (`downloads`,
+`dictation`), or spends on the viewer's behalf (`sample`, whose consent comes from a supplied `permissions` provider),
+is advertised only when a provider for it was supplied, so `claude.use` returns `null` rather than a namespace whose
+calls fail. The poll shows a viewer only `artifact.published`, `artifact.updated` and `artifact.data.changed` for
+paths they may read, without actor ids. A refused or failed poll is reported through `onActivityError` (once per
+failing streak, `auth: true` for 401/403) and `chrome.activity.state()`, never silently treated as "no news".
 `scripts/demo-chrome.ts` is the same thing written out by hand.
 
 ## Publishing

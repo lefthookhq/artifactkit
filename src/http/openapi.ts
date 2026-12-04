@@ -362,6 +362,24 @@ export function buildDocument(base: string): Record<string, unknown> {
           responses: { '200': { description: 'contract, level, version and manifest' }, ...replies() },
         },
       },
+      '/api/artifacts/{id}/cap/events': {
+        parameters: [
+          { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+          { name: 'after', in: 'query', schema: { type: 'integer' }, description: 'Last seq the caller has seen' },
+          { name: 'limit', in: 'query', schema: { type: 'integer', maximum: 500 } },
+          { name: 'wait', in: 'query', schema: { type: 'integer', maximum: 25 }, description: 'Seconds to hold the request open' },
+        ],
+        get: {
+          tags: ['capabilities'],
+          summary: 'Activity since a cursor, as this viewer may see it',
+          description:
+            'What the viewer chrome polls to refresh `db` snapshots and reload on a newer version. Authenticated like the other ' +
+            '`/cap` routes (the viewer\'s session or share token), not by the API policy. Carries only `artifact.published`, ' +
+            '`artifact.updated` and `artifact.data.changed` for paths this viewer may read, without actor ids; `cursor` ' +
+            'advances past events held back. `events` is therefore not usable as a capability name.',
+          responses: { '200': { description: '{ events, cursor }' }, ...replies() },
+        },
+      },
       '/api/artifacts/{id}/cap/{cap}': {
         parameters: [
           { name: 'id', in: 'path', required: true, schema: { type: 'string' } },

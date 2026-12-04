@@ -32,6 +32,7 @@ import { DomainError } from '../domain/errors.ts';
 import type { AuthPolicy, AuthContext, Principal } from '../mcp/auth.ts';
 import { createCapabilityService, type CapabilityServiceOptions } from '../application/capabilities/service.ts';
 import { createCapabilityRoutes, isCapabilityPath, unversioned } from './cap.ts';
+import { readActivity } from './events.ts';
 import { errorResponse, fail, json } from './json.ts';
 import { buildDocument } from './openapi.ts';
 import { UPLOAD_PATH, handleUpload } from './upload.ts';
@@ -69,6 +70,7 @@ const ROUTES = [
   { method: 'DELETE', path: '/api/artifacts/{id}/state/{key}', summary: 'Delete a state value' },
   { method: 'GET', path: '/api/artifacts/{id}/events', summary: 'Activity since a cursor (long-poll)' },
   { method: 'GET', path: '/api/artifacts/{id}/cap', summary: 'Capabilities this viewer can run' },
+  { method: 'GET', path: '/api/artifacts/{id}/cap/events', summary: 'Activity since a cursor, as this viewer may see it' },
   { method: 'POST', path: '/api/artifacts/{id}/cap/{cap}', summary: 'Call one capability' },
   { method: 'GET', path: '/api/artifacts/{id}/data/{path}', summary: 'Read a document or query a collection' },
   { method: 'PUT', path: '/api/artifacts/{id}/data/{path}', summary: 'Set (replace) a document' },
@@ -220,17 +222,7 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
         if (!deps.events) return fail(501, 'unsupported', 'This deployment keeps no event log');
         const id = asArtifactId(eventsRoute[1]);
         await getArtifact(deps, id);
-        const after = url.searchParams.get('after') ?? '0';
-        const limit = url.searchParams.get('limit') ?? undefined;
-        const waitSeconds = Math.min(Math.max(Number(url.searchParams.get('wait') ?? 0) || 0, 0), 25);
-        const service = deps.events as {
-          since(input: { artifactId: string; after: unknown; limit?: unknown }): Promise<{ events: unknown[]; cursor: number }>;
-          waitFor?(input: { artifactId: string; after: unknown; limit?: unknown; timeoutMs: number }): Promise<{ events: unknown[]; cursor: number }>;
-        };
-        const result =
-          waitSeconds > 0 && service.waitFor
-            ? await service.waitFor({ artifactId: id, after, ...(limit ? { limit } : {}), timeoutMs: waitSeconds * 1000 })
-            : await service.since({ artifactId: id, after, ...(limit ? { limit } : {}) });
+        const result = await readActivity(deps, id, url.searchParams);
         return json({ events: result.events, cursor: result.cursor });
       }
 

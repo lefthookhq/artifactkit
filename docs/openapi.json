@@ -1585,6 +1585,95 @@
         }
       }
     },
+    "/api/artifacts/{id}/cap/events": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "after",
+          "in": "query",
+          "schema": {
+            "type": "integer"
+          },
+          "description": "Last seq the caller has seen"
+        },
+        {
+          "name": "limit",
+          "in": "query",
+          "schema": {
+            "type": "integer",
+            "maximum": 500
+          }
+        },
+        {
+          "name": "wait",
+          "in": "query",
+          "schema": {
+            "type": "integer",
+            "maximum": 25
+          },
+          "description": "Seconds to hold the request open"
+        }
+      ],
+      "get": {
+        "tags": [
+          "capabilities"
+        ],
+        "summary": "Activity since a cursor, as this viewer may see it",
+        "description": "What the viewer chrome polls to refresh `db` snapshots and reload on a newer version. Authenticated like the other `/cap` routes (the viewer's session or share token), not by the API policy. Carries only `artifact.published`, `artifact.updated` and `artifact.data.changed` for paths this viewer may read, without actor ids; `cursor` advances past events held back. `events` is therefore not usable as a capability name.",
+        "responses": {
+          "200": {
+            "description": "{ events, cursor }"
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not your artifact",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Version conflict — re-read and retry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/artifacts/{id}/cap/{cap}": {
       "parameters": [
         {
