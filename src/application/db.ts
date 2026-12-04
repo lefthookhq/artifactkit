@@ -27,18 +27,30 @@ import { accessFor, resolveMe, type DbRule } from '../domain/db/rules.ts';
 import { DomainError, conflict, invalid, quotaExceeded, resourceExhausted } from '../domain/errors.ts';
 import type { ArtifactId } from '../domain/artifact/artifact.ts';
 import type { Level } from '../domain/level/level.ts';
-import type { Clock, DocStore, DocWrite, EventSink } from '../ports/index.ts';
+import type { Clock, DocStore, DocWrite, EventSink, Lock } from '../ports/index.ts';
 
 /** An artifact's whole database: Claude's documented cap, kept so pages behave the same. */
 export const MAX_DOCS_PER_ARTIFACT = 25_000;
 export const MAX_BATCH = 50;
 const LEASE_FIELD = '__lease';
+/**
+ * How many times an unpinned write re-reads and retries when another writer got there first. Bounded
+ * so a hot document ends in an honest `conflict` instead of a spin; far above what real contention on
+ * one document needs, since every round lets at least one writer through.
+ */
+export const MAX_WRITE_ATTEMPTS = 32;
 
 export interface DbDeps {
   readonly docs: DocStore;
   readonly clock: Clock;
   /** Optional: receives `artifact.data.changed`. */
   readonly events?: EventSink;
+  /**
+   * Optional in-process serialisation, used only when the store cannot refuse a stale write itself
+   * (`atomicConditionalWrite: false`). A store that can is never locked: its own compare-and-set is the
+   * guard, and it holds across processes where a lock does not.
+   */
+  readonly lock?: Lock;
 }
 
 /** Who is acting, at what level, under which rules. Built by the caller from the artifact's declaration. */
@@ -191,18 +203,37 @@ export function createDbService(deps: DbDeps): DbService {
     };
   };
 
-  const persist = async (actor: DbActor, doc: StoredDoc, ifVersion: number | null | undefined, created: boolean) => {
+  const atomic = deps.docs.capabilities.atomicConditionalWrite;
+
+  /**
+   * Run a read-modify-write that a store without compare-and-set cannot protect on its own. One lock
+   * per artifact, not per document, because a batch spans documents and must exclude the single
+   * writes it overlaps. Stores with compare-and-set skip it entirely.
+   */
+  const serialised = <T>(artifactId: string, fn: () => Promise<T>): Promise<T> => (!atomic && deps.lock ? deps.lock(`db:${artifactId}`, fn) : fn());
+
+  /**
+   * Commit one document computed from `expect` (the version that was read; null for "absent"). Returns
+   * false when the store saw a different version. Every write is conditional on what it was computed
+   * from, even an unpinned one: an unconditional put would let two writers both derive version N + 1
+   * from N, lose one of the merges and reuse the version. `pinned` only changes what a lost race means
+   * to the caller (conflict, or re-read and try again), not how the write is made.
+   */
+  const commit = async (actor: DbActor, doc: StoredDoc, expect: number | null, created: boolean, pinned: boolean): Promise<boolean> => {
     if (created) await assertRoom(actor, doc.path.split('/'));
-    const ok = await deps.docs.put(actor.artifactId, doc, ifVersion === undefined ? {} : { expectVersion: ifVersion });
-    if (!ok) {
-      const current = await deps.docs.get(actor.artifactId, doc.path);
-      throw conflict('This document changed since it was read; re-read it and retry', {
-        path: doc.path,
-        expectedVersion: ifVersion ?? null,
-        currentVersion: current?.version ?? null,
-      });
-    }
-    await announce(actor, doc.path, doc.version);
+    // Store without compare-and-set: under the lock the check in `next` already held; without one the
+    // caller asked for a pin, so hand it to the store, which says `unsupported` rather than ignoring it.
+    const options = atomic || (pinned && !deps.lock) ? { expectVersion: expect } : {};
+    return deps.docs.put(actor.artifactId, doc, options);
+  };
+
+  const staleConflict = async (actor: DbActor, path: string, expected: number | null): Promise<never> => {
+    const current = await deps.docs.get(actor.artifactId, path);
+    throw conflict('This document changed since it was read; re-read it and retry', {
+      path,
+      expectedVersion: expected,
+      currentVersion: current?.version ?? null,
+    });
   };
 
   const writeOne = async (
@@ -213,11 +244,24 @@ export function createDbService(deps: DbDeps): DbService {
   ) => {
     const target = locate(actor, rawPath, 'doc');
     if (!target.access.write) denyWrite(target.path);
-    const current = await deps.docs.get(actor.artifactId, target.path);
-    const body = build(current);
-    const doc = next(actor, target.path, current, body, options?.ifVersion);
-    await persist(actor, doc, options?.ifVersion, current === null);
-    return { path: target.path, version: doc.version };
+    const pinned = options?.ifVersion;
+    return serialised(actor.artifactId, async () => {
+      for (let attempt = 1; ; attempt += 1) {
+        const current = await deps.docs.get(actor.artifactId, target.path);
+        const doc = next(actor, target.path, current, build(current), pinned);
+        const expect = pinned !== undefined ? pinned : (current?.version ?? null);
+        if (await commit(actor, doc, expect, current === null, pinned !== undefined)) {
+          await announce(actor, doc.path, doc.version);
+          return { path: target.path, version: doc.version };
+        }
+        if (pinned !== undefined) return staleConflict(actor, target.path, pinned);
+        if (attempt >= MAX_WRITE_ATTEMPTS) {
+          throw conflict('This document is being written too often to commit; retry shortly', { path: target.path, attempts: attempt });
+        }
+        // Someone else committed between our read and our write. Re-read: an update merges into THEIR
+        // result, so nothing either writer sent is lost and the two get different versions.
+      }
+    });
   };
 
   return {
@@ -285,17 +329,21 @@ export function createDbService(deps: DbDeps): DbService {
     async delete(actor, path, options) {
       const target = locate(actor, path, 'doc');
       if (!target.access.write) denyWrite(target.path);
-      const removed = await deps.docs.remove(actor.artifactId, target.path, options?.ifVersion === undefined ? {} : { expectVersion: options.ifVersion });
-      if (options?.ifVersion !== undefined && !removed) {
-        const current = await deps.docs.get(actor.artifactId, target.path);
-        if (current) {
-          throw conflict('This document changed since it was read; re-read it and retry', {
-            path: target.path,
-            expectedVersion: options.ifVersion,
-            currentVersion: current.version,
-          });
+      const pin = options?.ifVersion;
+      const removed = await serialised(actor.artifactId, async () => {
+        const gone = await deps.docs.remove(actor.artifactId, target.path, pin === undefined ? {} : { expectVersion: pin });
+        if (pin !== undefined && !gone) {
+          const current = await deps.docs.get(actor.artifactId, target.path);
+          if (current) {
+            throw conflict('This document changed since it was read; re-read it and retry', {
+              path: target.path,
+              expectedVersion: pin,
+              currentVersion: current.version,
+            });
+          }
         }
-      }
+        return gone;
+      });
       if (removed) await announce(actor, target.path, 0, true);
       return { path: target.path, deleted: removed };
     },
@@ -325,107 +373,126 @@ export function createDbService(deps: DbDeps): DbService {
       if (ops.length === 0) throw invalid('A batch needs at least one operation');
       if (ops.length > MAX_BATCH) throw invalid(`A batch has at most ${MAX_BATCH} operations; this has ${ops.length}`, { limit: MAX_BATCH });
 
-      // Plan everything against an overlay first: validation, access and version checks all happen
-      // before any write, so a bad operation never leaves the earlier ones applied.
-      const overlay = new Map<string, StoredDoc | null>();
-      const existed = new Map<string, boolean>();
-      const current = async (path: string): Promise<StoredDoc | null> => {
-        if (overlay.has(path)) return overlay.get(path) ?? null;
-        const stored = await deps.docs.get(actor.artifactId, path);
-        existed.set(path, stored !== null);
-        return stored;
-      };
-      const planned: { write: DocWrite; path: string; version: number | null; created: boolean }[] = [];
+      type Result = { applied: number; results: { path: string; version: number | null }[] };
+      const RETRY = Symbol('replan');
+      const attempt = async (): Promise<Result | typeof RETRY> => {
+        // Plan everything against an overlay first: validation, access and version checks all happen
+        // before any write, so a bad operation never leaves the earlier ones applied.
+        const overlay = new Map<string, StoredDoc | null>();
+        const existed = new Map<string, boolean>();
+        const current = async (path: string): Promise<StoredDoc | null> => {
+          if (overlay.has(path)) return overlay.get(path) ?? null;
+          const stored = await deps.docs.get(actor.artifactId, path);
+          existed.set(path, stored !== null);
+          return stored;
+        };
+        const planned: { write: DocWrite; path: string; version: number | null; created: boolean }[] = [];
 
-      for (const [i, op] of ops.entries()) {
-        try {
-          const target = locate(actor, op.path, 'doc');
-          if (!target.access.write) denyWrite(target.path);
-          const before = await current(target.path);
-          if (op.op === 'delete') {
-            if (op.ifVersion !== undefined && (before?.version ?? null) !== op.ifVersion) {
-              throw conflict('This document changed since it was read', { path: target.path, expectedVersion: op.ifVersion, currentVersion: before?.version ?? null });
-            }
-            overlay.set(target.path, null);
-            if (before) planned.push({ write: { op: 'remove', path: target.path, ...(op.ifVersion === undefined ? {} : { expectVersion: op.ifVersion }) }, path: target.path, version: null, created: false });
-            continue;
-          }
-          const body =
-            op.op === 'set'
-              ? assertBody(op.data)
-              : (() => {
-                  if (!before) throw invalid('update needs the document to exist; use set to create it', { path: target.path });
-                  return assertBody(mergeBody(before.data, assertBody(op.data, { allowDeleteMarker: true })));
-                })();
-          const doc = next(actor, target.path, before, body, op.ifVersion);
-          overlay.set(target.path, doc);
-          planned.push({
-            write: { op: 'put', doc, ...(op.ifVersion === undefined ? {} : { expectVersion: op.ifVersion }) },
-            path: target.path,
-            version: doc.version,
-            created: before === null,
-          });
-        } catch (error) {
-          throw withDetail(error, { opIndex: i });
-        }
-      }
-
-      const creates = planned.filter((p) => p.created).length;
-      if (creates > 0) {
-        const total = await deps.docs.count(actor.artifactId);
-        if (total + creates > MAX_DOCS_PER_ARTIFACT) throw quotaExceeded(`This batch would exceed the ${MAX_DOCS_PER_ARTIFACT}-document cap`, { limit: MAX_DOCS_PER_ARTIFACT });
-      }
-      // The same per-collection cap a single write enforces: a collection past it cannot be queried at all.
-      const growth = new Map<string, number>();
-      for (const [path, after] of overlay) {
-        const delta = (after === null ? 0 : 1) - (existed.get(path) ? 1 : 0);
-        if (delta === 0) continue;
-        const collection = path.slice(0, path.lastIndexOf('/'));
-        growth.set(collection, (growth.get(collection) ?? 0) + delta);
-      }
-      for (const [collection, delta] of growth) {
-        if (delta <= 0) continue;
-        const limit = deps.docs.capabilities.maxDocsPerCollection;
-        const siblings = deps.docs.countIn
-          ? await deps.docs.countIn(actor.artifactId, collection)
-          : (await deps.docs.list(actor.artifactId, collection)).length;
-        if (siblings + delta > limit) {
-          throw quotaExceeded(
-            `This batch would leave "${collection}" with more than ${limit} documents in this deployment; aggregate items into fewer documents or delete some`,
-            { limit, collection },
-          );
-        }
-      }
-
-      let applied = 0;
-      if (deps.docs.batch && deps.docs.capabilities.atomicBatch) {
-        const ok = await deps.docs.batch(actor.artifactId, planned.map((p) => p.write));
-        if (!ok) throw conflict('A document in this batch changed while it was being applied; nothing was written');
-        applied = planned.length;
-      } else {
-        // Not atomic on this store, and the result says so: how many landed before the failure.
-        for (const step of planned) {
+        for (const [i, op] of ops.entries()) {
           try {
-            if (step.write.op === 'put') {
-              const ok = await deps.docs.put(actor.artifactId, step.write.doc, step.write.expectVersion === undefined ? {} : { expectVersion: step.write.expectVersion });
-              if (!ok) throw conflict('A document in this batch changed while it was being applied', { path: step.path });
-            } else {
-              const removed = await deps.docs.remove(actor.artifactId, step.write.path, step.write.expectVersion === undefined ? {} : { expectVersion: step.write.expectVersion });
-              // Unconditional: already gone is the outcome asked for. Conditional: false means it moved on.
-              if (!removed && step.write.expectVersion !== undefined) throw conflict('A document in this batch changed while it was being applied', { path: step.path });
+            const target = locate(actor, op.path, 'doc');
+            if (!target.access.write) denyWrite(target.path);
+            const before = await current(target.path);
+            if (op.op === 'delete') {
+              if (op.ifVersion !== undefined && (before?.version ?? null) !== op.ifVersion) {
+                throw conflict('This document changed since it was read', { path: target.path, expectedVersion: op.ifVersion, currentVersion: before?.version ?? null });
+              }
+              overlay.set(target.path, null);
+              if (before) planned.push({ write: { op: 'remove', path: target.path, ...(op.ifVersion === undefined || (!atomic && deps.lock) ? {} : { expectVersion: op.ifVersion }) }, path: target.path, version: null, created: false });
+              continue;
             }
-          } catch (error) {
-            throw withDetail(error, {
-              applied,
-              atomic: false,
-              note: 'This store applies a batch in order and cannot roll back; the first `applied` operations are in place',
+            const body =
+              op.op === 'set'
+                ? assertBody(op.data)
+                : (() => {
+                    if (!before) throw invalid('update needs the document to exist; use set to create it', { path: target.path });
+                    return assertBody(mergeBody(before.data, assertBody(op.data, { allowDeleteMarker: true })));
+                  })();
+            const doc = next(actor, target.path, before, body, op.ifVersion);
+            overlay.set(target.path, doc);
+            // Every put commits against the version it was planned from, pinned or not (see `commit`).
+            const expect = atomic ? (op.ifVersion !== undefined ? op.ifVersion : (before?.version ?? null)) : !deps.lock ? op.ifVersion : undefined;
+            planned.push({
+              write: { op: 'put', doc, ...(expect === undefined ? {} : { expectVersion: expect }) },
+              path: target.path,
+              version: doc.version,
+              created: before === null,
             });
+          } catch (error) {
+            throw withDetail(error, { opIndex: i });
           }
-          applied += 1;
         }
-      }
-      for (const step of planned) await announce(actor, step.path, step.version ?? 0, step.version === null);
-      return { applied, results: planned.map((p) => ({ path: p.path, version: p.version })) };
+
+        const creates = planned.filter((p) => p.created).length;
+        if (creates > 0) {
+          const total = await deps.docs.count(actor.artifactId);
+          if (total + creates > MAX_DOCS_PER_ARTIFACT) throw quotaExceeded(`This batch would exceed the ${MAX_DOCS_PER_ARTIFACT}-document cap`, { limit: MAX_DOCS_PER_ARTIFACT });
+        }
+        // The same per-collection cap a single write enforces: a collection past it cannot be queried at all.
+        const growth = new Map<string, number>();
+        for (const [path, after] of overlay) {
+          const delta = (after === null ? 0 : 1) - (existed.get(path) ? 1 : 0);
+          if (delta === 0) continue;
+          const collection = path.slice(0, path.lastIndexOf('/'));
+          growth.set(collection, (growth.get(collection) ?? 0) + delta);
+        }
+        for (const [collection, delta] of growth) {
+          if (delta <= 0) continue;
+          const limit = deps.docs.capabilities.maxDocsPerCollection;
+          const siblings = deps.docs.countIn
+            ? await deps.docs.countIn(actor.artifactId, collection)
+            : (await deps.docs.list(actor.artifactId, collection)).length;
+          if (siblings + delta > limit) {
+            throw quotaExceeded(
+              `This batch would leave "${collection}" with more than ${limit} documents in this deployment; aggregate items into fewer documents or delete some`,
+              { limit, collection },
+            );
+          }
+        }
+
+        let applied = 0;
+        if (deps.docs.batch && deps.docs.capabilities.atomicBatch) {
+          const ok = await deps.docs.batch(actor.artifactId, planned.map((p) => p.write));
+          // Nothing was written, so re-planning against fresh reads is safe: a pinned op that really lost
+          // fails the plan with its own conflict, an unpinned one simply merges into the winner.
+          if (!ok) return RETRY;
+          applied = planned.length;
+        } else {
+          // Not atomic on this store, and the result says so: how many landed before the failure.
+          for (const step of planned) {
+            try {
+              if (step.write.op === 'put') {
+                const ok = await deps.docs.put(actor.artifactId, step.write.doc, step.write.expectVersion === undefined ? {} : { expectVersion: step.write.expectVersion });
+                if (!ok) {
+                  if (applied === 0) return RETRY;
+                  throw conflict('A document in this batch changed while it was being applied', { path: step.path });
+                }
+              } else {
+                const removed = await deps.docs.remove(actor.artifactId, step.write.path, step.write.expectVersion === undefined ? {} : { expectVersion: step.write.expectVersion });
+                // Unconditional: already gone is the outcome asked for. Conditional: false means it moved on.
+                if (!removed && step.write.expectVersion !== undefined) throw conflict('A document in this batch changed while it was being applied', { path: step.path });
+              }
+            } catch (error) {
+              throw withDetail(error, {
+                applied,
+                atomic: false,
+                note: 'This store applies a batch in order and cannot roll back; the first `applied` operations are in place',
+              });
+            }
+            applied += 1;
+          }
+        }
+        for (const step of planned) await announce(actor, step.path, step.version ?? 0, step.version === null);
+        return { applied, results: planned.map((p) => ({ path: p.path, version: p.version })) };
+      };
+
+      return serialised(actor.artifactId, async () => {
+        for (let round = 1; round <= MAX_WRITE_ATTEMPTS; round += 1) {
+          const result = await attempt();
+          if (result !== RETRY) return result;
+        }
+        throw conflict('Documents in this batch are being written too often to commit; retry shortly', { attempts: MAX_WRITE_ATTEMPTS });
+      });
     },
 
     async acquire(actor, path, options) {
@@ -433,30 +500,29 @@ export function createDbService(deps: DbDeps): DbService {
       if (!target.access.write) denyWrite(target.path);
       if (typeof options.holder !== 'string' || options.holder === '') throw invalid('acquire needs a holder');
       const ttl = Math.min(Math.max(options.ttlMs && options.ttlMs > 0 ? options.ttlMs : 30_000, 1000), 600_000);
-      const current = await deps.docs.get(actor.artifactId, target.path);
-      const lease = current?.data[LEASE_FIELD] as { holder?: string; expiresAt?: string } | undefined;
-      if (lease?.expiresAt && Date.parse(lease.expiresAt) > deps.clock.now().getTime()) {
-        // Renewal needs the same holder; anyone else learns when it frees up, never who holds it.
-        if (lease.holder !== options.holder) return { acquired: false, expiresAt: lease.expiresAt };
-      }
-      const expiresAt = new Date(deps.clock.now().getTime() + ttl).toISOString();
-      const merged = options.data === undefined ? {} : assertBody(options.data);
-      const body: JsonObject = { ...(current ? stripLease(current.data) : {}), ...merged, [LEASE_FIELD]: { holder: options.holder, expiresAt } };
-      // `next` carries the previous lease forward for ordinary writes; acquiring is the one write that
-      // replaces it, so the new lease (and its expiry) must be what is stored.
-      const doc: StoredDoc = { ...next(actor, target.path, current, body, current ? current.version : null), data: body };
-      try {
-        await persist(actor, doc, current ? current.version : null, current === null);
-      } catch (error) {
-        // Lost a race to another acquire: that is "busy", a normal outcome, not an error.
-        if (error instanceof DomainError && error.code === 'conflict') {
+      return serialised(actor.artifactId, async () => {
+        const current = await deps.docs.get(actor.artifactId, target.path);
+        const lease = current?.data[LEASE_FIELD] as { holder?: string; expiresAt?: string } | undefined;
+        if (lease?.expiresAt && Date.parse(lease.expiresAt) > deps.clock.now().getTime()) {
+          // Renewal needs the same holder; anyone else learns when it frees up, never who holds it.
+          if (lease.holder !== options.holder) return { acquired: false, expiresAt: lease.expiresAt };
+        }
+        const expiresAt = new Date(deps.clock.now().getTime() + ttl).toISOString();
+        const merged = options.data === undefined ? {} : assertBody(options.data);
+        const body: JsonObject = { ...(current ? stripLease(current.data) : {}), ...merged, [LEASE_FIELD]: { holder: options.holder, expiresAt } };
+        // `next` carries the previous lease forward for ordinary writes; acquiring is the one write that
+        // replaces it, so the new lease (and its expiry) must be what is stored.
+        const expect = current ? current.version : null;
+        const doc: StoredDoc = { ...next(actor, target.path, current, body, expect), data: body };
+        // Losing the compare-and-set to another acquire is "busy", a normal outcome, not an error.
+        if (!(await commit(actor, doc, expect, current === null, true))) {
           const now2 = await deps.docs.get(actor.artifactId, target.path);
           const l = now2?.data[LEASE_FIELD] as { expiresAt?: string } | undefined;
           return { acquired: false, ...(l?.expiresAt ? { expiresAt: l.expiresAt } : {}) };
         }
-        throw error;
-      }
-      return { acquired: true, version: doc.version, expiresAt, holder: options.holder };
+        await announce(actor, doc.path, doc.version);
+        return { acquired: true, version: doc.version, expiresAt, holder: options.holder };
+      });
     },
   };
 }

@@ -16,6 +16,9 @@ import {
   unshareArtifact,
   updateArtifact,
 } from '../src/application/artifacts.ts';
+import { createDbService, type DbActor } from '../src/application/db.ts';
+import { docStoreOverState } from '../src/adapters/docstore/over-state.ts';
+import { inProcessLock } from '../src/adapters/runtime/node.ts';
 import { freshPglite, fsHarness, kvHarness, memoryHarness, PAGE, pgliteHarness, postgresHarness, freshSupabaseDb, supabaseHarness, type Harness } from './helpers.ts';
 
 const adapters: [string, () => Promise<Harness>][] = [
@@ -299,3 +302,77 @@ for (const [name, make] of runtimeAdapters) {
     assert.equal(await docs.count('art_d'), 0);
   });
 }
+
+/* ── Concurrent writers (review round 2): an unpinned write is last-writer-wins on the VALUE but never
+ *    on the VERSION or on a sibling field's merge: no lost update, no reused version. ───────────── */
+
+const writer: DbActor = { artifactId: 'art_cw', principalId: 'owner', level: 'owner', rules: [] };
+const sysClock = { now: () => new Date() };
+
+for (const [name, make] of runtimeAdapters) {
+  test(`[${name}] db: parallel unpinned updates to one document all land and every version is distinct`, async () => {
+    const { docs } = await make();
+    const svc = createDbService({ docs, clock: sysClock });
+    await svc.set(writer, 'jobs/j', { start: 0 });
+    const n = 12;
+    const results = await Promise.all(Array.from({ length: n }, (_, i) => svc.update(writer, 'jobs/j', { [`f${i}`]: i })));
+    const versions = results.map((r) => r.version).sort((a, b) => a - b);
+    assert.deepEqual(versions, Array.from({ length: n }, (_, i) => i + 2), 'each write gets its own version');
+    const read = await svc.get(writer, 'jobs/j');
+    assert.equal(read.version, n + 1);
+    for (let i = 0; i < n; i++) assert.equal(read.data?.[`f${i}`], i, `field f${i} survived`);
+  });
+
+  test(`[${name}] db: parallel unpinned sets never reuse a version`, async () => {
+    const { docs } = await make();
+    const svc = createDbService({ docs, clock: sysClock });
+    const results = await Promise.all([
+      ...Array.from({ length: 6 }, (_, i) => svc.set(writer, 'jobs/s', { n: i })),
+    ]);
+    assert.equal(new Set(results.map((r) => r.version)).size, 6, 'six writers, six versions');
+    assert.equal((await svc.get(writer, 'jobs/s')).version, 6);
+  });
+}
+
+for (const [name, make] of runtimeAdapters) {
+  test(`[${name}] db: parallel batches and single writes to one document lose nothing`, async () => {
+    const { docs } = await make();
+    const svc = createDbService({ docs, clock: sysClock });
+    await svc.set(writer, 'jobs/b', { start: 0 });
+    const n = 6;
+    await Promise.all([
+      ...Array.from({ length: n }, (_, i) => svc.batch(writer, [{ op: 'update', path: 'jobs/b', data: { [`b${i}`]: i } }, { op: 'set', path: `jobs/own${i}`, data: { i } }])),
+      ...Array.from({ length: n }, (_, i) => svc.update(writer, 'jobs/b', { [`s${i}`]: i })),
+    ]);
+    const read = await svc.get(writer, 'jobs/b');
+    assert.equal(read.version, 2 * n + 1, 'every one of the 12 writes got its own version');
+    for (let i = 0; i < n; i++) {
+      assert.equal(read.data?.[`b${i}`], i);
+      assert.equal(read.data?.[`s${i}`], i);
+    }
+  });
+}
+
+test('db: a store without atomic compare-and-set is serialised with the runtime lock', async () => {
+  const docs = docStoreOverState(createMemoryAdapter().state, { atomicConditionalWrite: false });
+  const svc = createDbService({ docs, clock: sysClock, lock: inProcessLock() });
+  await svc.set(writer, 'jobs/j', { start: 0 });
+  const n = 10;
+  const results = await Promise.all(Array.from({ length: n }, (_, i) => svc.update(writer, 'jobs/j', { [`f${i}`]: i })));
+  assert.equal(new Set(results.map((r) => r.version)).size, n);
+  const read = await svc.get(writer, 'jobs/j');
+  assert.equal(read.version, n + 1);
+  for (let i = 0; i < n; i++) assert.equal(read.data?.[`f${i}`], i);
+  // and a pinned write still works there (it used to throw `unsupported` from the store)
+  await assert.rejects(svc.update(writer, 'jobs/j', { x: 1 }, { ifVersion: 1 }), /changed since it was read/);
+  assert.equal((await svc.update(writer, 'jobs/j', { x: 1 }, { ifVersion: n + 1 })).version, n + 2);
+});
+
+test('db: contention is bounded, not endless: a hot document eventually reports conflict instead of spinning', async () => {
+  const real = createMemoryAdapter().docs;
+  let puts = 0;
+  const stubborn = { ...real, put: async (...args: Parameters<typeof real.put>) => { puts += 1; return false; } } as typeof real;
+  const svc = createDbService({ docs: stubborn, clock: sysClock });
+  await assert.rejects(svc.set(writer, 'jobs/hot', { a: 1 }), (e: { code?: string }) => e.code === 'conflict');
+  assert.ok(puts >= 2 && puts <= 64, `retried a bounded number of times (${puts})`);
+});

@@ -65,7 +65,7 @@ export interface CapabilityServiceOptions extends PermissionsOptions, Tier3Optio
 
 export function createCapabilityService(deps: Deps, options: CapabilityServiceOptions = {}): CapabilityService {
   const docs = deps.caps?.docs;
-  const db = docs ? createDbService({ docs, clock: deps.runtime, events: deps.runtime.events }) : null;
+  const db = docs ? createDbService({ docs, clock: deps.runtime, events: deps.runtime.events, ...(deps.runtime.lock ? { lock: deps.runtime.lock } : {}) }) : null;
 
   const modules = new Map<string, CapabilityModule>();
   for (const m of [userModule, dbModule, artifactModule, commentsModule, createPermissionsModule(options), storageModule, ...createTier3Modules(deps, options), ...(options.modules ?? [])]) {
