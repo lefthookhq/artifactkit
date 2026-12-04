@@ -10,6 +10,8 @@
  */
 
 import type { CapBridge } from '../src/browser/cap-bridge.ts';
+import { createAssetsNamespace } from '../src/browser/namespaces/assets.ts';
+import { createFilesNamespace } from '../src/browser/namespaces/files.ts';
 import {
   createArtifactNamespace,
   createCommentsNamespace,
@@ -28,6 +30,8 @@ export const artifact: typeof Claude.artifact = createArtifactNamespace(bridge);
 export const permissions: typeof Claude.permissions = createPermissionsNamespace(bridge);
 export const downloads: typeof Claude.downloads = createDownloadsNamespace(bridge);
 export const comments: Claude.Comments = createCommentsNamespace(bridge);
+export const assets: Claude.Assets = createAssetsNamespace(bridge);
+export const files: typeof Claude.files = createFilesNamespace(bridge);
 
 // `claude.use` resolves a namespace or null; ours is a looser `use(name: string)`, which the typed
 // `use<K>` signature must still accept as an implementation.

@@ -23,6 +23,8 @@ import { checkDownload, DownloadsRefusal } from '../domain/downloads/downloads.t
 import { collectionSegments, docSegments } from '../domain/db/path.ts';
 import { avatarFor, colorFor } from '../domain/user/profile.ts';
 import { DomainError } from '../domain/errors.ts';
+import { createAssetsNamespace } from './namespaces/assets.ts';
+import { createFilesNamespace } from './namespaces/files.ts';
 import { installCapabilityBridge, capError, type CapBridge, type CapBridgeOptions } from './cap-bridge.ts';
 import type { ArtifactStorage, StateRead, StateSummary } from './bridge.ts';
 
@@ -457,6 +459,8 @@ const FACTORIES: Record<string, (bridge: CapBridge) => object> = {
   permissions: createPermissionsNamespace,
   downloads: createDownloadsNamespace,
   comments: createCommentsNamespace,
+  assets: createAssetsNamespace,
+  files: createFilesNamespace,
 };
 
 export interface ClaudeCompat {

@@ -22,7 +22,11 @@ export interface CapSubscription {
 }
 
 export interface CapBridge {
-  call(cap: string, op: string, args?: Record<string, unknown>): Promise<unknown>;
+  /**
+   * `options.timeoutMs` overrides the default for ONE call: a download waits on a person's decision and
+   * on several range reads, an upload moves megabytes, and neither fits the 10 s that suits a lookup.
+   */
+  call(cap: string, op: string, args?: Record<string, unknown>, options?: { readonly timeoutMs?: number }): Promise<unknown>;
   /** Opens a stream. The returned function ends it (idempotent) and tells the chrome to stop. */
   subscribe(cap: string, op: string, args: Record<string, unknown>, handlers: CapSubscription): () => void;
   dispose(): void;
@@ -81,19 +85,19 @@ export function installCapabilityBridge(options: CapBridgeOptions = {}): CapBrid
 
   const post = (request: CapRequest) => parent.postMessage(request, '*');
 
-  const call = (cap: string, op: string, args?: Record<string, unknown>, subscribe = false, id = `c${++counter}`): Promise<unknown> =>
+  const call = (cap: string, op: string, args?: Record<string, unknown>, subscribe = false, id = `c${++counter}`, waitMs = timeoutMs): Promise<unknown> =>
     new Promise<unknown>((resolve, reject) => {
       if (disposed) return reject(capError('disposed', 'The bridge was disposed'));
       const timer = setTimeout(() => {
         pending.delete(id);
         reject(capError('timeout', 'The viewer did not answer; this capability is unavailable'));
-      }, timeoutMs);
+      }, waitMs);
       pending.set(id, { resolve, reject, timer });
       post({ channel: CAP_CHANNEL, token, id, cap, op, ...(args ? { args } : {}), ...(subscribe ? { subscribe: true } : {}) });
     });
 
   return {
-    call: (cap, op, args) => call(cap, op, args),
+    call: (cap, op, args, callOptions) => call(cap, op, args, false, `c${++counter}`, callOptions?.timeoutMs ?? timeoutMs),
 
     subscribe(cap, op, args, handlers) {
       const id = `s${++counter}`;

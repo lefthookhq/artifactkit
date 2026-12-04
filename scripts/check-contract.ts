@@ -4,7 +4,7 @@
  *   ARTIFACTKIT_CONTRACT_DIR=/path/to/claude-contract/0.2.75 npm run check:contract
  *
  * The directory holds `claude.d.ts`, `db.d.ts`, `user.d.ts`, `artifact.d.ts`, `self.d.ts`,
- * `comments.d.ts`, `permissions.d.ts` and `downloads.d.ts`. They are an out-of-tree fixture: not
+ * `comments.d.ts`, `permissions.d.ts`, `downloads.d.ts`, `assets.d.ts` and `files.d.ts`. They are an out-of-tree fixture: not
  * vendored, not committed. With the variable unset (or the directory missing) this prints why and exits
  * 0, so CI and contributors without the files are not blocked, and nobody reads a skip as a pass.
  */
@@ -14,7 +14,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-const FILES = ['claude', 'db', 'user', 'artifact', 'self', 'comments', 'permissions', 'downloads'].map((name) => `${name}.d.ts`);
+const FILES = ['claude', 'db', 'user', 'artifact', 'self', 'comments', 'permissions', 'downloads', 'assets', 'files'].map((name) => `${name}.d.ts`);
 
 const dir = process.env.ARTIFACTKIT_CONTRACT_DIR;
 if (!dir || !existsSync(dir)) {
