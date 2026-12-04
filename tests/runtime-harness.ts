@@ -19,7 +19,7 @@ import {
   fetchManifest,
   type ActivityWatcher,
 } from '../src/browser/providers/index.ts';
-import type { Deps } from '../src/application/artifacts.ts';
+import type { Deps, RuntimePorts } from '../src/application/artifacts.ts';
 
 export const PEOPLE = [
   { id: 'u_sean', name: 'Olive Owner', email: 'olive@example.com' },
@@ -38,7 +38,7 @@ export const TOKENS: Record<string, string> = {
 
 export const PAGE_HTML = '<!doctype html><html><head><title>Queue</title></head><body><h1>Application queue</h1></body></html>';
 
-export function runtimeDeps() {
+export function runtimeDeps(extraCaps: Partial<RuntimePorts> = {}) {
   const adapter = createMemoryAdapter();
   const seen = collectingEvents();
   const log = createEventService({ log: adapter.events, clock: { now: () => new Date() }, downstream: seen });
@@ -49,7 +49,7 @@ export function runtimeDeps() {
     comments: adapter.comments,
     state: adapter.state,
     events: log,
-    caps: { grants: adapter.grants, docs: adapter.docs, directory },
+    caps: { grants: adapter.grants, docs: adapter.docs, directory, ...extraCaps },
     runtime: nodeRuntime({ secret: 'test-secret-value-0123456789', events: log }),
   };
   const api = createApiHandler({ deps, auth: anonymousAuth('u_sean'), baseUrl: 'https://kit.test' });

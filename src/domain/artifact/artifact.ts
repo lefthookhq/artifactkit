@@ -344,17 +344,18 @@ export class Artifact {
 
 export const bodyKey = (id: ArtifactId, version: number): string => `${id}/${version}`;
 
-/** A declaring artifact is organisation-internal (see `capability/visibility.ts`); the message names the way out. */
+/** A declaring artifact is organisation-internal (see `capability/visibility.ts`); the message names the way out.
+ * Both messages say "public link" and the share one says it can never be shared that way: callers and tests match on both phrasings. */
 function refuseShared(id: ArtifactId, names: readonly string[], act: 'declare' | 'share') {
   const list = names.join(', ');
   return act === 'share'
     ? forbidden(
-        `This artifact declares ${list}, which keeps it internal: a public share link is refused. ` +
+        `This artifact declares ${list}, which keeps it internal: a public share link is refused, so it can never be shared by public link. ` +
           'Publish a copy without that capability to share it, or give people access through grants.',
         { id, capabilities: [...names] },
       )
     : forbidden(
-        `${list} cannot be declared on an artifact that has a public share link. Unshare it first (artifact_unshare), then declare it.`,
+        `${list} cannot be declared on an artifact that has a public link (share link). Unshare it first (artifact_unshare), then declare it.`,
         { id, capabilities: [...names] },
       );
 }

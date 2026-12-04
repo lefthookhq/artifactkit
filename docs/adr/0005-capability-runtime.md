@@ -1,6 +1,6 @@
 # ADR 0005 — A capability runtime, so an artifact page written for Claude runs here
 
-**Status:** accepted; steps 1-3 and the Tier 2 half of step 3 (`assets`, `files`) implemented (see Amendments) · **Date:** 2026-12-04
+**Status:** accepted; steps 1-3 implemented including every capability in the target contract: Tier 1, Tier 2 (`assets`, `files`) and Tier 3 (`room`, `sample`, `mcp`, `dictation`); serve-time delivery done (see Amendments) · **Date:** 2026-12-04
 
 ## Context
 
@@ -301,3 +301,55 @@ Where reality forced a change, or where the ADR left a gap, in the order they ca
 24. **Two new activity events and webhook kinds**, `artifact.asset.uploaded` and `artifact.asset.deleted` (ids, type and size, never bytes).
 25. **Not in this pass:** a REST or MCP surface for agents to upload assets; Postgres/Supabase `AssetStore`; per-viewer consent prompts for
     `files`; a rate limiter on `files` (the assets module takes an optional `limiter`).
+### Amendments (2026-12-04, Tier 3 agent: `room`, `sample`, `mcp`, `dictation`)
+
+26. **`room` is a long poll, not a socket or SSE.** The hub delivers by cursor: the chrome long-polls
+    `POST …/cap/room` (`poll`, held up to 25 s and woken the moment a message lands) and pushes what arrives to the
+    page. It needs no new route and works behind any host that can hold a request for a few seconds. The
+    `RoomHub` port is six verbs plus `ownerOf`; a Durable Object or Redis hub implements the same. The in-process
+    adapter is `crossInstance: false` and says so. Topic ACLs are the ADR's: `admin` by default, openable to
+    `interact`, never `view`, judged on the viewer's current level on every call. `room`'s minimum level is `view`
+    (a viewer receives and sets presence; they never send a topic), not `interact` as the placeholder said, and it
+    requires a principal.
+27. **`sample` is a run you start and poll.** The capability door is request/reply and the answer streams, so a call
+    is `start` then `poll`, with `toolResult` (the chrome relaying the page's function result) and `cancel`; an idle
+    watchdog cancels a run nobody polls, so a closed tab cannot keep spending the host's key. Consent and the cache
+    live in the chrome provider (per viewer, per artifact, in memory), as the `.d.ts` describes; the server enforces
+    level and budgets. Because the **host's** key pays (Claude spends the viewer's plan), `sample` needs `interact`
+    and a principal, has a per-viewer budget (2 running, 3 waiting, 20 a minute), and `sample` and `dictation` read
+    `prompt` in `permissions.state()` until decided. Run state is in process.
+28. **`mcp` credentials are the host's, and the page is never public.** Stated plainly, as the ADR required: Claude
+    uses the viewer's connector credentials; v1 here uses credentials the host holds for servers the owner declared.
+    Consequences enforced in code: a per-server `level` (default `admin`, openable to `interact`) that this kit adds
+    to the manifest entry `{server, tools[]}`; `use("mcp")` is `null` below `interact`; an artifact that declares
+    `mcp` cannot be shared by link and one with a link cannot declare it (a `neverPublic` flag on the descriptor,
+    enforced in the `Artifact` aggregate in both orders). No MCP SDK is a dependency, so the gateway is a small
+    streamable-HTTP client. A one-shot `callTool` rides a short subscription instead of a request/reply because the
+    channel gives a request 10 s and a tool can take longer.
+29. **Module failures carry the page's own code in `detail.cap`.** The HTTP door knows seven domain codes but each
+    capability has its own vocabulary (`not_permitted`, `needs_reauth`, `rate_limited`...). A module throws a
+    `DomainError` whose domain code picks a best-fit status and whose `detail.cap = {code, retryable?, retryAfterMs?,
+    server?, result?, text?}` is what the chrome relays. Upstream failures use `unsupported` (501) for lack of a
+    502; the status is for a person reading a log, the page reads `detail.cap.code`.
+30. **`dictation` is members only, and a chrome with no recognizer answers `available: false`.** The registry gains
+    `requiresMember` (not anonymous, not a guest: "viewers outside the org are never offered it") and `neverPublic`.
+    The page's `use("dictation")` probes the chrome and resolves `null` without a recognizer; the factory contract in
+    `compat.ts` now allows a factory to resolve `null`, and a miss still has no stable identity. The default
+    recognizer is the Web Speech API, which sends audio to the browser vendor, not to Anthropic.
+31. **`room.sendToClaudeSession` and `comments.sendToClaude` are one decision:** there is no Claude session behind this
+    view, so they reject `claude_unavailable` and `canSendToClaudeSession()` is `"off"`. No agent peers.
+32. **Not done, stated so it is not mistaken for done:** `room` and `sample` state is per process (a shared hub and a
+    run store are adapters, not yet written); `sample` does not downsize images or substitute tiers; `mcp` has no
+    per-viewer OAuth, `host:` servers, file arguments or `approval_required`; the compat bundle is still not injected
+    by the serving handler; Postgres and Supabase still refuse a declaration.
+33. **Integration of the four branches (runtime agent, at merge): one never-public rule, one source of truth.** The Tier 2
+    agent had `domain/capability/visibility.ts` with a hard-coded list (`assets`, `files`, `mcp`, `sample`) and a `forbidden`
+    refusal; the Tier 3 agent had a `neverPublic` flag on the descriptor (set on `mcp` only, `sample` was missing) and an
+    `invalid` refusal. They are now one rule: `neverPublic` on the registry descriptor, set on `assets`, `files`, `mcp` and
+    `sample` (not on `db`, `room` or `dictation`), read by `visibility.ts`, enforced in the `Artifact` aggregate in both
+    orders with code `forbidden`. The two sets of tests assert different phrases, so both messages carry "public link" and the
+    share refusal says it "can never be shared by public link" and "a public share link is refused". Amendment 16's claim that
+    `dictation` is `neverPublic` is superseded: `dictation` is withheld from guests by `requiresMember` and acts with no host
+    credentials. The "not done" lists of 25 and 32 are stale after the merge: the shim is injected at serve
+    time (12) and Postgres/Supabase persist the runtime declaration once the stores branch is in (see its amendments).
+

@@ -16,6 +16,8 @@ import { join, resolve } from 'node:path';
 
 const FILES = ['claude', 'db', 'user', 'artifact', 'self', 'comments', 'permissions', 'downloads', 'assets', 'files'].map((name) => `${name}.d.ts`);
 
+FILES.push('room.d.ts', 'sample.d.ts', 'mcp.d.ts', 'dictation.d.ts');
+
 const dir = process.env.ARTIFACTKIT_CONTRACT_DIR;
 if (!dir || !existsSync(dir)) {
   console.log(`check:contract SKIPPED: set ARTIFACTKIT_CONTRACT_DIR to the Claude contract typings (${FILES.join(', ')}). Nothing was checked.`);

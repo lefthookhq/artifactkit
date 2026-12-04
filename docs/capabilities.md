@@ -55,8 +55,9 @@ kit never learns passwords or sessions. Grants are a port, `GrantStore`.
 | a non-empty object | **the full new set**, not a merge |
 
 Names are checked against the registry and refused with a message an agent can act on: an unknown name ("did you
-mean `db`?"), a capability that is part of Claude's contract but not served here yet (`room`, `sample`, `mcp`,
-`dictation`: refused rather than silently resolving to `null`), a bad option, a malformed rule.
+mean `db`?"), a bad option, a malformed rule or manifest. Every capability name in Claude's contract is served by this kit now
+(`room`, `sample`, `mcp` and `dictation` need their ports wired, see Wiring a deployment; a name whose port is absent
+is refused at publish as `unsupported`, not silently resolved to `null`).
 `self` is the former name of `artifact` and is stored as `artifact`. A page that declares anything is pinned to a
 contract (default: ours).
 
@@ -257,6 +258,134 @@ Adapters (`artifactkit/adapters/files`), all read-only and all run through one c
 closed for an anonymous visitor and there is deliberately no "allow everyone" helper. S3 or a GitHub-API source is the same port.
 `asSampleTools()` returns plain descriptors; the `sample` capability that consumes them is a separate piece. `read_project_file` returns
 text up to 12 KB per call with `nextOffset`, and an `error` for a binary file.
+### `room`
+
+Everyone viewing the artifact right now: `emit(topic, data)` / `on(topic, handler)` for moments (never stored, never
+replayed), `presence(patch)` / `peers()` / `onPeers(handler)` for people (one merged object per open document,
+cleared when it leaves), `join(name)` for named rooms, `connected()` / `onConnection`. Declared as
+`room: { topics: { reaction: "interact" } }`.
+
+- **Who may send** is decided on the server on every call, from the viewer's *current* level: a topic is admin-only
+  unless the declaration opens it to `interact` (at most 16 exact-match topics); it can never be opened to `view`
+  (refused at publish). Presence is open to everyone in the room. Everyone receives everything.
+- **Limits** (all enforced server-side, whatever the page checked): `data` 4 KiB of JSON, merged presence 4 KiB,
+  nesting 8 deep, 64 keys or entries per level, emits plus presence about 40 a second with a burst of 80 (past it a
+  moment is dropped, never queued), 16 rooms per page, 256 peers per room, 128 rooms per artifact, a 256-message
+  inbox per peer (the oldest goes first). Topics are `^[a-z][a-z0-9_.-]{0,47}$` (no colon), room names
+  `^[a-z0-9][a-z0-9_.-]{0,47}$`.
+- **Identity:** `by` is the principal's id only when the page also declared `user`, else `null` (peers and `guest`
+  only). `guest` is the directory's own statement. `isMe` / `sameTab` are computed per reader. A peer label belongs to
+  one principal, checked on every call, so a leaked label is useless to anyone else.
+- **Transport:** the chrome long-polls the hub through the same `POST /cap/room` the other capabilities use, and pushes
+  what arrives to the page as events. That works behind any host that can hold one request open for a few seconds
+  (Node, a container, a Worker fronting a Durable Object) and needs no new route; a send is heard one round trip
+  later because a waiting poll is woken by the message. SSE would be a transport change inside the chrome provider;
+  the `RoomHub` port does not change. The chrome keeps one peer label per open document, reconnects under the same
+  label if the hub forgets it (idle reaping after 45 s without a poll, or a restart), re-joins named rooms, and the
+  page re-asserts its presence on the `connected` edge.
+- **Adapter:** `createInProcessRoomHub()` (`@artifactkitdev/core/adapters/room`). **In memory in one process:**
+  `crossInstance: false`, so two server instances do not share rooms, and a restart empties them. Behind a load
+  balancer, implement the six-verb `RoomHub` port (a Durable Object per artifact, Redis, Supabase Realtime); the
+  conformance suite in `tests/room-hub.test.ts` is the bar.
+- Wired by `caps.rooms`. Not wired: not served, `use("room")` is `null`. Anonymous link visitors cannot connect;
+  guests can.
+- Differences: `sendToClaudeSession` rejects `claude_unavailable` and `canSendToClaudeSession()` answers `"off"`
+  (there is no Claude session behind this view); no agent peers (`kind` is always `"viewer"`); a new published version
+  disconnects every view, but the hub is not told to empty the room (peers simply stop polling and are reaped);
+  `onPeers` is delivered once per animation frame with the net change per handler, and `updatedAt` is the page's own
+  clock when it saw a change.
+
+### `sample`
+
+`sample(input, options)`, `sample.json(input, options)`, `sample.limits()`: ask a model, stream the answer with
+`onText({text, delta})`, cancel with `signal`, pass page functions as `tools`, pass `images` where declared
+(`sample: { images: true }`). One rejected shape `{code, message, text?}`.
+
+- **Needs a `Sampler`** (`caps.sampler`); without one, `use("sample")` is `null`. The reference adapter is
+  `createAnthropicSampler({ apiKey, models: {quick, default, complex}, allowedModels?, fetch? })`
+  (`@artifactkitdev/core/adapters/anthropic`). The key is the **host's**: it is read through a closure per request, goes
+  into one header, and is not in any body, log, error message or value a page or the chrome can reach. Model ids are
+  configuration, never code; a page may name one by id only if it is in `allowedModels`, otherwise its tier runs
+  silently, as the contract says of an unavailable model. `requestExtras` lets the host add thinking or effort fields;
+  `effort` has no portable meaning, so it is otherwise ignored.
+- **The host's key pays**, so unlike Claude (the viewer's own plan) the floor is `interact` and above, signed in
+  (a viewer or anonymous visitor gets `null`), and the server budgets per viewer: 2 runs at once, 3 waiting, 20 starts
+  a minute (burst 6), past which a call is `rate_limited`. `sample: { concurrent, queued, perMinute, burst, idleMs }`
+  on the capability service options tunes it. A run nobody polls for 60 s is cancelled, so a closed tab cannot keep
+  spending the key.
+- **Consent** is per viewer, asked once in a view by the chrome (`createSampleProvider(inner, { consent })`, and
+  `consentFromPermissions(permissions, "sample")` ties it to the Permissions record); a no is final for the view and
+  `sample` and `dictation` read `prompt` in `permissions.state()` until the viewer decides. Consent is UX; the level
+  and budgets above are enforcement.
+- **Cache** follows the `.d.ts` and lives in the chrome provider, per viewer and artifact, in memory (gone with the
+  provider on sign-out): on by default for 5 minutes, keyed on the verb, every turn, tier, model, effort and the
+  images' bytes; `false` stores and shares nothing; `{gcTime, refresh}`; tools are never stored (and `cache` with
+  tools is `invalid_request`); only successes are stored, and a `json` reply that does not parse or was cut short is
+  not. Identical calls in flight share one run.
+- **Tools run in the page.** The model is shown name, description and schema; `execute` stays in the page and its
+  result (a string or plain data, 32 KB) is relayed through the chrome and the server back to the model; a throw is
+  an `Error: ...` result, not a failed call. `context.signal` aborts on Stop, on settle, or after 150 s.
+- **Wire:** `start` / `poll` / `toolResult` / `cancel` over the one channel (the answer streams, so the page gets a
+  run it polls through the chrome, not one long request). Run state is **in this process**: a run cannot survive a
+  restart or move between instances, and the poll hold needs a host that can keep a request open (Node, a container, a
+  Durable Object), not a request-per-isolate worker.
+- Not modelled: the viewer's own usage limit and plan-based tier substitution (the tier that answers is the tier
+  asked for), downsizing images to 1.2 MP (pass `prepareImage` for a canvas resize; the default validates type and
+  size and sends the bytes), `modelTierApplied` for a named model (it is the tier asked for).
+
+### `mcp`
+
+`callTool`, `watchTool`, `invalidate`, `listTools`, `server(name)`, `describeTool`, with the contract's error codes
+and `retryable` / `retryAfterMs` hints. Declared as
+`mcp: { servers: [{ server: "Calendar", tools: ["list_events"], level: "admin" }] }`.
+
+- **The manifest is an allowlist**, read from the artifact's *stored* declaration (a page cannot widen it by sending
+  one), checked on every `callTool`, on `describeTool` and on `listTools` (which shows only allowed tools of servers
+  the host registered and the viewer may use). Outside it is `not_in_manifest`; a viewer below the server's level is
+  `blocked_by_policy`; an unregistered server is `server_not_connected`; a tool that ran and reported failure
+  **rejects** `tool_error` with the whole envelope on `result`.
+- **Credentials, the stated difference from Claude:** Claude calls connectors with the **viewer's** credentials. Here
+  v1 uses the **host's** credentials for servers the owner declared (`createHttpToolGateway({ servers: { Calendar:
+  { url, headers } } })`, `@artifactkitdev/core/adapters/mcp`, wired as `caps.tools`), so the capability is
+  **owner-scoped**: a viewer can reach what the owner's credential can, within the allowlist. That is why each server
+  has a `level` (default `admin`, openable to `interact`, never below), why a viewer gets `null`, and why **a page that
+  declares `mcp` can never be public** (refused at share and at publish, in either order). Tokens are in the gateway's
+  closure only; nothing it returns carries one, and error messages are written not to. Per-viewer OAuth is a later
+  slice.
+- **Cache and `watchTool`** live in the chrome provider with the contract's policy: a tool with `readOnlyHint: true`
+  is stored by default (`staleTime` 0, `gcTime` 5 min), an unannotated tool only when asked, a declared write never
+  (an explicit `cache` is ignored on one). `callTool` serves an entry only while younger than `staleTime` and never
+  revalidates behind the page's back; `watchTool` replays a cached entry marked `revalidating`, polls on
+  `refetchInterval` (floor 30 s, paused while hidden with a catch-up), coalesces watchers of one identity, and refuses
+  writes (`bad_request`). 64 watches per view. Input identity is order-insensitive; `invalidate` narrows by server,
+  tool or exact input and re-runs watched identities.
+- **Client:** no MCP SDK is a dependency of this repo, so the gateway is a small streamable-HTTP client
+  (`initialize`, `tools/list` with pagination, `tools/call`, JSON or SSE replies, session id, one transparent re-init
+  if the session is forgotten). 401/403 is `needs_reauth`; network, timeout, 429 and 5xx are `server_unavailable`
+  (retryable); JSON-RPC invalid params is `bad_request`. Inject `fetch` for tests; the port is `ToolGateway`.
+- Not served: `host:` servers (no bridge to a viewer's device; refused at publish), per-viewer connector selection
+  (`selection_required`), file arguments (`fileArgs` is absent), Claude's own artifact servers (`kind: "artifact"`;
+  use `db`), `approval_required`. Optional `createMcpProvider(inner, { consent })` asks the viewer per server before the
+  first call (`not_in_manifest` on a no).
+
+### `dictation`
+
+`start({language})`, `stop()`, `active()`, `onPartial`, `onFinal`, `onState`. Chrome only: the chrome holds the
+microphone and the recognizer and gives the page text, never sound. Declared as `dictation: {}`.
+
+- **Resolves `null`** where the chrome has no recognizer (`createDictationProvider({ recognizer })` answers
+  `available` false), for guests and anonymous visitors (members only, enforced in the registry), and when undeclared.
+- **Recognizer is injected.** `webSpeechRecognizer()` wraps the Web Speech API where it exists (Chromium) and is
+  `null` elsewhere. Be clear about it: Chromium's Web Speech sends audio to the browser vendor's speech service, not to
+  this host or to Anthropic; a host with its own speech service passes its own `Recognizer`.
+- The first `start()` asks the viewer (`consent` returning `true`, `false` or `'dismissed'`); a yes or no stands for
+  the view, a dismissal is asked again. The chrome shows its own Listening control through `onListening(active,
+  stop)`; `viewerStop()` is its Stop. Reasons follow the contract (`stopped`, `viewer_stopped`, `hidden`,
+  `time_limit` at 60 min, `not_granted`, `dismissed`, `unavailable`, `rate_limited`, `upstream_error`).
+- `start` and `stop` are acknowledged at once and their outcome rides the event stream (a consent dialog can outlast
+  the channel's 10 s reply budget). `no_gesture` is checked from `navigator.userActivation` where the browser exposes
+  it; the chrome cannot prove a gesture that happened inside the frame, so the consent dialog is the real gate. The
+  iframe also needs the browser's microphone permission policy, which is the embedding app's to grant.
 
 ### `storage` (built in)
 
@@ -275,6 +404,16 @@ Tier 2 plugs in by module and by port: `caps: { …, assets: adapter.assets, fil
 `createApiHandler({ …, capabilities: { modules: [createAssetsModule({ maxFiles, maxBytes, limiter }), filesModule] } })`. In the chrome,
 wrap the HTTP provider: `createAssetsProvider(inner)` and `createFilesProvider(inner, { confirm, save })` (the same `confirm`/`save` as
 `createDownloadsProvider`). The artifact handler serves `/_blob/<id>` by itself when `caps.assets` is set.
+Tier 3 ports are optional the same way; a capability whose port is absent is not served and resolves `null`:
+
+```ts
+caps: {
+  …,
+  rooms: createInProcessRoomHub(),                                                   // room
+  sampler: createAnthropicSampler({ apiKey: () => process.env.LLM_KEY!, models }),   // sample (host key)
+  tools: createHttpToolGateway({ servers: { Calendar: { url, headers } } }),         // mcp (host credentials)
+}
+```
 
 `caps` is optional piece by piece: no `docs` means `db` is not served; no `directory` means the deployment's
 `AuthPolicy` identifies callers (owner, or whoever the grants name); no `grants` means owner only. The application
@@ -383,6 +522,13 @@ artifactkit list [--limit n]
 `--capabilities-file f` reads the declaration from a file. On `update`, omitting `--capabilities` keeps the stored set,
 `'{}'` clears it, anything else is the full new set. `--upload` sends the page through a ticket instead of the request
 body. The CLI is `runCli(argv, io)` in `src/cli/run.ts`, so it is tested against the in-process handler.
+Chrome side (a page-embedding app), roughly forty lines: `fetchManifest`, `createHttpProvider(name, …)`,
+`createDbProvider(inner, createActivityWatcher(…))`, `createCapabilityHost({ frame, providers, manifest })`, then
+`window.addEventListener('message', host.onMessage)`. `scripts/demo-chrome.ts` is a working example. The Tier 3
+providers wrap the HTTP provider the same way: `createRoomProvider(http('room'))`,
+`createSampleProvider(http('sample'), { consent })`, `createMcpProvider(http('mcp'))`, and for `dictation` (no server
+call) `createDictationProvider({ recognizer: webSpeechRecognizer(), consent })`.
+Page side: bundle `@artifactkitdev/core/browser/compat` and call `installClaudeCompat()` before the page's script.
 
 ## Adding a capability
 
@@ -404,6 +550,14 @@ conformance entry for every adapter; (7) run `npm run build:shim`, because the s
 | `PrincipalDirectory` | reference (tokens in config) | same | same | yours (seanspeaks.me supplies a Supabase-backed one) |
 | `AssetStore` | yes (`adapter.assets`) | yes (`<root>/assets/<artifact>/<id>`) | not yet | not yet |
 | `FileSource` | memory, local directory, git (`artifactkit/adapters/files`) | same | same | same (a source is not a store) |
+| `RoomHub` | in-process (`adapters/room`) | same (in memory, one process) | same | same; a shared hub (Durable Object, Redis) is the cross-instance answer |
+| `Sampler` | Anthropic Messages API (`adapters/anthropic`), host key | same | same | same |
+| `ToolGateway` | streamable-HTTP MCP client (`adapters/mcp`), host credentials | same | same | same |
+
+`RoomHub`, `Sampler` and `ToolGateway` hold no artifact data, so there is nothing for a store to keep; they are
+infrastructure ports, each with a conformance suite (`tests/room-hub.test.ts`, `tests/sampler.test.ts`,
+`tests/tool-gateway.test.ts`). Publishing a page that declares them to Postgres or Supabase is still refused as
+`unsupported` (the declaration itself is not stored there yet; see above).
 
 ## Known gaps
 
@@ -413,7 +567,9 @@ conformance entry for every adapter; (7) run `npm run build:shim`, because the s
   should say so in its own `<style>`.
 - The upload ledger is memory-only here; a shared one is the deployment's.
 - The shim is built with esbuild (a transitive dev dependency through wrangler, not declared directly); the
-  generated file is committed, so consumers never need it.
-- Not served: `room`, `sample`, `mcp`, `dictation`.
+  generated file is committed, so consumers never need it. `compat.ts` now carries all thirteen namespaces, including
+  room, sample, mcp and dictation.
+- Nothing in Claude's capability list is unserved. What remains is about adapters: `room` and `sample` state is per
+  process (a shared hub or run store is an adapter nobody has written), and Postgres/Supabase `AssetStore` does not exist.
 - **Assets over a size-limited body.** A full 20 MiB upload is one ~27 MiB JSON request; there is no chunked protocol yet.
 - **Bare `/_blob/<id>`.** Claude resolves it from every page; here it needs a token (see `assets`).

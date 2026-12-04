@@ -9,7 +9,7 @@ import { DEFAULT_LIMITS, type Limits } from '../domain/policy/contract.ts';
 import { artifactCsp } from '../domain/policy/csp.ts';
 import { normalizeFragment } from '../domain/policy/fragment.ts';
 import { unsupported } from '../domain/errors.ts';
-import type { ArtifactStore, AssetStore, BodyStore, CommentStore, DocStore, FileSourceRegistry, GrantStore, PrincipalDirectory, Runtime, StateStore, UploadTicketLedger } from '../ports/index.ts';
+import type { ArtifactStore, AssetStore, BodyStore, CommentStore, DocStore, FileSourceRegistry, GrantStore, PrincipalDirectory, RoomHub, Runtime, Sampler, StateStore, ToolGateway, UploadTicketLedger } from '../ports/index.ts';
 import { assertDeclarationServable } from './capabilities/declaration.ts';
 
 export interface Deps {
@@ -49,6 +49,12 @@ export interface RuntimePorts {
   readonly assets?: AssetStore;
   /** The file sources this host registered, by name. Absent means a page cannot declare `files` here. */
   readonly files?: FileSourceRegistry;
+  /** `room`: absent means the capability is not served. */
+  readonly rooms?: RoomHub;
+  /** `sample`: absent means the capability is not served (it cannot work without a model). */
+  readonly sampler?: Sampler;
+  /** `mcp`: the servers the host registered. Absent means the capability is not served. */
+  readonly tools?: ToolGateway;
 }
 
 const limitsOf = (deps: Deps): Limits => deps.limits ?? DEFAULT_LIMITS;

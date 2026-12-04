@@ -14,6 +14,9 @@ import { invalid } from '../errors.ts';
 import { USER_SCOPES, type UserScope } from '../principal.ts';
 import type { Level } from '../level/level.ts';
 import { validateRules, type DbRule } from '../db/rules.ts';
+import { validateRoomConfig } from '../room/room.ts';
+import { validateSampleConfig } from '../sample/sample.ts';
+import { validateMcpConfig } from '../tools/tools.ts';
 
 /** The Claude runtime contract this kit targets. Recorded in artifact metadata as the `contract` pin. */
 export const CONTRACT = 'claude-0.2.75';
@@ -37,6 +40,14 @@ export interface CapabilityDescriptor {
   readonly chromeOnly: boolean;
   /** Needs an identified principal; an anonymous visitor gets null. */
   readonly requiresPrincipal: boolean;
+  /** Offered only to members: not anonymous, not a guest (`dictation`: "viewers outside the org are never offered it"). */
+  readonly requiresMember?: boolean;
+  /**
+   * An artifact that declares it can never be shared by public link: it reaches bytes, files, a model or a tool
+   * server through the host's credentials (`assets`, `files`, `sample`, `mcp`). The one source of truth for the rule;
+   * `domain/capability/visibility.ts` reads it.
+   */
+  readonly neverPublic?: boolean;
   readonly summary: string;
   /** Validate and normalise a declared config. Throws `invalid`. */
   validate(config: unknown): Record<string, unknown>;
@@ -161,6 +172,7 @@ const DESCRIPTORS: readonly CapabilityDescriptor[] = [
     alwaysServed: false,
     chromeOnly: false,
     requiresPrincipal: true,
+    neverPublic: true,
     summary: 'store images, SVG, video, PDF, fonts and text files for the artifact; served at /_blob/<id>',
     validate: none('assets'),
   },
@@ -173,6 +185,7 @@ const DESCRIPTORS: readonly CapabilityDescriptor[] = [
     alwaysServed: false,
     chromeOnly: false,
     requiresPrincipal: true,
+    neverPublic: true,
     summary: 'read-only list/read/download of a host-registered file source, as the viewer',
     validate(config) {
       // Claude names the source `project`; this kit calls it `source`. Either is accepted and stored as `source`.
@@ -187,20 +200,57 @@ const DESCRIPTORS: readonly CapabilityDescriptor[] = [
       return { source: name };
     },
   },
-  ...(['room', 'sample', 'mcp', 'dictation'] as const).map(
-    (name): CapabilityDescriptor => ({
-      name,
-      aliases: [],
-      status: 'planned',
-      minLevel: name === 'room' ? 'interact' : 'view',
-      writerOnly: false,
-      alwaysServed: false,
-      chromeOnly: name === 'dictation',
-      requiresPrincipal: false,
-      summary: 'part of the target contract; not served by this kit version',
-      validate: (config) => (isObject(config) ? config : {}),
-    }),
-  ),
+  {
+    name: 'room',
+    aliases: [],
+    status: 'served',
+    minLevel: 'view',
+    writerOnly: false,
+    alwaysServed: false,
+    chromeOnly: false,
+    requiresPrincipal: true,
+    summary: 'realtime moments and presence for everyone viewing now; topic sends are level-gated',
+    validate: validateRoomConfig,
+  },
+  {
+    name: 'sample',
+    aliases: [],
+    status: 'served',
+    minLevel: 'interact',
+    writerOnly: false,
+    alwaysServed: false,
+    chromeOnly: false,
+    requiresPrincipal: true,
+    neverPublic: true,
+    summary: 'ask a model from the page, streaming, with page-supplied tools; needs a Sampler on the host',
+    validate: validateSampleConfig,
+  },
+  {
+    name: 'mcp',
+    aliases: [],
+    status: 'served',
+    minLevel: 'interact',
+    writerOnly: false,
+    alwaysServed: false,
+    chromeOnly: false,
+    requiresPrincipal: true,
+    neverPublic: true,
+    summary: "call tools on servers the host registered and the page's manifest allows (owner-held credentials)",
+    validate: validateMcpConfig,
+  },
+  {
+    name: 'dictation',
+    aliases: [],
+    status: 'served',
+    minLevel: 'view',
+    writerOnly: false,
+    alwaysServed: false,
+    chromeOnly: true,
+    requiresPrincipal: true,
+    requiresMember: true,
+    summary: 'speech to text into the page, run by the viewer chrome; not offered to guests',
+    validate: none('dictation'),
+  },
 ];
 
 const BY_NAME = new Map<string, CapabilityDescriptor>();
@@ -216,6 +266,19 @@ export const describeCapability = (name: string): CapabilityDescriptor | undefin
 
 /** Canonical name for a spelling, or the input untouched when unknown. */
 export const canonicalName = (name: string): string => BY_NAME.get(name)?.name ?? name;
+
+/** The declared names whose descriptor says `neverPublic`, in declaration order. */
+export function publicShareBlockedBy(capabilities: DeclaredCapabilities | undefined): string[] {
+  const out: string[] = [];
+  for (const name of Object.keys(capabilities ?? {})) {
+    const d = BY_NAME.get(name);
+    if (d?.neverPublic) out.push(d.name);
+  }
+  return out;
+}
+
+/** Every capability name that keeps a declaring page off a public link. */
+export const neverPublicNames = (): string[] => DESCRIPTORS.filter((d) => d.neverPublic).map((d) => d.name);
 
 function distance(a: string, b: string): number {
   const row = Array.from({ length: b.length + 1 }, (_, i) => i);
@@ -238,6 +301,20 @@ export interface Declaration {
   readonly contract: string | null;
 }
 
+/**
+ * A `planned` descriptor is part of Claude's contract that this kit does not serve yet; declaring it is refused
+ * rather than letting the page silently get null. Every name is served at the moment (Tier 3 landed), so the
+ * mechanism stays for the next contract bump and is covered by a test over a synthetic descriptor.
+ */
+export function assertServed(name: string, descriptor: Pick<CapabilityDescriptor, 'status'>): void {
+  if (descriptor.status !== 'planned') return;
+  throw invalid(
+    `Capability "${name}" is part of the Claude runtime contract (${CONTRACT}) but this kit does not serve it yet, ` +
+      'so a page that declared it would silently get null. Remove it, or publish where it is served.',
+    { name },
+  );
+}
+
 /** Validate a full declared set. Names are canonicalised, so `self` is stored as `artifact`. */
 export function validateCapabilities(input: unknown): DeclaredCapabilities {
   if (!isObject(input)) {
@@ -254,13 +331,7 @@ export function validateCapabilities(input: unknown): DeclaredCapabilities {
         served,
       });
     }
-    if (descriptor.status === 'planned') {
-      throw invalid(
-        `Capability "${name}" is part of the Claude runtime contract (${CONTRACT}) but this kit does not serve it yet, ` +
-          'so a page that declared it would silently get null. Remove it, or publish where it is served.',
-        { name },
-      );
-    }
+    assertServed(name, descriptor);
     if (out[descriptor.name] !== undefined) {
       throw invalid(`"${name}" and "${descriptor.name}" are the same capability; declare it once`, { name });
     }

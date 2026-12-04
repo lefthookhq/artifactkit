@@ -7,7 +7,8 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { atLeast, levelRank, narrowLevel } from '../src/domain/level/level.ts';
 import { assertGrant, levelFor, type Grant } from '../src/domain/grant/grant.ts';
-import { CONTRACT, mergeDeclaration, validateCapabilities, EMPTY_DECLARATION } from '../src/domain/capability/registry.ts';
+import { CONTRACT, mergeDeclaration, validateCapabilities, assertServed, listCapabilities, EMPTY_DECLARATION } from '../src/domain/capability/registry.ts';
+import { NEVER_PUBLIC, privateCapabilities } from '../src/domain/capability/visibility.ts';
 import { publishArtifact, updateArtifact, getArtifact } from '../src/application/artifacts.ts';
 import { fsHarness, kvHarness, memoryHarness, supabaseHarness, PAGE } from './helpers.ts';
 
@@ -72,7 +73,23 @@ describe('capability declaration', () => {
   });
 
   it('refuses a planned capability instead of letting the page silently get null', () => {
-    assert.throws(() => validateCapabilities({ dictation: {} }), /does not serve it yet/);
+    // Every capability in the contract is served now, so the refusal is tested on a synthetic descriptor.
+    assert.throws(() => assertServed('future', { status: 'planned' }), /does not serve it yet/);
+    assert.doesNotThrow(() => assertServed('db', { status: 'served' }));
+  });
+
+  it('serves every capability in the contract: assets, files, room, sample, mcp and dictation included', () => {
+    const byName = new Map(listCapabilities().map((d) => [d.name, d]));
+    for (const name of ['assets', 'files', 'room', 'sample', 'mcp', 'dictation']) assert.equal(byName.get(name)?.status, 'served', name);
+    assert.deepEqual(listCapabilities().filter((d) => d.status === 'planned'), []);
+    for (const name of ['assets', 'files', 'room', 'sample', 'mcp', 'dictation']) assert.doesNotThrow(() => validateCapabilities({ [name]: name === 'files' ? { source: 'docs' } : name === 'mcp' ? { servers: [{ server: 'S', tools: ['t'] }] } : {} }), name);
+  });
+
+  it('one never-public list: assets, files, mcp and sample, and nothing else', () => {
+    const blocked = listCapabilities().filter((d) => d.neverPublic).map((d) => d.name).sort();
+    assert.deepEqual(blocked, ['assets', 'files', 'mcp', 'sample']);
+    assert.deepEqual([...NEVER_PUBLIC].sort(), blocked);
+    assert.deepEqual(privateCapabilities({ db: {}, room: {}, dictation: {}, mcp: {}, assets: {} }), ['mcp', 'assets']);
   });
 
   it('refuses bad config in words that name the fix', () => {

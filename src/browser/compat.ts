@@ -27,6 +27,10 @@ import { createAssetsNamespace } from './namespaces/assets.ts';
 import { createFilesNamespace } from './namespaces/files.ts';
 import { installCapabilityBridge, capError, type CapBridge, type CapBridgeOptions } from './cap-bridge.ts';
 import type { ArtifactStorage, StateRead, StateSummary } from './bridge.ts';
+import { createRoomNamespace } from './namespaces/room.ts';
+import { createSampleNamespace } from './namespaces/sample.ts';
+import { createMcpNamespace } from './namespaces/mcp.ts';
+import { createDictationNamespace, dictationOffered } from './namespaces/dictation.ts';
 
 type Dict = Record<string, unknown>;
 type Failure = { code: string; message: string };
@@ -452,7 +456,8 @@ export function createStorageAlias(bridge: CapBridge): ArtifactStorage {
 
 /* ── claude.use ───────────────────────────────────────────────────────── */
 
-const FACTORIES: Record<string, (bridge: CapBridge) => object> = {
+/** A factory may resolve null: the capability is declared and served, but this view cannot run it (dictation without a recognizer). */
+const FACTORIES: Record<string, (bridge: CapBridge) => object | null | Promise<object | null>> = {
   user: createUserNamespace,
   db: createDbNamespace,
   artifact: createArtifactNamespace,
@@ -461,6 +466,10 @@ const FACTORIES: Record<string, (bridge: CapBridge) => object> = {
   comments: createCommentsNamespace,
   assets: createAssetsNamespace,
   files: createFilesNamespace,
+  room: createRoomNamespace,
+  sample: createSampleNamespace,
+  mcp: createMcpNamespace,
+  dictation: async (bridge) => ((await dictationOffered(bridge)) ? createDictationNamespace(bridge) : null),
 };
 
 export interface ClaudeCompat {
@@ -490,9 +499,13 @@ export function installClaudeCompat(options: ClaudeCompatOptions = {}): ClaudeCo
     if (!descriptor || !factory) return Promise.resolve(null);
     const existing = memo.get(descriptor.name);
     if (existing) return existing;
-    const pending = served().then((list) => {
+    const pending = served().then(async (list) => {
       const entry = list.find((e) => e.name === descriptor.name);
-      if (entry) return factory(bridge);
+      if (entry) {
+        const namespace = await factory(bridge);
+        if (namespace === null) memo.delete(descriptor.name);
+        return namespace;
+      }
       // Not served here: forget the promise so a miss has no stable identity, as the contract says.
       memo.delete(descriptor.name);
       return null;

@@ -129,6 +129,18 @@
       "types": "./dist/browser/providers/index.d.ts",
       "default": "./dist/browser/providers/index.js"
     },
+    "./adapters/room": {
+      "types": "./dist/adapters/room/index.d.ts",
+      "default": "./dist/adapters/room/index.js"
+    },
+    "./adapters/anthropic": {
+      "types": "./dist/adapters/anthropic/index.d.ts",
+      "default": "./dist/adapters/anthropic/index.js"
+    },
+    "./adapters/mcp": {
+      "types": "./dist/adapters/mcp/index.d.ts",
+      "default": "./dist/adapters/mcp/index.js"
+    },
     "./adapters/docstore": {
       "types": "./dist/adapters/docstore/index.d.ts",
       "default": "./dist/adapters/docstore/index.js"

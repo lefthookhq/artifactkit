@@ -35,13 +35,16 @@ async function readRecord(ctx: CapabilityContext): Promise<Record_> {
   }
 }
 
+/** Capabilities that spend the host's key or the viewer's microphone: they read `prompt` until the viewer decides. */
+const ALWAYS_ASK: readonly string[] = ['sample', 'dictation'];
+
 export interface PermissionsOptions {
-  /** Capabilities that read `prompt` until the viewer decides. Default none. */
+  /** Further capabilities that read `prompt` until the viewer decides. `sample` and `dictation` always do. */
   readonly consentRequired?: readonly string[];
 }
 
 export function createPermissionsModule(options: PermissionsOptions = {}): CapabilityModule {
-  const required = new Set(options.consentRequired ?? []);
+  const required = new Set([...ALWAYS_ASK, ...(options.consentRequired ?? [])]);
 
   const stateOf = (ctx: CapabilityContext, name: string, record: Record_): PermissionState => {
     // Scoped names ("capability:resource") resolve on their first colon; this kit has none, so they are unavailable.

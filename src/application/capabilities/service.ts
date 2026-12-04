@@ -27,6 +27,7 @@ import { commentsModule } from './comments.ts';
 import { dbModule } from './db.ts';
 import { createPermissionsModule, type PermissionsOptions } from './permissions.ts';
 import { storageModule } from './storage.ts';
+import { createTier3Modules, type Tier3Options } from './tier3.ts';
 import type { CapabilityContext, CapabilityModule, ViewerContext } from './types.ts';
 import { userModule } from './user.ts';
 
@@ -53,7 +54,7 @@ export interface CapabilityService {
   readonly db: DbService | null;
 }
 
-export interface CapabilityServiceOptions extends PermissionsOptions {
+export interface CapabilityServiceOptions extends PermissionsOptions, Tier3Options {
   /** Extra modules, keyed by capability name: how `assets`, `files`, `room` and the rest plug in. */
   readonly modules?: readonly CapabilityModule[];
 }
@@ -63,7 +64,7 @@ export function createCapabilityService(deps: Deps, options: CapabilityServiceOp
   const db = docs ? createDbService({ docs, clock: deps.runtime, events: deps.runtime.events }) : null;
 
   const modules = new Map<string, CapabilityModule>();
-  for (const m of [userModule, dbModule, artifactModule, commentsModule, createPermissionsModule(options), storageModule, ...(options.modules ?? [])]) {
+  for (const m of [userModule, dbModule, artifactModule, commentsModule, createPermissionsModule(options), storageModule, ...createTier3Modules(deps, options), ...(options.modules ?? [])]) {
     modules.set(m.name, m);
   }
 
@@ -74,6 +75,7 @@ export function createCapabilityService(deps: Deps, options: CapabilityServiceOp
     if (ctx.declared[descriptor.name] === undefined && !descriptor.alwaysServed) return false;
     if (!atLeast(ctx.level, descriptor.minLevel)) return false;
     if (descriptor.requiresPrincipal && ctx.principal === null) return false;
+    if (descriptor.requiresMember && ctx.principal?.guest !== false) return false;
     if (descriptor.name === 'db' && db === null) return false;
     if (!descriptor.chromeOnly && !modules.has(descriptor.name)) return false;
     return true;
