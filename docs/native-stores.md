@@ -213,7 +213,7 @@ guess; it sends only what SQL answers exactly and lets the evaluator finish:
 
 | case | handled by |
 |---|---|
-| `==`, `!=`, `in`, `not-in` with scalar (or array-of-scalar) values; `<`..`>=` and `array-contains` with scalars; ordering by numbers, strings, booleans; missing fields last; cursor by position or by value | SQL |
+| `==`, `!=`, `in`, `not-in` with scalar (or array-of-scalar) values; `<`..`>=` and `array-contains` with scalars; ordering by numbers, strings, booleans; missing fields last; cursor by sort tuple (value or missing, then id) | SQL |
 | a clause whose value contains an object (jsonb equality ignores key order, `JSON.stringify` does not) | evaluator |
 | a range comparison or cursor value that is a string containing a character from U+E000 up or an astral character (SQL compares code points, the evaluator UTF-16 code units; they differ only there) | evaluator |
 | ordering by a field where any matching document holds an array or object, or a string with such a character | evaluator |
@@ -223,9 +223,11 @@ guess; it sends only what SQL answers exactly and lets the evaluator finish:
 
 **A contract note for any native `DocStore`:** the application runs the same query again over what a store
 returns (after its per-document read-rule filter). So a native result must be in evaluator order, one row longer
-than the page (so a next cursor can be computed), and must start at the cursor's own document when that document
-still matches (otherwise the second pass cuts by value and drops rows tied on the ordered field). This is written
-on `DocStore.query` in `src/ports/doc-store.ts`.
+than the page (so a next cursor can be computed), and must start strictly after the cursor's sort tuple: the
+ordered field's value (or `missing: true` for a row without it, which sorts last), then the id. A cursor is a
+position, not a pointer to a row, so it keeps working when its document was deleted, edited or stopped matching,
+and rows tied on the ordered value resume by id with none repeated or dropped. This is written on
+`DocStore.query` in `src/ports/doc-store.ts`.
 
 ### Other limits and differences, stated
 

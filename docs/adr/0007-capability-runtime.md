@@ -371,8 +371,9 @@ Where reality forced a change, or where the ADR left a gap, in the order they ca
     prefilter derived from equality clauses, instead of generated columns, because the queried fields are chosen by pages.
 36. **`DocStore.query` has a stated result shape.** The application runs a query again over a store's result (after its
     per-document read filter), so a native result must be in evaluator order, one row beyond the page, and must start
-    at the cursor's own document when it still matches. Without that the second pass cuts by value and drops rows tied
-    on the ordered field. Written on the port.
+    strictly after the cursor's sort tuple (ordered value or `missing`, then id). The cursor is a position, not a
+    pointer to a row, so deleting, editing or un-matching its document between pages neither repeats nor skips
+    rows, and ties on the ordered value resume by id. Written on the port.
 37. **Pushdown is exact or it is not done.** Clauses whose SQL semantics differ from `domain/db/query.ts` (object values:
     jsonb ignores key order; UTF-16 versus code-point order for characters from U+E000 up; ordering by arrays or
     objects) are left to the evaluator: the adapter returns every document that can still match, bounded by

@@ -23,10 +23,18 @@ export interface Clause {
   readonly value: Json;
 }
 
+/**
+ * Where the previous page stopped, as the document's full sort tuple: the ordered field's value (or
+ * `missing: true` when it had none) and its id. Resuming compares every row against that tuple instead
+ * of looking the document up, so a page boundary survives the cursor's document being deleted, edited
+ * or no longer matching, and rows tied on the ordered value are neither repeated nor dropped.
+ */
 export interface Cursor {
-  /** The id of the last document of the previous page, and the ordered field's value there. */
   readonly id: string;
+  /** The ordered field's value at the last row; absent for unordered queries and when `missing`. */
   readonly value?: Json | null;
+  /** The last row had no value in the ordered field (it sorts after every row that does). */
+  readonly missing?: true;
 }
 
 export interface Query {
@@ -75,9 +83,9 @@ export function parseQuery(raw: unknown): Query {
   }
   let cursor: Cursor | undefined;
   if (input.cursor !== undefined && input.cursor !== null) {
-    const c = input.cursor as { id?: unknown; value?: unknown };
+    const c = input.cursor as { id?: unknown; value?: unknown; missing?: unknown };
     if (typeof c?.id !== 'string') throw invalid('cursor is the one a previous page returned');
-    cursor = { id: c.id, ...(c.value === undefined ? {} : { value: c.value as Json }) };
+    cursor = c.missing === true ? { id: c.id, missing: true } : { id: c.id, ...(c.value === undefined ? {} : { value: c.value as Json }) };
   }
   return { where, ...(orderBy ? { orderBy } : {}), ...(limit === undefined ? {} : { limit }), ...(cursor ? { cursor } : {}) };
 }
@@ -130,38 +138,59 @@ export interface Row {
   readonly data: JsonObject;
 }
 
+/** A row's place in the order: whether it has the ordered field, that value, and its id. */
+interface SortKey {
+  readonly id: string;
+  readonly has: boolean;
+  readonly value?: unknown;
+}
+
+const byId = (a: { id: string }, b: { id: string }): number => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+/**
+ * The one ordering every path agrees on: rows without the field last in both directions, then by
+ * type rank and value (reversed for `desc`), then id ascending in both directions. A store that
+ * pushes the query down must reproduce exactly this, including for `after`.
+ */
+function compareKeys(order: Query['orderBy'], a: SortKey, b: SortKey): number {
+  if (!order) return byId(a, b);
+  if (!a.has || !b.has) return a.has === b.has ? byId(a, b) : a.has ? -1 : 1;
+  const sign = order.dir === 'desc' ? -1 : 1;
+  return sign * compareValues(a.value, b.value) || byId(a, b);
+}
+
 export function runQuery<T extends Row>(rows: readonly T[], query: Query): { rows: T[]; nextCursor?: Cursor } {
-  let out = rows.filter((row) => query.where.every((clause) => matches(row.data, clause)));
   const order = query.orderBy;
-  const byId = (a: T, b: T) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-  if (order) {
-    const sign = order.dir === 'desc' ? -1 : 1;
-    out = [...out].sort((a, b) => {
-      const ha = Object.hasOwn(a.data, order.field);
-      const hb = Object.hasOwn(b.data, order.field);
-      if (!ha || !hb) return ha === hb ? byId(a, b) : ha ? -1 : 1; // missing field sorts last, both directions
-      return sign * compareValues(a.data[order.field], b.data[order.field]) || byId(a, b);
-    });
-  } else {
-    out = [...out].sort(byId);
-  }
+  const keyOf = (row: T): SortKey => (order ? { id: row.id, has: Object.hasOwn(row.data, order.field), value: row.data[order.field] } : { id: row.id, has: false });
+  let out = rows.filter((row) => query.where.every((clause) => matches(row.data, clause)));
+  out = [...out].sort((a, b) => compareKeys(order, keyOf(a), keyOf(b)));
   if (query.cursor) {
-    const { id, value } = query.cursor;
-    const index = out.findIndex((row) => row.id === id);
-    if (index >= 0) out = out.slice(index + 1);
-    else if (order && value !== undefined) {
-      // The cursor's document is gone; resume at the first document that sorts after its value.
-      const sign = order.dir === 'desc' ? -1 : 1;
-      out = out.filter((row) => Object.hasOwn(row.data, order.field) && sign * compareValues(row.data[order.field], value) > 0);
+    const { id, value, missing } = query.cursor;
+    let at: SortKey | undefined;
+    if (!order) at = { id, has: false };
+    else if (missing) at = { id, has: false };
+    else if (value !== undefined) at = { id, has: true, value };
+    else {
+      // A hand-written cursor with no value: the only place it can come from is the row itself.
+      const found = out.find((row) => row.id === id);
+      if (!found) throw invalid('This cursor does not say where it stopped and its document is gone; start the query again');
+      at = keyOf(found);
     }
+    const cut = at;
+    out = out.filter((row) => compareKeys(order, keyOf(row), cut) > 0);
   }
   const limit = query.limit;
   if (limit !== undefined && out.length > limit) {
     const page = out.slice(0, limit);
     const last = page[page.length - 1];
+    if (!last) return { rows: page };
+    const stop = keyOf(last);
     return {
       rows: page,
-      ...(last ? { nextCursor: { id: last.id, ...(order ? { value: (last.data[order.field] ?? null) as Json } : {}) } } : {}),
+      nextCursor: {
+        id: last.id,
+        ...(order ? (stop.has ? { value: stop.value as Json } : { missing: true as const }) : {}),
+      },
     };
   }
   return { rows: out };

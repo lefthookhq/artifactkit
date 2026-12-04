@@ -14,9 +14,9 @@
  *    a big collection, never wrong, and capped by `maxDocsPerCollection` like any scan.
  *  - The application runs the same query again over what a store returns (it filters by per-document
  *    read rules first), so a native result is shaped for that second pass: it is in evaluator order,
- *    one row longer than the page (so a next cursor can be computed), and starts AT the cursor's own
- *    document when that document still matches (so the second pass finds the cursor and slices after
- *    it, instead of falling back to a by-value cut that drops rows tied on the ordered field).
+ *    one row longer than the page (so a next cursor can be computed), and starts strictly after the
+ *    cursor's sort tuple (value or missing, then id), the same cut the evaluator makes, so a deleted,
+ *    edited or no-longer-matching cursor document changes nothing about where the next page begins.
  */
 
 import { invalid, resourceExhausted } from '../../domain/errors.ts';
@@ -267,6 +267,9 @@ export function createRpcDocStore(call: RpcCall, options: RpcDocStoreOptions = {
       if (order && order.dir !== 'asc' && order.dir !== 'desc') throw invalid('orderBy direction is "asc" or "desc"');
       const cursor = query.cursor;
       if (cursor && (typeof cursor.id !== 'string' || (cursor.value !== undefined && !(isScalar(cursor.value) && !unstorable(cursor.value) && !(typeof cursor.value === 'string' && UTF16_SKEW.test(cursor.value)))))) exact = false;
+      // An ordered query whose cursor names neither a value nor `missing` can only be placed by finding
+      // its document, which is the evaluator's job (it may even refuse): hand it everything.
+      if (cursor && order && cursor.value === undefined && cursor.missing !== true) exact = false;
 
       const where = sendable.map(({ field, op, value }) => ({ field, op, value }));
       const scan = async (args: Record<string, unknown>, cap: number) => {
@@ -294,7 +297,7 @@ export function createRpcDocStore(call: RpcCall, options: RpcDocStoreOptions = {
           {
             p_order_field: order?.field ?? null,
             p_order_dir: order?.dir ?? 'asc',
-            p_cursor: cursor ? { id: cursor.id, ...(cursor.value === undefined ? {} : { value: cursor.value }) } : null,
+            p_cursor: cursor ? { id: cursor.id, ...(cursor.missing === true ? { missing: true } : cursor.value === undefined ? {} : { value: cursor.value }) } : null,
           },
           cap,
         );

@@ -396,9 +396,10 @@ end`,
     //  - The sort is the evaluator's: documents without the field last in both directions, then by
     //    type rank, then value, then id ascending (also for descending: the evaluator breaks ties by
     //    id regardless of direction).
-    //  - A cursor whose document still matches is positional and INCLUSIVE: the application runs the
-    //    same query over this result and needs the cursor row there to slice after it, exactly as it
-    //    would over the full set. A cursor whose document is gone resumes by value.
+    //  - A cursor is the last row's sort tuple (its value or `missing`, then its id) and the page is
+    //    every row STRICTLY after that tuple, whether or not the cursor's own document still exists or
+    //    still matches. Rows tied on the value resume by id; rows without the field come after every
+    //    row that has it. The application runs the same cut over this result, so the two agree.
     //  - `complex` says some matching document holds, in the ordered field, an array or object (the
     //    evaluator orders those by JSON.stringify) or a string with a character from U+E000 up (the
     //    evaluator compares UTF-16 code units, SQL code points, and they part ways exactly there):
@@ -443,7 +444,6 @@ end`,
     ) as rn
     from keyed k
   ),
-  cur as (select r.rn from ranked r where p_cursor is not null and r.id = (p_cursor ->> 'id')),
   flags as (
     select coalesce(bool_or(r.k_rank >= 4 or (r.k_rank = 3 and (r.fv #>> '{}') ~ '[\\ue000-\\uffff\\U00010000-\\U0010ffff]')), false) as complex
       from ranked r
@@ -452,11 +452,15 @@ end`,
     select r.* from ranked r
      where case
        when p_cursor is null then true
-       when exists (select 1 from cur) then r.rn >= (select c.rn from cur c)
-       when p_order_field is not null and jsonb_exists(p_cursor, 'value') then
-         r.has_f and case when p_order_dir = 'desc'
-           then ${H('doc_cmp')}(r.fv, p_cursor -> 'value') < 0
-           else ${H('doc_cmp')}(r.fv, p_cursor -> 'value') > 0 end
+       -- strictly after the cursor's tuple (value or missing, then id): the same cut the evaluator makes
+       when p_order_field is null then r.id > (p_cursor ->> 'id') collate "C"
+       when jsonb_exists(p_cursor, 'missing') then not r.has_f and r.id > (p_cursor ->> 'id') collate "C"
+       when jsonb_exists(p_cursor, 'value') then
+         not r.has_f
+         or (case when p_order_dir = 'desc'
+               then ${H('doc_cmp')}(r.fv, p_cursor -> 'value') < 0
+               else ${H('doc_cmp')}(r.fv, p_cursor -> 'value') > 0 end)
+         or (${H('doc_cmp')}(r.fv, p_cursor -> 'value') = 0 and r.id > (p_cursor ->> 'id') collate "C")
        else true end
      order by r.rn
      limit p_limit

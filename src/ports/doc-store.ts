@@ -43,8 +43,11 @@ export interface DocStore {
    * Present when `nativeQuery`. The application runs the same query over whatever this returns (it
    * filters by per-document read rules first), so the result must be safe for that second pass:
    * every document the evaluator would return for the page, in evaluator order, plus the one after
-   * the page (so a next cursor can be computed), starting at the cursor's own document when it still
-   * matches. A store that cannot answer a query exactly may return every document that can still
+   * the page (so a next cursor can be computed). A cursor is the last row's sort tuple (the ordered
+   * field's value, or `missing`, then the id), and the result starts STRICTLY after that tuple whether or
+   * not the cursor's own document still exists or matches: it is a position in the order, not a
+   * pointer to a row. (A store that still includes the cursor row is tolerated; the evaluator drops
+   * it.) A store that cannot answer a query exactly may return every document that can still
    * match, in any order; the application's evaluator then does the rest. Because visibility is
    * decided after the store has cut its page, the application may call again with a larger `limit`
    * (same cursor) when unreadable documents left the page short; return the same ordering each time.

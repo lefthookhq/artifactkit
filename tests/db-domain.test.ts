@@ -82,6 +82,61 @@ describe('db queries', () => {
     assert.deepEqual(second.rows.map((r) => r.id), ['a', 'd']);
   });
 
+  it('resumes after a deleted cursor document without repeating or skipping rows tied on the ordered value', () => {
+    // n: a=1 b=2 c=2 d=2 e=3, page of 2 stops at b; then b is deleted
+    const all = ([['a', 1], ['b', 2], ['c', 2], ['d', 2], ['e', 3]] as const).map(([id, n]) => ({ id: id as string, data: { n } }));
+    const q = parseQuery({ orderBy: { field: 'n' }, limit: 2 });
+    const first = runQuery(all, q);
+    assert.deepEqual(first.rows.map((r) => r.id), ['a', 'b']);
+    const rest = all.filter((r) => r.id !== 'b');
+    const second = runQuery(rest, { ...q, cursor: first.nextCursor! });
+    assert.deepEqual(second.rows.map((r) => r.id), ['c', 'd'], 'c and d are tied with the deleted b and still come next');
+    assert.deepEqual(runQuery(rest, { ...q, cursor: second.nextCursor! }).rows.map((r) => r.id), ['e']);
+  });
+
+  it('an unordered query resumes by id when the cursor document is gone or stopped matching', () => {
+    const all = ['a', 'b', 'c', 'd'].map((id) => ({ id, data: { ok: true } }));
+    const first = runQuery(all, parseQuery({ limit: 2 }));
+    assert.deepEqual(first.rows.map((r) => r.id), ['a', 'b']);
+    // b is deleted: the next page must start at c, not back at a
+    assert.deepEqual(runQuery(all.filter((r) => r.id !== 'b'), parseQuery({ limit: 2, cursor: first.nextCursor })).rows.map((r) => r.id), ['c', 'd']);
+    // b stops matching the filter: same
+    const filtered = all.map((r) => (r.id === 'b' ? { id: 'b', data: { ok: false } } : r));
+    assert.deepEqual(runQuery(filtered, parseQuery({ where: [{ field: 'ok', op: '==', value: true }], limit: 2, cursor: first.nextCursor })).rows.map((r) => r.id), ['c', 'd']);
+  });
+
+  it('a row whose ordered value is null is not confused with one that has no value at all', () => {
+    const all = [
+      { id: 'a', data: { n: 1 } },
+      { id: 'b', data: { n: null } },
+      { id: 'c', data: {} },
+      { id: 'd', data: { n: null } },
+      { id: 'e', data: {} },
+    ];
+    for (const dir of ['asc', 'desc'] as const) {
+      const q = parseQuery({ orderBy: { field: 'n', dir }, limit: 1 });
+      const seen: string[] = [];
+      let cursor = undefined as ReturnType<typeof runQuery>['nextCursor'];
+      for (let i = 0; i < 10; i++) {
+        const page = runQuery(all, { ...q, ...(cursor ? { cursor } : {}) });
+        seen.push(...page.rows.map((r) => r.id));
+        cursor = page.nextCursor;
+        if (!cursor) break;
+      }
+      assert.deepEqual(seen, runQuery(all, parseQuery({ orderBy: { field: 'n', dir } })).rows.map((r) => r.id), `every row exactly once, in order (${dir})`);
+      assert.equal(new Set(seen).size, 5);
+    }
+  });
+
+  it('a cursor whose document moved still resumes at the tuple it recorded', () => {
+    const all = ([['a', 1], ['b', 2], ['c', 3], ['d', 4]] as const).map(([id, n]) => ({ id: id as string, data: { n } }));
+    const first = runQuery(all, parseQuery({ orderBy: { field: 'n' }, limit: 2 }));
+    assert.deepEqual(first.rows.map((r) => r.id), ['a', 'b']);
+    // b is edited up to 9 after the page was served: nothing already shown is repeated before it, nothing after is skipped
+    const moved = all.map((r) => (r.id === 'b' ? { id: 'b', data: { n: 9 } } : r));
+    assert.deepEqual(runQuery(moved, parseQuery({ orderBy: { field: 'n' }, limit: 5, cursor: first.nextCursor })).rows.map((r) => r.id), ['c', 'd', 'b']);
+  });
+
   it('refuses what the contract refuses', () => {
     assert.throws(() => parseQuery({ where: Array.from({ length: 11 }, () => ({ field: 'n', op: '==', value: 1 })) }), /at most 10/);
     assert.throws(() => parseQuery({ where: [{ field: 'n', op: 'contains', value: 1 }] }), /use one of/);

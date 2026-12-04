@@ -251,7 +251,7 @@ for (const { name, make } of natives) {
       // held to the same bytes the store would hand the application.
       const stored = await docs.list('art_p', 'items');
       assert.equal(stored.length, written.length);
-      const rows = stored.map((s) => ({ id: s.path.slice(s.path.lastIndexOf('/') + 1), data: s.data, doc: s }));
+      let rows = stored.map((s) => ({ id: s.path.slice(s.path.lastIndexOf('/') + 1), data: s.data, doc: s }));
 
       for (let q = 0; q < perSeed; q++) {
         let query = randomQuery(rng);
@@ -275,6 +275,19 @@ for (const { name, make } of natives) {
           }
           if (!expected.nextCursor) break;
           query = { ...query, cursor: expected.nextCursor };
+          // Ordinary mutations between pages: the row the cursor points at is deleted or rewritten. The
+          // store and the evaluator must still agree on where the next page starts.
+          const lastId = expected.nextCursor.id;
+          const roll = rng();
+          if (roll < 0.25) {
+            await docs.remove('art_p', `items/${lastId}`);
+            rows = rows.filter((r) => r.id !== lastId);
+          } else if (roll < 0.4) {
+            const fresh = doc(`items/${lastId}`, randomBody(rng), 2);
+            await docs.put('art_p', fresh);
+            const [back] = (await docs.list('art_p', 'items')).filter((d) => d.path === fresh.path);
+            rows = rows.map((r) => (r.id === lastId && back ? { id: r.id, data: back.data, doc: back } : r));
+          }
         }
         for (const c of calls.slice(before)) {
           const limit = (JSON.parse(c) as Record<string, unknown>).p_limit;
@@ -299,6 +312,45 @@ for (const { name, make } of natives) {
     const reference = runQuery(asRows(await docs.list('art_c', 'items')), next);
     const got = runQuery(asRows(await docs.query!('art_c', 'items', next)), next);
     assert.deepEqual(got.rows.map((r) => r.id), reference.rows.map((r) => r.id));
+  });
+
+  test(`[${name}] a cursor resumes by sort tuple: ties by id, rows without the field last, null apart from missing, deleted or unordered cursors`, async () => {
+    const { docs } = await make();
+    const seed: [string, JsonObject][] = [['a', { n: 1 }], ['b', { n: 2 }], ['c', { n: 2 }], ['d', { n: 2 }], ['e', { n: null }], ['f', {}], ['g', { n: null }], ['h', {}]];
+    for (const [id, data] of seed) await docs.put('art_t', doc(`items/${id}`, data));
+    const rowsOf = async () => asRows(await docs.list('art_t', 'items'));
+    for (const dir of ['asc', 'desc'] as const) {
+      for (const dropCursorRow of [false, true]) {
+        const art = `art_t_${dir}_${dropCursorRow}`; // one database per artifact, so each scenario starts clean
+        for (const [id, data] of seed) await docs.put(art, doc(`items/${id}`, data));
+        const query: Query = { where: [], orderBy: { field: 'n', dir }, limit: 2 };
+        const seen: string[] = [];
+        let cursor: Query['cursor'];
+        for (let i = 0; i < 12; i++) {
+          const q: Query = cursor ? { ...query, cursor } : query;
+          const rows = asRows(await docs.list(art, 'items'));
+          const expected = runQuery(rows, q);
+          const got = runQuery(asRows(await docs.query!(art, 'items', q)), q);
+          assert.deepEqual(got.rows.map((r) => r.id), expected.rows.map((r) => r.id), `${dir} drop=${dropCursorRow} page ${i}`);
+          assert.deepEqual(got.nextCursor, expected.nextCursor);
+          seen.push(...got.rows.map((r) => r.id));
+          cursor = got.nextCursor;
+          if (!cursor) break;
+          if (dropCursorRow) {
+            await docs.remove(art, `items/${cursor.id}`); // the row just shown disappears between pages
+          }
+        }
+        assert.equal(new Set(seen).size, seen.length, `no row is served twice (${dir}, drop=${dropCursorRow})`);
+        assert.ok(seen.length >= seed.length - (dropCursorRow ? 3 : 0), `no row is skipped (${dir}, drop=${dropCursorRow}): ${seen.join('')}`);
+      }
+    }
+    // unordered: resumes by id even though the cursor row is gone
+    const unordered: Query = { where: [], limit: 3 };
+    const first = runQuery(await rowsOf(), unordered);
+    await docs.remove('art_t', `items/${first.nextCursor!.id}`);
+    const next: Query = { ...unordered, cursor: first.nextCursor! };
+    const got = runQuery(asRows(await docs.query!('art_t', 'items', next)), next);
+    assert.deepEqual(got.rows.map((r) => r.id), ['d', 'e', 'f'], 'unordered resume starts after the removed row\'s id, not at the top');
   });
 
   test(`[${name}] clauses SQL cannot answer exactly (objects, ordered arrays) fall back and still agree`, async () => {
