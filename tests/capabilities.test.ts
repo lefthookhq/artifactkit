@@ -434,7 +434,7 @@ describe('the one channel and its guards', () => {
     // The legacy `artifactkit.storage` request carries fields at the top level; the host maps them to storage args.
     let host!: ReturnType<typeof createCapabilityHost>;
     const w = frames(() => host);
-    host = createCapabilityHost({ frame: () => w.frameProxy, providers: { storage: createHttpProvider('storage', http) }, manifest: () => [] });
+    host = createCapabilityHost({ frame: () => w.frameProxy, providers: { storage: createHttpProvider('storage', http) }, manifest: () => [{ name: 'storage' }] });
     const bridge = installStorageBridge({ view: w.view, timeoutMs: 500 });
     await bridge.storage.set('k', 'v');
     assert.equal((await bridge.storage.get('k'))?.value, 'v');

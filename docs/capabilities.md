@@ -505,6 +505,15 @@ is advertised only when a provider for it was supplied, so `claude.use` returns 
 calls fail. The poll shows a viewer only `artifact.published`, `artifact.updated` and `artifact.data.changed` for
 paths they may read, without actor ids. A refused or failed poll is reported through `onActivityError` (once per
 failing streak, `auth: true` for 401/403) and `chrome.activity.state()`, never silently treated as "no news".
+
+The artifact page is untrusted and can post any `artifactkit.cap` message, not only the ones its namespaces send, so
+the host (not the providers behind it) decides what is reachable. A request is dispatched only when the capability is
+in the manifest this viewer was given (a supplied provider for a name the server left out is not registered, and the
+host refuses it anyway), the operation is one the page's namespace defines for that capability (`PAGE_OPS` in
+`src/browser/page-ops.ts`; pass `ops` to `createCapabilityHost` to add a custom capability's), and the arguments are
+a bounded tree of plain data (depth 32, 250,000 values, 64 MiB). `permissions.record` is not a page operation: the
+consent write is made by the chrome's own dialog flow, so a page cannot fabricate a consent. A refused request gets a
+typed error and reaches no provider and no server.
 `scripts/demo-chrome.ts` is the same thing written out by hand.
 
 ## Publishing
@@ -565,7 +574,7 @@ artifactkit list [--limit n]
 `'{}'` clears it, anything else is the full new set. `--upload` sends the page through a ticket instead of the request
 body. The CLI is `runCli(argv, io)` in `src/cli/run.ts`, so it is tested against the in-process handler.
 Chrome side (a page-embedding app), roughly forty lines: `fetchManifest`, `createHttpProvider(name, …)`,
-`createDbProvider(inner, createActivityWatcher(…))`, `createCapabilityHost({ frame, providers, manifest })`, then
+`createDbProvider(inner, createActivityWatcher(…))`, `createCapabilityHost({ frame, providers, manifest })` (the manifest is also what it enforces), then
 `window.addEventListener('message', host.onMessage)`. `scripts/demo-chrome.ts` is a working example. The Tier 3
 providers wrap the HTTP provider the same way: `createRoomProvider(http('room'))`,
 `createSampleProvider(http('sample'), { consent })`, `createMcpProvider(http('mcp'))`, and for `dictation` (no server

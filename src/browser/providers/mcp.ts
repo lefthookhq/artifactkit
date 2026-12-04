@@ -42,6 +42,9 @@ const defaultVisibility = () => ({
   },
 });
 
+const badName = (what: string, value: unknown): string | null =>
+  typeof value === 'string' && value.length > 0 && value.length <= 256 && !/[\u0000-\u001f]/.test(value) ? null : `${what} must be a plain string of 1 to 256 characters`;
+
 const clamp = (n: unknown, max: number, fallback: number): number => (typeof n === 'number' && Number.isFinite(n) ? Math.min(Math.max(n, 0), max) : fallback);
 
 export function createMcpProvider(inner: CapabilityProvider, options: McpProviderOptions = {}): CapabilityProvider {
@@ -52,8 +55,9 @@ export function createMcpProvider(inner: CapabilityProvider, options: McpProvide
   const annotations = new Map<string, Promise<{ readOnlyHint?: boolean } | undefined>>();
   const consent = new Map<string, Promise<boolean>>();
   const watchers = new Map<string, Set<{ sink: SubscriptionSink; policy: Policy }>>();
-  const identityOf = (server: string, tool: string, input: unknown) => `${server}\u0000${tool}\u0000${stableStringify(input ?? null)}`;
-  const scopeOf = (id: string) => id.split('\u0000');
+  // A JSON array, so no choice of server and tool names can make two different pairs spell one identity.
+  const identityOf = (server: string, tool: string, input: unknown) => JSON.stringify([server, tool, stableStringify(input ?? null)]);
+  const scopeOf = (id: string) => JSON.parse(id) as [string, string, string];
 
   const annotationOf = (server: string, tool: string): Promise<{ readOnlyHint?: boolean } | undefined> => {
     const key = `${server}\u0000${tool}`;
@@ -141,7 +145,7 @@ export function createMcpProvider(inner: CapabilityProvider, options: McpProvide
           const stale = invalidateMatching(args.server as string | undefined, args.tool as string | undefined, 'input' in args ? args.input : undefined);
           // Matching WATCHED identities re-execute and deliver.
           for (const id of stale) {
-            const [server, tool] = scopeOf(id) as [string, string];
+            const [server, tool] = scopeOf(id);
             const sinks = watchers.get(id);
             const first = sinks?.values().next().value;
             if (first) void execute(server, tool, JSON.parse(scopeOf(id)[2] ?? 'null'), id, first.policy).catch((e) => { for (const w of sinks ?? []) w.sink.data(errorEvent(e, server)); });
@@ -154,8 +158,15 @@ export function createMcpProvider(inner: CapabilityProvider, options: McpProvide
     },
 
     subscribe(op, args, sink) {
-      const server = String(args.server ?? '');
-      const tool = String(args.tool ?? '');
+      if (op !== 'call' && op !== 'watch') throw relayed({ code: 'capability_removed', message: `mcp has no stream "${op}"` });
+      // The page names the server and tool; they are cache keys and go to the server, so they must be what they claim to be.
+      const wrong = badName('server', args.server) ?? badName('tool', args.tool);
+      if (wrong) {
+        queueMicrotask(() => (op === 'watch' ? sink.data(errorEvent(relayed({ code: 'bad_request', message: wrong }))) : sink.error({ code: 'bad_request', message: wrong })));
+        return () => undefined;
+      }
+      const server = args.server as string;
+      const tool = args.tool as string;
       const input = args.input ?? null;
       const id = identityOf(server, tool, input);
       let live = true;
@@ -228,7 +239,8 @@ export function createMcpProvider(inner: CapabilityProvider, options: McpProvide
         return () => { live = false; if (timer) clearInterval(timer); offVisibility(); unwatch(); };
       }
 
-      throw relayed({ code: 'capability_removed', message: `mcp has no stream "${op}"` });
+      // Unreachable: `op` was narrowed to call or watch above.
+      return () => undefined;
     },
   };
 }

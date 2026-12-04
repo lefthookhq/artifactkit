@@ -219,7 +219,8 @@ export function createDictationProvider(options: DictationProviderOptions): Dict
           session += 1;
           requested = undefined;
           set('starting');
-          void begin(typeof args.language === 'string' ? args.language : undefined, session);
+          // The language goes to the speech service; only a BCP 47 tag-shaped string is passed on.
+          void begin(typeof args.language === 'string' && /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}$/.test(args.language) ? args.language : undefined, session);
           return null;
         }
         case 'stop':

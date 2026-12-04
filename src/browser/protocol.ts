@@ -9,6 +9,9 @@
 export const STORAGE_CHANNEL = 'artifactkit.storage';
 export const STORAGE_REPLY_CHANNEL = 'artifactkit.storage.reply';
 
+/** A page's install token is a UUID; the chrome echoes it and keys subscriptions on it, so it is bounded. */
+export const MAX_TOKEN_LENGTH = 128;
+
 export type StorageOp = 'get' | 'set' | 'delete' | 'list';
 
 export interface StorageRequest {
@@ -42,7 +45,7 @@ export function isStorageRequest(value: unknown): value is StorageRequest {
   const message = value as Partial<StorageRequest>;
   if (message.channel !== STORAGE_CHANNEL) return false;
   if (typeof message.id !== 'string' || message.id.length === 0 || message.id.length > 64) return false;
-  if (typeof message.token !== 'string' || message.token.length === 0) return false;
+  if (typeof message.token !== 'string' || message.token.length === 0 || message.token.length > MAX_TOKEN_LENGTH) return false;
   return message.op === 'get' || message.op === 'set' || message.op === 'delete' || message.op === 'list';
 }
 
@@ -120,7 +123,7 @@ export function isCapRequest(value: unknown): value is CapRequest {
   if (!record(value) || value.channel !== CAP_CHANNEL) return false;
   return (
     typeof value.id === 'string' && value.id.length > 0 && value.id.length <= 64 &&
-    typeof value.token === 'string' && value.token.length > 0 &&
+    typeof value.token === 'string' && value.token.length > 0 && value.token.length <= MAX_TOKEN_LENGTH &&
     typeof value.cap === 'string' && value.cap.length > 0 && value.cap.length <= 64 &&
     typeof value.op === 'string' && value.op.length > 0 && value.op.length <= 64 &&
     (value.args === undefined || (record(value.args) && !Array.isArray(value.args)))

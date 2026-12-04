@@ -24,6 +24,7 @@
  *
  * The `comments` composer and the `permissions` panel are UI this module does not own: pass those as
  * `providers` (`createCommentsProvider`, `createPermissionsProvider`) and they replace the HTTP ones.
+ * A supplied provider is registered only for a capability the server's manifest lists for this viewer.
  * Without them the page still reads, writes and resolves comments, and the composer calls fail.
  */
 
@@ -105,11 +106,12 @@ export async function mountCapabilities(options: MountOptions): Promise<MountedC
   const manifest: typeof serverManifest = [];
   const providers: Record<string, CapabilityProvider> = {};
   for (const entry of serverManifest) {
-    // Only `artifact` gets the chrome-supplied version: it must be the one this frame loaded, never
-    // something the page sent, so it is merged over the page's arguments by the provider.
+    // `artifact` always carries the version THIS frame loaded, as the chrome knows it. When the chrome
+    // does not know one, the key is still overridden (to nothing), so the page cannot choose the
+    // compare-and-set version for its own publish.
     const inner = createHttpProvider(entry.name, {
       ...http,
-      ...(entry.name === 'artifact' && options.loadedVersion !== undefined ? { trusted: () => ({ loadedVersion: options.loadedVersion }) } : {}),
+      ...(entry.name === 'artifact' ? { trusted: () => ({ loadedVersion: options.loadedVersion }) } : {}),
     });
     let provider: CapabilityProvider | null;
     switch (entry.name) {
@@ -130,7 +132,8 @@ export async function mountCapabilities(options: MountOptions): Promise<MountedC
         provider = { call: (op, args) => (op === 'download' ? Promise.reject(unavailable('Saving a file')) : inner.call(op, args)) };
         break;
       case 'sample': {
-        const permissions = supplied.permissions;
+        // Consent is asked through the supplied permissions provider, which counts only when the server lists it.
+        const permissions = serverManifest.some((e) => e.name === 'permissions') ? supplied.permissions : undefined;
         provider = permissions ? createSampleProvider(inner, { consent: consentFromPermissions(permissions, 'sample') }) : null;
         break;
       }
@@ -143,12 +146,15 @@ export async function mountCapabilities(options: MountOptions): Promise<MountedC
       manifest.push(entry);
     }
   }
-  // What the chrome supplied wins, and is advertised even if the server's manifest lacked it only when
-  // the server listed it (the server decides who may use what; the chrome decides how it is shown).
+  // What the chrome supplied wins over the HTTP-backed provider, but ONLY for a name the server's
+  // manifest permits this viewer. A provider the chrome hands every viewer (dictation, downloads, ...)
+  // is not a grant: the server decides who may use what, and a name it left out stays unregistered,
+  // so a raw message for it finds nothing to call. (The host enforces the same manifest on its own.)
   for (const [name, provider] of Object.entries(supplied)) {
-    providers[name] = provider;
     const entry = serverManifest.find((e) => e.name === name);
-    if (entry && !manifest.some((e) => e.name === name)) manifest.push(entry);
+    if (!entry) continue;
+    providers[name] = provider;
+    if (!manifest.some((e) => e.name === name)) manifest.push(entry);
   }
 
   const host = createCapabilityHost({
