@@ -13,7 +13,8 @@
  * The core uses putWithBodies to attach each operation's bodies to its metadata, so concurrent
  * writes can safely share one adapter instance. The legacy low-level bodies.put + store.put
  * protocol is retained for sequential callers only; buffered bodies are never returned by reads.
- * State and event logs are not part of this adapter; leave `deps.state` unset and those routes are absent.
+ * State, access settings, leads and analytics are opt-in through the additive collaboration and analytics
+ * migrations (exact operator order: docs/native-stores.md). Event logs are not included.
  *
  * ADR 0005: `grants` and `docs` are the native GrantStore and DocStore over the same kind of RPC, and
  * the artifact store keeps the runtime declaration (`capabilities`, `contract`). The first write that
@@ -25,12 +26,17 @@ import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts
 import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
 import type { DeclaredCapabilities } from '../../domain/capability/registry.ts';
 import { conflict, unsupported } from '../../domain/errors.ts';
-import type { ArtifactStore, BodyStore, CommentStore, DocStore, GrantStore } from '../../ports/index.ts';
+import type { StateEntry } from '../../domain/state/state.ts';
+import type { AccessStore, AnalyticsStore, ArtifactStore, BodyStore, CommentStore, DocStore, GrantStore, LeadStore, StateStore } from '../../ports/index.ts';
 import { RUNTIME_SCHEMA_VERSION } from '../sql/runtime-schema.ts';
 import { createRpcDocStore, createRpcGrantStore, type RpcDocStoreOptions } from '../sql/rpc-stores.ts';
+import { SUPABASE_ANALYTICS_SCHEMA_SQL } from './analytics-schema.ts';
+export { SUPABASE_ANALYTICS_SCHEMA_SQL } from './analytics-schema.ts';
+import { SUPABASE_COLLABORATION_SCHEMA_SQL } from './collaboration-schema.ts';
+export { SUPABASE_COLLABORATION_SCHEMA_SQL } from './collaboration-schema.ts';
 import { SUPABASE_SCHEMA_SQL } from './schema.ts';
 
-export { SUPABASE_SCHEMA_SQL, SUPABASE_RPC_NAMES } from './schema.ts';
+export { SUPABASE_SCHEMA_SQL, SUPABASE_RPC_NAMES, SUPABASE_CORE_RPC_NAMES } from './schema.ts';
 
 export interface SupabaseRpcError {
   readonly message: string;
@@ -52,6 +58,10 @@ export interface SupabaseAdapter {
   readonly grants: GrantStore;
   /** The `db` capability's documents, with native queries and atomic batches (ADR 0005). */
   readonly docs: DocStore;
+  readonly state: StateStore;
+  readonly access: AccessStore;
+  readonly leads: LeadStore;
+  readonly analytics: AnalyticsStore;
   /** The idempotent migration: paste into a migration or the SQL editor. */
   readonly schema: string;
 }
@@ -247,13 +257,45 @@ export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStore
     },
   };
 
+  const stateCall = <T>(op: string, id: string, scope = '', key = '', extra: Record<string, unknown> = {}) => rpc<T>('artifactkit_state', { p_op: op, p_id: id, p_scope: scope, p_key: key, ...extra });
+  const state: StateStore = {
+    get: (id, scope, key) => stateCall('get', id, scope, key),
+    list: (id, scope, prefix) => stateCall('list', id, scope, prefix),
+    usage: (id) => stateCall('usage', id),
+    remove: (id, scope, key) => stateCall('remove', id, scope, key),
+    removeArtifact: (id) => stateCall('removeArtifact', id),
+    put: (entry) => stateCall<StateEntry>('put', entry.artifactId, entry.scope, entry.key, { p_entry: entry }),
+    async putIfRev(entry, rev) {
+      return (await stateCall<StateEntry | false>('put', entry.artifactId, entry.scope, entry.key, { p_entry: entry, p_expect_rev: rev, p_conditional: true })) !== false;
+    },
+  };
+  const access: AccessStore = {
+    get: (id) => rpc('artifactkit_access', { p_id: id }),
+    put: (id, settings, rev) => rpc('artifactkit_access', { p_id: id, p_settings: settings, p_expect_rev: rev }),
+  };
+  const leads: LeadStore = {
+    capabilities: { dedupesEmail: true, consistentListings: true },
+    record: (lead) => rpc('artifactkit_leads', { p_op: 'record', p_id: lead.artifactId, p_lead: lead }),
+    list: (id) => rpc('artifactkit_leads', { p_op: 'list', p_id: id }),
+    count: (id) => rpc('artifactkit_leads', { p_op: 'count', p_id: id }),
+    prune: (before) => rpc('artifactkit_leads', { p_op: 'prune', p_before: before }),
+  };
+  const analytics: AnalyticsStore = {
+    async recordView(input) { await rpc('artifactkit_record_view', { p_view: input }); },
+    summaries: (ids) => rpc('artifactkit_analytics', { p_ids: ids }),
+  };
   return {
     store,
     bodies,
     comments,
     grants: createRpcGrantStore(rpc),
     docs: createRpcDocStore(rpc, options),
-    schema: SUPABASE_SCHEMA_SQL,
+    state,
+    access,
+    leads,
+    analytics,
+    // Base + native stores first, then collaboration, then analytics (docs/native-stores.md).
+    schema: SUPABASE_SCHEMA_SQL + SUPABASE_COLLABORATION_SCHEMA_SQL + SUPABASE_ANALYTICS_SCHEMA_SQL,
   };
 }
 

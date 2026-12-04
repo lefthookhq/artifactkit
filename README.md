@@ -243,6 +243,40 @@ has the event contract and a PostHog-wired Worker you can deploy: `examples/lead
 five versions, 256 KB, seven-day TTL, a separate demo host, and a report queue. `POST /api/interest`
 records "would you pay for hosted" votes from the landing page in `site/index.html`.
 
+## Collaboration and access policy
+
+Optional and off unless wired. `Deps.access` takes an `AccessStore` and `Deps.state` the shared-state store; the
+Supabase adapter provides both (apply `SUPABASE_COLLABORATION_SCHEMA_SQL` after the base schema). `AccessSettings`
+carries a **link role** (`viewer`, `commenter`, `editor`, or `null` for email-only access), **named email grants**
+with the same roles, verified-email commenting and optional lead capture. The pure policy is in
+`@artifactkitdev/core/domain/access` and its use cases in `application/access`: `accessFor` grants commenting and
+editing to verified identities only, editors may update HTML and shared state but never change settings, ownership
+or delete, and the owner always has full access. Hosts own identity verification, the viewer and every route
+check; the built-in REST state and comment routes stay owner-only. See [`docs/collaboration.md`](docs/collaboration.md).
+
+### Optional audience analytics (`adapters/posthog`, `Deps.analytics`)
+
+`Deps.analytics` accepts an `AnalyticsStore`. Memory and Supabase adapters provide it; other
+adapters can implement the port independently. Supabase deployments apply the exported
+`SUPABASE_ANALYTICS_SCHEMA_SQL` after the base and collaboration schemas. No analytics are
+collected unless the port is wired. The HTTP handler records successful audience HTML GETs,
+excluding owner preview tokens, HEADs and errors. Signed guest claims may provide stable
+`visitId` and opaque `viewerKey`; otherwise the handler uses a browser cookie and a new visit ID.
+Duplicate visit IDs count once per artifact. Summaries return views, distinct viewers and live
+comment counts including replies across versions. Metrics failures do not break page delivery.
+
+These are estimated audience counts, without historical backfill or bot filtering. Hosts should
+explain cookie/account identity limitations, authorize summary access and own the analytics UI.
+The view table stores opaque identifiers, not raw emails or IPs; deletion cascades with the artifact.
+
+### Component comment bridge (`browser/comments`, `browser/bridge`)
+
+Two comment-targeting paths coexist. The host-injected picker (`comments: true`) needs no artifact code. The
+artifact-side `installCommentBridge` reports ephemeral element geometry (`isCommentMessage`, `commentAnchorId`,
+`bindAnchor` for exact/rebound/orphan status) for hosts that draw their own picker. Its anchor type and guard are
+exported as `ComponentAnchor` / `isComponentAnchor` because `CommentAnchor` / `isCommentAnchor` belong to the
+picker protocol. See [`docs/component-comments.md`](docs/component-comments.md).
+
 ## Releasing
 
 The npm package is `@artifactkitdev/core`; its executable remains `artifactkit`.
@@ -271,10 +305,10 @@ explainer artifact (`site/`).
 Not yet: the React viewer chrome (prototype exists outside this repo), a Postgres adapter, realtime
 fan-out for comments, notifications. Drafted and next, in that order.
 
-MIT · © Left Hook
-
 ## Element comments and viewer chrome
 
 Enable automatic element selection with the host's `comments: true` serving option, then mount the optional framework-independent `@artifactkitdev/core/browser/comments` chrome in your trusted viewer. It provides a quiet top-right comment button, an on-demand drawer, replies/resolution, version-aware anchors and configurable document/mockup/presentation/sales-room defaults. No agent-authored instrumentation is needed. See [the integration guide](docs/comments.md) and run `npm run demo:comments` for a local example. Publishing permissions and credentials stay on the host.
 
 A source-checkout [presentation starter](docs/presentation-template.md) extracts stable slides, reveal steps and separate presenter data from the supplied InSite reference. Build it with `npm run example:presentation`; publish only its public HTML if desired.
+
+MIT · © Left Hook

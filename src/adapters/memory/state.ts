@@ -27,7 +27,11 @@ export function createMemoryStateStore(): MemoryStateStore {
     },
 
     async put(entry) {
-      entries.set(join(entry.artifactId, entry.scope, entry.key), entry);
+      // No await between the read and the set, so the rev bump cannot interleave with another writer.
+      const id = join(entry.artifactId, entry.scope, entry.key);
+      const committed: StateEntry = { ...entry, rev: (entries.get(id)?.rev ?? 0) + 1 };
+      entries.set(id, committed);
+      return committed;
     },
 
     async putIfRev(entry, expectRev) {

@@ -71,9 +71,19 @@ export interface BodyStore {
  * do it; Cloudflare KV cannot).
  */
 export interface StateStore {
+  removeArtifact?(artifactId: ArtifactId): Promise<number>;
   get(artifactId: ArtifactId, scope: string, key: string): Promise<StateEntry | null>;
-  put(entry: StateEntry): Promise<void>;
-  /** CAS on `rev`. `expectRev: null` means "only if absent". False when it lost. */
+  /**
+   * Last-write-wins write. The store assigns `rev` (previous rev + 1, or 1) atomically with the write
+   * and returns the entry it committed; the `rev` on the argument is only a hint and is ignored. The
+   * caller must hand back the returned entry, never a later `get`, which may already be someone
+   * else's write.
+   */
+  put(entry: StateEntry): Promise<StateEntry>;
+  /**
+   * CAS on `rev`. `expectRev: null` means "only if absent". False when it lost. On a win the stored
+   * entry is the argument as given, so the caller supplies `rev: expectRev + 1` (or 1) itself.
+   */
   putIfRev(entry: StateEntry, expectRev: number | null): Promise<boolean>;
   remove(artifactId: ArtifactId, scope: string, key: string): Promise<boolean>;
   list(artifactId: ArtifactId, scope: string, prefix: string): Promise<StateSummary[]>;
@@ -127,6 +137,9 @@ export type Lock = <T>(key: string, fn: () => Promise<T>) => Promise<T>;
  * an address, the artifact it unblocked, its version at the time, and when.
  */
 export interface Lead {
+  /** Optional verification and consent evidence supplied by the host verification adapter. */
+  readonly verifiedAt?: string;
+  readonly consent?: string;
   readonly artifactId: ArtifactId;
   readonly email: string;
   readonly version: number;
@@ -247,3 +260,23 @@ export * from './sampler.ts';
 export * from './tool-gateway.ts';
 
 export const NO_EVENTS: EventSink = { publish: async () => {} };
+
+/** Deployment policy is separate from HTML and inaccessible to an artifact's state bridge. */
+export interface AccessStore {
+  get(id: ArtifactId): Promise<{ settings: import('../domain/access.ts').AccessSettings; rev: number } | null>;
+  put(id: ArtifactId, settings: import('../domain/access.ts').AccessSettings, expectRev: number | null): Promise<boolean>;
+}
+
+/** Audience-only aggregate analytics. Viewer keys are opaque deployment-derived identifiers. */
+export interface ArtifactAnalytics {
+  /** Null means the audience provider is unavailable, not zero visits. */
+  readonly views: number | null;
+  readonly uniqueViewers: number | null;
+  /** Current comments, including replies and resolved threads, across all HTML versions. */
+  readonly comments: number;
+}
+export interface AnalyticsStore {
+  recordView(input: { artifactId: ArtifactId; visitId: string; viewerKey: string; version: number; at: string }): Promise<void>;
+  /** Batch reads keep artifact libraries from making one query per row. */
+  summaries(ids: readonly ArtifactId[]): Promise<Record<string, ArtifactAnalytics>>;
+}

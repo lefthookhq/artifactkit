@@ -51,7 +51,12 @@ export function createKvStateStore(kv: StateKvLike): StateStore {
     },
 
     async put(entry) {
-      await kv.put(`${prefixFor(entry.artifactId, entry.scope)}${entry.key}`, JSON.stringify(entry));
+      // KV cannot make the read and the write atomic, which is the same reason it cannot compare and
+      // set: two racing writers can be handed the same rev, and the store declares that rather than hiding it.
+      const full = `${prefixFor(entry.artifactId, entry.scope)}${entry.key}`;
+      const committed: StateEntry = { ...entry, rev: ((await read(full))?.rev ?? 0) + 1 };
+      await kv.put(full, JSON.stringify(committed));
+      return committed;
     },
 
     async putIfRev(entry) {

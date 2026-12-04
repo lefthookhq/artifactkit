@@ -243,6 +243,7 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
         const id = asArtifactId(stateRoute[1]);
         if (!deps.state) return fail(501, 'unsupported', 'This deployment has no artifact state store');
         const meta = await getArtifact(deps, id);
+        if (meta.meta.owner !== principal.id) return fail(403, 'forbidden', 'That artifact belongs to someone else');
         const service = createStateService({ state: deps.state, clock: deps.runtime, events: deps.runtime.events });
         const scope = url.searchParams.get('scope') === 'shared'
           ? ({ kind: 'shared' } as const)

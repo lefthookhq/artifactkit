@@ -6,7 +6,7 @@
 import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts';
 import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
 import { docStoreOverState } from '../docstore/over-state.ts';
-import type { ArtifactStore, AssetStore, BodyStore, CommentStore, DocStore, GrantStore, LeadStore, StateStore, UploadTicketLedger } from '../../ports/index.ts';
+import type { AccessStore, AnalyticsStore, ArtifactStore, AssetStore, BodyStore, CommentStore, DocStore, GrantStore, LeadStore, StateStore, UploadTicketLedger } from '../../ports/index.ts';
 import { createMemoryStateStore } from './state.ts';
 import { createMemoryEventLog } from './events.ts';
 import { createMemoryLeadStore } from './lead.ts';
@@ -20,6 +20,8 @@ export interface MemoryAdapter {
   readonly bodies: BodyStore;
   readonly comments: CommentStore;
   readonly state: StateStore;
+  readonly access: AccessStore;
+  readonly analytics: AnalyticsStore;
   /** The email gate's list (ADR 0004). Unused unless a deployment enables the gate. */
   readonly leads: LeadStore;
   /** Who besides the owner may use an artifact (ADR 0005). */
@@ -42,6 +44,28 @@ export function createMemoryAdapter(): MemoryAdapter {
   const threads = new Map<string, ThreadState>();
   const state = createMemoryStateStore();
   const events = createMemoryEventLog();
+  const accessRows = new Map<string, { settings: import('../../domain/access.ts').AccessSettings; rev: number }>();
+  const access: AccessStore = {
+    async get(id) { return structuredClone(accessRows.get(id) ?? null); },
+    async put(id, settings, expectRev) {
+      const current = accessRows.get(id);
+      if ((current?.rev ?? null) !== expectRev) return false;
+      accessRows.set(id, { settings: structuredClone(settings), rev: (current?.rev ?? 0) + 1 });
+      return true;
+    },
+  };
+
+  const visits = new Map<string, { artifactId: string; viewerKey: string }>();
+  const analytics: AnalyticsStore = {
+    async recordView(input) { const key = `${input.artifactId}/${input.visitId}`; if (!visits.has(key)) visits.set(key, { artifactId: input.artifactId, viewerKey: input.viewerKey }); },
+    async summaries(ids) {
+      return Object.fromEntries(ids.filter(id => metas.has(id)).map(id => {
+        const rows = [...visits.values()].filter(v => v.artifactId === id);
+        const comments = [...threads.values()].filter(t => t.artifactId === id).reduce((n,t) => n+t.comments.length,0);
+        return [id, { views: rows.length, uniqueViewers: new Set(rows.map(v => v.viewerKey)).size, comments }];
+      }));
+    },
+  };
 
   const store: ArtifactStore = {
     capabilities: { atomicConditionalWrite: true, consistentListings: true, transactionalBodies: false, keepsRuntimeDeclaration: true },
@@ -65,6 +89,8 @@ export function createMemoryAdapter(): MemoryAdapter {
     },
 
     async remove(id) {
+      accessRows.delete(id);
+      for (const [key,value] of visits) if (value.artifactId === id) visits.delete(key);
       metas.delete(id);
       for (const [token, owner] of shares) if (owner === id) shares.delete(token);
     },
@@ -120,7 +146,7 @@ export function createMemoryAdapter(): MemoryAdapter {
     },
   };
 
-  return { store, bodies: bodyStore, comments: commentStore, state, leads: createMemoryLeadStore(), grants: createMemoryGrantStore(), docs: docStoreOverState(state), tickets: createMemoryTicketLedger(), assets: createMemoryAssetStore(), events, inspect: { metas, bodies } };
+  return { store, bodies: bodyStore, comments: commentStore, state, access, analytics, leads: createMemoryLeadStore(), grants: createMemoryGrantStore(), docs: docStoreOverState(state), tickets: createMemoryTicketLedger(), assets: createMemoryAssetStore(), events, inspect: { metas, bodies } };
 }
 
 export { createMemoryTicketLedger } from './tickets.ts';

@@ -350,8 +350,11 @@ ${runtimeSchemaSql(SUPABASE_DIALECT)}
 notify pgrst, 'reload schema';
 `;
 
-/** The RPC names the adapter calls, for tests and for anyone auditing what it can reach. */
-export const SUPABASE_RPC_NAMES = [
+/**
+ * The RPCs `SUPABASE_SCHEMA_SQL` itself defines: the base artifact surface plus the ADR 0005 native
+ * stores. The collaboration and analytics migrations add the rest (`SUPABASE_RPC_NAMES`).
+ */
+export const SUPABASE_CORE_RPC_NAMES = [
   'artifactkit_get',
   'artifactkit_list',
   'artifactkit_put',
@@ -365,4 +368,17 @@ export const SUPABASE_RPC_NAMES = [
   'artifactkit_list_threads',
   'artifactkit_put_thread',
   ...RUNTIME_ENTRY_NAMES,
+] as const;
+
+/**
+ * The RPC names the adapter calls, for tests and for anyone auditing what it can reach: everything
+ * `adapter.schema` installs (core, then the collaboration migration, then analytics).
+ */
+export const SUPABASE_RPC_NAMES = [
+  'artifactkit_record_view',
+  'artifactkit_analytics',
+  'artifactkit_state',
+  'artifactkit_access',
+  'artifactkit_leads',
+  ...SUPABASE_CORE_RPC_NAMES,
 ] as const;

@@ -138,6 +138,8 @@ export interface CreateInput {
 }
 
 export interface UpdateInput {
+  /** Capability checked by the application layer, never taken from untrusted request data. */
+  readonly editorAuthorized?: boolean;
   readonly expectedVersion: number;
   readonly by: string;
   readonly now: Date;
@@ -244,7 +246,10 @@ export class Artifact {
    * an agent that got distracted never silently overwrites someone's edits.
    */
   update(input: UpdateInput): VersionEntry {
-    if (input.authorised !== true) this.assertOwner(input.by);
+    // Two routes prove the caller may write without being the owner: an `admin` capability grant
+    // (`authorised`, ADR 0005) and a collaboration editor (`editorAuthorized`, ADR 0006). Both are set only
+    // by the application layer after it derived the level; the aggregate never trusts request data.
+    if (input.authorised !== true && input.editorAuthorized !== true) this.assertOwner(input.by);
     if (input.expectedVersion !== this.#state.version) {
       throw conflict('The artifact changed since it was read; re-read it and retry', {
         id: this.#state.id,

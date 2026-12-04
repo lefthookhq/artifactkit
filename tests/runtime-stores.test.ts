@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createPostgresAdapter, type PgLike } from '../src/adapters/postgres/index.ts';
-import { createSupabaseAdapter, SUPABASE_RPC_NAMES, SUPABASE_SCHEMA_SQL } from '../src/adapters/supabase/index.ts';
+import { createSupabaseAdapter, SUPABASE_ANALYTICS_SCHEMA_SQL, SUPABASE_COLLABORATION_SCHEMA_SQL, SUPABASE_CORE_RPC_NAMES, SUPABASE_RPC_NAMES, SUPABASE_SCHEMA_SQL } from '../src/adapters/supabase/index.ts';
 import { RUNTIME_ENTRY_NAMES, RUNTIME_SCHEMA_VERSION } from '../src/adapters/sql/runtime-schema.ts';
 import { nodeRuntime } from '../src/adapters/runtime/node.ts';
 import { createMemoryAdapter } from '../src/adapters/memory/index.ts';
@@ -574,11 +574,16 @@ test('supabase: the new entry points are SECURITY INVOKER, pinned, service_role-
 test('supabase: the migration constant mirrors the generated schema (no drift between SQL and the adapters that call it)', () => {
   // every function the adapters can call exists in the migration, and the migration names nothing else
   const created = [...SUPABASE_SCHEMA_SQL.matchAll(/create or replace function public\.(artifactkit_\w+)\(/g)].map((m) => m[1]).sort();
-  assert.deepEqual(created, [...SUPABASE_RPC_NAMES].sort());
-  for (const name of SUPABASE_RPC_NAMES) {
+  assert.deepEqual(created, [...SUPABASE_CORE_RPC_NAMES].sort());
+  for (const name of SUPABASE_CORE_RPC_NAMES) {
     assert.match(SUPABASE_SCHEMA_SQL, new RegExp(`grant execute on function public\\.${name}\\(`), `${name} is granted to service_role`);
     assert.match(SUPABASE_SCHEMA_SQL, new RegExp(`revoke all on function public\\.${name}\\(`), `${name} is revoked from public`);
   }
+  // The whole install: native stores, collaboration and analytics define exactly the documented surface, no overlap.
+  const full = SUPABASE_SCHEMA_SQL + SUPABASE_COLLABORATION_SCHEMA_SQL + SUPABASE_ANALYTICS_SCHEMA_SQL;
+  const all = [...full.matchAll(/create or replace function public\.(artifactkit_\w+)\(/g)].map((m) => m[1]).sort();
+  assert.deepEqual(all, [...SUPABASE_RPC_NAMES].sort());
+  assert.equal(new Set(all).size, all.length, 'the three migrations define disjoint functions');
   const used = new Set([...readFileSync(new URL('../src/adapters/sql/rpc-stores.ts', import.meta.url), 'utf8').matchAll(/'(artifactkit_\w+)'/g)].map((m) => m[1]));
   for (const fn of used) assert.ok(RUNTIME_ENTRY_NAMES.includes(fn as never), `${fn} is called by the stores and defined by the schema`);
   assert.equal(RUNTIME_SCHEMA_VERSION, 2);
@@ -643,7 +648,7 @@ test('docs: the supabase rollback block, after the previous schema is restored, 
   await db.exec(fixture('schema-v1-supabase.sql')); // step 1 of the documented rollback: restore get/put
   await db.exec(rollbackBlock('rollback-supabase'));
   const fns = await db.query<{ proname: string }>(`select p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname in ('public', 'artifactkit') and (p.proname like 'artifactkit\\_%' or p.proname like 'doc\\_%')`);
-  assert.deepEqual(fns.rows.map((r) => r.proname).sort(), SUPABASE_RPC_NAMES.filter((n) => !RUNTIME_ENTRY_NAMES.includes(n as never)).sort());
+  assert.deepEqual(fns.rows.map((r) => r.proname).sort(), SUPABASE_CORE_RPC_NAMES.filter((n) => !RUNTIME_ENTRY_NAMES.includes(n as never)).sort());
   const tables = await db.query<{ t: string }>(`select table_name as t from information_schema.tables where table_schema = 'artifactkit' order by 1`);
   assert.equal(tables.rows.length, 5);
   const client = rpcClient(db, 'service_role');

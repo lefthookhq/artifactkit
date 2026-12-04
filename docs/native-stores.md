@@ -70,6 +70,34 @@ Old and new code are compatible both ways during a rolling deploy, in this order
 | new schema | works; it never names the new columns, so declarations it did not write are left alone (Postgres: it does not touch them; Supabase: `artifactkit_put` keeps the stored declaration when the key is absent) | works |
 | old schema | works | Postgres: errors loudly. Supabase: reads work; a declaring publish is refused; grants/docs say the schema is missing |
 
+### Applying it next to the collaboration schema
+
+A deployment that also adopts the collaboration features (persistent state, access settings, leads, analytics)
+runs **three** migrations. They are independent (no table or function name is shared) and each is idempotent,
+so a wrong order does not corrupt anything, but only this order is the tested one and the one `adapter.schema`
+concatenates:
+
+1. `SUPABASE_SCHEMA_SQL`: the base artifact tables, then the native stores of this page (`artifact_grant`,
+   `artifact_document`, the replaced `artifactkit_get` and `artifactkit_put`, `artifactkit_schema_version`),
+   then the PostgREST reload.
+2. `SUPABASE_COLLABORATION_SCHEMA_SQL`: `artifact_state`, `artifact_access`, `artifact_lead` and the RPCs
+   `artifactkit_state`, `artifactkit_access` and `artifactkit_leads`. It needs `artifact_meta` from step 1
+   (foreign key, cascade on delete).
+3. `SUPABASE_ANALYTICS_SCHEMA_SQL`: `artifact_view` and the RPCs
+   `artifactkit_record_view` and `artifactkit_analytics`. It reads `comment_thread` and `comment` from step 1.
+
+Do not run an older copy of the base schema after step 1: it would put back the version of `artifactkit_put`
+that forgets the declaration (the adapter refuses declaring publishes when it sees that, see above). Running all
+three again is always safe. After the run, `SUPABASE_RPC_NAMES` lists every function and the Supabase
+conformance suite checks the database holds exactly those, and eleven tables in the `artifactkit` schema, each
+with row level security on.
+
+`GrantStore` and the collaboration `AccessStore` are different stores today: `grants` (this page) holds
+ADR 0005 capability grants, `access` holds the collaboration `AccessSettings` document. ADR 0007 section 5
+(mapping of access roles onto levels) makes `AccessSettings` the single source of truth when an artifact has
+access settings; the capability service reads the level from it and `artifact_grant` rows remain for grants
+that settings cannot express.
+
 ## Rollback
 
 **Code rollback is always safe and needs no SQL**: the previous release ignores the new columns, tables and
