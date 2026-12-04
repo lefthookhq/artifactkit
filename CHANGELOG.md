@@ -1,5 +1,11 @@
 # @artifactkitdev/core
 
+## 0.2.3-next.1
+
+### Patch Changes
+
+- Prepare a follow-up preview to verify the protected GitHub Actions release workflow and npm provenance after the initial local bootstrap publication. Runtime behavior is unchanged.
+
 ## 0.2.3-next.0
 
 ### Patch Changes
