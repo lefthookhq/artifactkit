@@ -61,8 +61,9 @@ Sean confirmed on 2026-12-02 that `artifactkit.dev` and the `artifactkitdev` npm
 secured. The approved package name is `@artifactkitdev/core`. The original `artifactkit` scope and
 its attempted variants were unavailable; the historical audit records those earlier checks.
 
-**First publication and npm trust setup have not been performed.** Do not create a package,
-staged placeholder or trusted publisher, or change registry permissions without specific approval.
+The approved bootstrap `0.2.3-next.0` and GitHub trusted publisher were created on 2026-12-04.
+New packages still require their own specific approval; do not create placeholders or registry trust
+or change registry permissions merely because another package has been approved.
 
 1. Using the existing `artifactkitdev` organization, confirm the publishing account is an owner with
    appropriate package rights. Enable account and organization 2FA and verify the account email.
@@ -87,6 +88,16 @@ staged placeholder or trusted publisher, or change registry permissions without 
    npm publish ./artifactkitdev-core-VERSION.tgz --registry=https://registry.npmjs.org \
      --access=public --tag=next --provenance=false
    ```
+
+   npm may take several minutes to process an accepted publish. A successful command is not yet
+   registry verification; wait for the exact version and integrity before continuing. npm can create
+   a temporary holding version during processing. Do not publish again while waiting.
+
+   npm also assigns `latest` on first publication even with `--tag=next`, and the registry rejects
+   removing `latest` (HTTP 400; see [npm/cli #8490](https://github.com/npm/cli/issues/8490)). Until
+   stable graduation, default installs can therefore resolve to the bootstrap preview. Do not
+   describe that tag as a stable release. Later previews must preserve this existing baseline;
+   stable graduation replaces it with the reviewed stable version.
 
    Local bootstrap has no CI provenance. Do not advertise it as attested or use an empty package
    solely to occupy a name. `--provenance=false` is an explicit bootstrap exception to the manifest
@@ -175,6 +186,11 @@ Inspect the provenance source repo/workflow/commit against the approved SHA. npm
 `npm audit signatures` verifies signatures/attestations in an isolated installed consumer, as in
 the workflow. GitHub failure notifications are the default monitoring mechanism. A green version
 workflow is not a publication; the publish run and registry receipt are the release evidence.
+
+Registry verification retries **reads only** for up to ten minutes while the version, provenance
+and channel tag become visible. Integrity/version/attestation-host mismatches, unexpected HTTP
+responses and a changed `latest` baseline fail immediately. An existing bootstrap prerelease on
+`latest` is tolerated only while unchanged; a preview cannot introduce or move that tag.
 
 If a publish or read-back fails, inspect npm before retrying. The publish plan intentionally refuses
 an already-published version. It cannot be overwritten. If npm succeeded but verification/tagging
