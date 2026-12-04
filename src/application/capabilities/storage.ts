@@ -1,10 +1,12 @@
 /**
  * `storage`: the older `window.storage` surface, now one capability on the same channel (ADR 0007 §1).
  * It is built in rather than declared, so a page written for `artifactkit.storage` keeps working
- * without a manifest. It needs a principal because personal state belongs to someone.
+ * without a manifest. It needs a principal because personal state belongs to someone. Personal state is open
+ * to any principal who can use storage; writing or deleting SHARED state needs `admin` (the editor role).
  */
 
-import { invalid } from '../../domain/errors.ts';
+import { forbidden, invalid } from '../../domain/errors.ts';
+import { atLeast } from '../../domain/level/level.ts';
 import { scopeId, type StateScope } from '../../domain/state/state.ts';
 import { createStateService } from '../state.ts';
 import type { ArtifactId } from '../../domain/artifact/artifact.ts';
@@ -19,6 +21,14 @@ export const storageModule: CapabilityModule = {
     if (!principal) throw invalid('Artifact state needs a signed-in viewer');
     const service = createStateService({ state, clock: ctx.deps.runtime, events: ctx.deps.runtime.events });
     const scope: StateScope = args.shared === true ? { kind: 'shared' } : { kind: 'personal', principal: principal.id };
+    // Shared state is everyone's: ADR 0006 gives "may update shared state" to the editor role (`admin`) and
+    // above, and `docs/collaboration.md` says hosts must require editor access for shared mutations. This
+    // module is the one place that holds the rule, so the HTTP door, the legacy `artifactkit.storage` channel
+    // and a direct service call cannot disagree. `ctx.level` is already narrowed by `as_level`.
+    const mutatesShared = scope.kind === 'shared' && (op === 'set' || op === 'delete');
+    if (mutatesShared && !atLeast(ctx.level, 'admin')) {
+      throw forbidden('Only editors can change shared state', { op });
+    }
     const base = { artifactId: ctx.artifactId as ArtifactId, scope, principal: principal.id, artifactShared: Boolean(ctx.meta.shareToken) };
     switch (op) {
       case 'get': {

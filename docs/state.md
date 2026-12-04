@@ -35,7 +35,7 @@ Two scopes, never merged for the same key:
 | scope | who sees it | requires |
 |---|---|---|
 | `personal:<principal>` (default) | the person viewing | nothing |
-| `shared` | everyone who can see the artifact | the artifact has a share link |
+| `shared` | everyone who can see the artifact | the artifact has a share link; **writing or deleting needs the editor level (`admin`) or above**, reading and listing do not |
 
 ## Limits
 
