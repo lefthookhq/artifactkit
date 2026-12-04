@@ -318,6 +318,50 @@ export function buildDocument(base: string): Record<string, unknown> {
           responses: { '200': { description: 'Keys with rev, bytes and updatedAt' }, ...replies() },
         },
       },
+      '/api/artifacts/{id}/cap': {
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        get: {
+          tags: ['capabilities'],
+          summary: 'Capabilities this viewer can run',
+          description:
+            'The manifest the viewer chrome hands to the page: every capability that is declared (or always served), ' +
+            'served by this kit and permitted at the viewer\'s level. A name absent here is `null` to `claude.use`.',
+          responses: { '200': { description: 'contract, level, version and manifest' }, ...replies() },
+        },
+      },
+      '/api/artifacts/{id}/cap/{cap}': {
+        parameters: [
+          { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+          { name: 'cap', in: 'path', required: true, schema: { type: 'string' } },
+        ],
+        post: {
+          tags: ['capabilities'],
+          summary: 'Call one capability',
+          description: 'Body `{ op, args }`. The reply is `{ result }`; an error carries the kit\'s code and the detail an agent can act on.',
+          requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['op'], properties: { op: { type: 'string' }, args: { type: 'object' } } } } } },
+          responses: { '200': { description: 'The operation\'s result' }, ...replies() },
+        },
+      },
+      '/api/artifacts/{id}/data': {
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        post: {
+          tags: ['data'],
+          summary: 'Apply a batch of up to 50 writes',
+          description: 'Planned against the current documents first, so an invalid operation applies nothing. Atomic only where the store says `atomicBatch`.',
+          requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['ops'], properties: { ops: { type: 'array', maxItems: 50 } } } } } },
+          responses: { '200': { description: 'applied count and per-path versions' }, ...replies() },
+        },
+      },
+      '/api/artifacts/{id}/data/{path}': {
+        parameters: [
+          { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+          { name: 'path', in: 'path', required: true, description: 'Even segments name a document, odd a collection', schema: { type: 'string' } },
+        ],
+        get: { tags: ['data'], summary: 'Read a document or query a collection', responses: { '200': { description: 'A document, or { docs, nextCursor? }' }, ...replies() } },
+        put: { tags: ['data'], summary: 'Set (replace) a document', responses: { '200': { description: '{ path, version }' }, ...replies() } },
+        patch: { tags: ['data'], summary: 'Update (merge into) a document', responses: { '200': { description: '{ path, version }' }, ...replies() } },
+        delete: { tags: ['data'], summary: 'Delete a document', responses: { '200': { description: '{ path, deleted }' }, ...replies() } },
+      },
       '/api/artifacts/{id}/state/{key}': {
         parameters: [
           { name: 'id', in: 'path', required: true, schema: { type: 'string' } },

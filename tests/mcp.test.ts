@@ -25,6 +25,7 @@ test('artifact_publish returns an id, a version and a view url', async () => {
 test('the tool surface is exactly the documented set', async () => {
   const { tools: t } = await tools();
   assert.deepEqual(t.specs.map((s) => s.name).sort(), [
+    'artifact_data',
     'artifact_delete',
     'artifact_get',
     'artifact_list',
@@ -124,7 +125,7 @@ test('registerArtifactTools mounts on both SDK generations', async () => {
     deps,
     { auth: anonymousAuth('sean') },
   );
-  assert.equal(modern.length, 13);
+  assert.equal(modern.length, 14);
   assert.deepEqual(modern, legacy);
 });
 

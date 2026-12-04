@@ -18,6 +18,9 @@ import {
   type Deps,
 } from '../application/artifacts.ts';
 import { createStateService } from '../application/state.ts';
+import { createCapabilityService } from '../application/capabilities/service.ts';
+import { dbActorOf } from '../application/capabilities/db.ts';
+import { isLevel } from '../domain/level/level.ts';
 import { DEFAULT_LIMITS, type Limits } from '../domain/policy/contract.ts';
 import { DomainError } from '../domain/errors.ts';
 import type { ArtifactMeta } from '../domain/artifact/artifact.ts';
@@ -199,6 +202,44 @@ const SPECS: readonly ToolSpec[] = [
     },
   },
   {
+    name: 'artifact_data',
+    title: 'Read and write an artifact\'s database',
+    description:
+      'Read and write the documents a page keeps with its `db` capability, as you (the owner), under the same ' +
+      'access rules the page sees. Paths alternate collection/doc: even segment count = document, odd = collection. ' +
+      'Actions: get (collection + doc_id, or path), list (collection), query (collection + query {where, orderBy, ' +
+      'limit, cursor}), set (replace), update (merge; {"__delete__": true} removes a field), str_replace (one literal ' +
+      'in one string field, must match once), delete, batch (ops, at most 50; planned first so a bad op applies ' +
+      'nothing). if_version pins a write to the version you read (null = create only); a stale pin is a conflict ' +
+      'carrying the current version. as_level narrows what you can do (view, interact, admin) and never raises it. ' +
+      '`data/users/<id>/` is private to that person even from you. out_dir saves a read\'s JSON to a file instead of returning it.',
+    inputSchema: {
+      type: 'object',
+      required: ['id', 'action'],
+      properties: {
+        id: ARTIFACT_ID,
+        action: { type: 'string', enum: ['get', 'list', 'query', 'set', 'update', 'str_replace', 'delete', 'batch'] },
+        collection: { type: 'string', description: 'Collection path (odd segments), e.g. roles' },
+        doc_id: { type: 'string', description: 'Document id within the collection' },
+        path: { type: 'string', description: 'A full document path (even segments); instead of collection + doc_id' },
+        data: { type: 'object', description: 'Document body for set / update' },
+        query: { type: 'object', description: '{ where: [{field, op, value}], orderBy: {field, dir}, limit, cursor }' },
+        if_version: { type: ['number', 'null'], description: 'Only write if the document is at this version; null means only if absent' },
+        field: { type: 'string', description: 'str_replace: the string field (dotted path allowed)' },
+        old_str: { type: 'string' },
+        new_str: { type: 'string' },
+        ops: {
+          type: 'array',
+          description: 'batch: [{ op: set|update|delete, path, data?, if_version? }], at most 50',
+          items: { type: 'object' },
+        },
+        as_level: { type: 'string', enum: ['view', 'interact', 'admin', 'owner'], description: 'Act at a lower level to test what that viewer can do' },
+        out_dir: { type: 'string', description: 'Write a get/list/query result to <out_dir>/<name>.json and return the path' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'webhook_subscribe',
     title: 'Subscribe to artifact events',
     description:
@@ -352,6 +393,79 @@ export function createArtifactTools(deps: Deps, options: ToolOptions): ArtifactT
             artifactShared: Boolean(meta.meta.shareToken),
           }),
         };
+      }
+      case 'artifact_data': {
+        const caps = createCapabilityService(deps);
+        const db = caps.db;
+        if (!db) throw new DomainError('unsupported', 'This deployment has no document store wired for db');
+        const asLevel = typeof args.as_level === 'string' ? args.as_level : undefined;
+        if (asLevel !== undefined && !isLevel(asLevel)) throw new DomainError('invalid', 'as_level is view, interact, admin or owner');
+        // The agent is the principal the auth policy resolved, at whatever level the owner or a grant gives it.
+        const ctx = await caps.context({
+          artifactId: str(args, 'id'),
+          principal: { id: principal.id, guest: false },
+          ...(asLevel ? { asLevel } : {}),
+        });
+        const actor = dbActorOf(ctx);
+        const docPath = (): string =>
+          typeof args.path === 'string' && args.path !== ''
+            ? args.path
+            : `${str(args, 'collection')}/${str(args, 'doc_id')}`;
+        const pin = 'if_version' in args ? { ifVersion: args.if_version === null ? null : num(args, 'if_version') } : {};
+        const action = str(args, 'action');
+        let result: unknown;
+        switch (action) {
+          case 'get':
+            result = await db.get(actor, docPath());
+            break;
+          case 'list':
+            result = await db.query(actor, str(args, 'collection'));
+            break;
+          case 'query':
+            result = await db.query(actor, str(args, 'collection'), args.query);
+            break;
+          case 'set':
+            result = await db.set(actor, docPath(), args.data, pin);
+            break;
+          case 'update':
+            result = await db.update(actor, docPath(), args.data, pin);
+            break;
+          case 'str_replace':
+            result = await db.strReplace(actor, docPath(), { field: str(args, 'field'), oldStr: str(args, 'old_str'), newStr: typeof args.new_str === 'string' ? args.new_str : '' }, pin);
+            break;
+          case 'delete':
+            result = await db.delete(actor, docPath(), typeof pin.ifVersion === 'number' ? { ifVersion: pin.ifVersion } : {});
+            break;
+          case 'batch': {
+            if (!Array.isArray(args.ops)) throw new DomainError('invalid', 'ops is an array of { op, path, data?, if_version? }');
+            result = await db.batch(
+              actor,
+              args.ops.map((raw) => {
+                const o = raw as { op?: string; path?: string; data?: unknown; if_version?: unknown };
+                if ((o.op !== 'set' && o.op !== 'update' && o.op !== 'delete') || typeof o.path !== 'string') {
+                  throw new DomainError('invalid', 'Each op is { op: set|update|delete, path, data?, if_version? }');
+                }
+                const v = o.if_version;
+                return o.op === 'delete'
+                  ? { op: 'delete' as const, path: o.path, ...(typeof v === 'number' ? { ifVersion: v } : {}) }
+                  : { op: o.op, path: o.path, data: o.data, ...(v === undefined ? {} : { ifVersion: v === null ? null : Number(v) }) };
+              }),
+            );
+            break;
+          }
+          default:
+            throw new DomainError('invalid', `Unknown action "${action}"; use get, list, query, set, update, str_replace, delete or batch`);
+        }
+        if (typeof args.out_dir === 'string' && (action === 'get' || action === 'list' || action === 'query')) {
+          const { mkdir, writeFile } = await import('node:fs/promises');
+          const { join } = await import('node:path');
+          await mkdir(args.out_dir, { recursive: true });
+          const name = (typeof args.collection === 'string' ? args.collection : docPath()).replace(/[^A-Za-z0-9._-]+/g, '_');
+          const file = join(args.out_dir, `${name}.json`);
+          await writeFile(file, JSON.stringify(result, null, 2), 'utf8');
+          return { saved: file, count: Array.isArray((result as { docs?: unknown[] }).docs) ? (result as { docs: unknown[] }).docs.length : 1 };
+        }
+        return result;
       }
       case 'webhook_subscribe': {
         if (!deps.webhooks) throw new DomainError('unsupported', 'This deployment has no webhook delivery');

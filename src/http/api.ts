@@ -21,7 +21,6 @@ import {
   listArtifacts,
   publishArtifact,
   shareArtifact,
-  toCode,
   unshareArtifact,
   updateArtifact,
   type Deps,
@@ -31,12 +30,17 @@ import { createStateService } from '../application/state.ts';
 import { asArtifactId } from '../domain/artifact/artifact.ts';
 import { DomainError } from '../domain/errors.ts';
 import type { AuthPolicy, AuthContext, Principal } from '../mcp/auth.ts';
+import { createCapabilityService, type CapabilityServiceOptions } from '../application/capabilities/service.ts';
+import { createCapabilityRoutes, isCapabilityPath, unversioned } from './cap.ts';
+import { errorResponse, fail, json } from './json.ts';
 import { buildDocument } from './openapi.ts';
 
 export interface ApiOptions {
   readonly deps: Deps;
   readonly auth: AuthPolicy;
   readonly baseUrl?: string;
+  /** Capability runtime options (ADR 0005): extra modules, or capabilities that read `prompt` until consented. */
+  readonly capabilities?: CapabilityServiceOptions;
 }
 
 export interface ApiHandler {
@@ -62,6 +66,13 @@ const ROUTES = [
   { method: 'PUT', path: '/api/artifacts/{id}/state/{key}', summary: 'Write a state value' },
   { method: 'DELETE', path: '/api/artifacts/{id}/state/{key}', summary: 'Delete a state value' },
   { method: 'GET', path: '/api/artifacts/{id}/events', summary: 'Activity since a cursor (long-poll)' },
+  { method: 'GET', path: '/api/artifacts/{id}/cap', summary: 'Capabilities this viewer can run' },
+  { method: 'POST', path: '/api/artifacts/{id}/cap/{cap}', summary: 'Call one capability' },
+  { method: 'GET', path: '/api/artifacts/{id}/data/{path}', summary: 'Read a document or query a collection' },
+  { method: 'PUT', path: '/api/artifacts/{id}/data/{path}', summary: 'Set (replace) a document' },
+  { method: 'PATCH', path: '/api/artifacts/{id}/data/{path}', summary: 'Update (merge into) a document' },
+  { method: 'DELETE', path: '/api/artifacts/{id}/data/{path}', summary: 'Delete a document' },
+  { method: 'POST', path: '/api/artifacts/{id}/data', summary: 'Apply a batch of up to 50 writes' },
   { method: 'GET', path: '/api/webhooks', summary: 'List your webhook subscriptions' },
   { method: 'POST', path: '/api/webhooks', summary: 'Subscribe to events' },
   { method: 'DELETE', path: '/api/webhooks/{id}', summary: 'Remove a subscription' },
@@ -70,26 +81,24 @@ const ROUTES = [
   { method: 'POST', path: '/api/webhooks/drain', summary: 'Deliver what is due (cron or queue)' },
 ] as const;
 
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body, null, 2), {
-    status,
-    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
-  });
-
-const fail = (status: number, error: string, message: string, extra: Record<string, unknown> = {}) =>
-  json({ error, message, ...extra }, status);
-
 export function createApiHandler(options: ApiOptions): ApiHandler {
   const { deps, auth } = options;
   const base = (options.baseUrl ?? '').replace(/\/$/, '');
+  const capabilityRoutes = createCapabilityRoutes({ deps, auth, service: createCapabilityService(deps, options.capabilities) });
 
   const handler = async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
-    const path = url.pathname.replace(/\/$/, '') || '/';
+    const path = unversioned(url.pathname.replace(/\/$/, '') || '/');
     const method = request.method.toUpperCase();
 
     if (path === '/openapi.json') return json(buildDocument(base || url.origin));
     if (path === '/docs' && (method === 'GET' || method === 'HEAD')) return scalarDocs();
+
+    // Capability and data routes identify their own caller: a share-link visitor has no token at all.
+    if (isCapabilityPath(path)) {
+      const routed = await capabilityRoutes(request, path);
+      if (routed) return routed;
+    }
 
     const authorization = request.headers.get('authorization');
     const context: AuthContext = authorization ? { authorization } : {};
@@ -365,17 +374,7 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
 
       return fail(404, 'not_found', `No route for ${method} ${path}`, { routes: ROUTES });
     } catch (error) {
-      const code = toCode(error);
-      const detail = error instanceof DomainError ? error.detail : {};
-      if (code === 'not_found') return fail(404, 'not_found', messageOf(error), detail);
-      if (code === 'forbidden') return fail(403, 'forbidden', messageOf(error), detail);
-      if (code === 'conflict') return fail(409, 'conflict', messageOf(error), detail);
-      if (code === 'invalid') return fail(400, 'invalid', messageOf(error), detail);
-      if (code === 'unsupported') return fail(501, 'unsupported', messageOf(error), detail);
-      if (code === 'quota_exceeded') return fail(413, 'quota_exceeded', messageOf(error), detail);
-      if (code === 'resource_exhausted') return fail(429, 'resource_exhausted', messageOf(error), detail);
-      console.error('[artifactkit api]', error);
-      return fail(500, 'internal', 'Unexpected error');
+      return errorResponse(error);
     }
   };
 
@@ -406,10 +405,6 @@ function text(body: Record<string, unknown>, key: string): string {
   const value = body[key];
   if (typeof value !== 'string' || value.trim().length === 0) throw new DomainError('invalid', `${key} is required`);
   return value;
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /** Scalar's CDN renderer over our OpenAPI document — the docs page is a 40-line HTML file. */

@@ -119,6 +119,12 @@ describe('db access rules', () => {
     assert.deepEqual(accessFor(rules, ['public', 'p1'], sean('admin')), { read: true, write: true });
   });
 
+  it('view only ever widens reads: a rule that says write "view" still leaves viewers read-only', () => {
+    const rules = validateRules([{ path: 'open', read: 'view', write: 'view' }]);
+    assert.deepEqual(accessFor(rules, ['open', 'o1'], sean('view')), { read: true, write: false });
+    assert.deepEqual(accessFor(rules, ['open', 'o1'], sean('interact')), { read: true, write: true });
+  });
+
   it('the owner meets every level, but {self} privacy still applies to them', () => {
     const rules = validateRules([{ path: '', write: 'admin' }]);
     assert.deepEqual(accessFor(rules, ['x', 'y'], sean('owner')), { read: true, write: true });
