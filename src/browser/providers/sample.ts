@@ -149,6 +149,7 @@ export function createSampleProvider(inner: CapabilityProvider, options: SampleP
             if (hit && now() - hit.storedAt < Math.min(hit.gcTimeMs, policy.gcTimeMs)) {
               sink.data({ type: 'text', text: hit.done.text });
               sink.data(hit.done);
+              sink.end();
               return;
             }
             const flight = flights.get(key);
@@ -179,6 +180,9 @@ export function createSampleProvider(inner: CapabilityProvider, options: SampleP
               }
               broadcast(event);
             }, { stopped: () => stopped && (flightStop || !key), onRun: (id) => { runId = id; } });
+            // The host keeps a slot per open subscription (64 per view) until it is ended or errored, so a
+            // finished run ends every sink it served, joiners included. The page resolved on `done`.
+            for (const s of flight.sinks) s.end();
           } catch (error) {
             const f = readFailure(error);
             const code = f.code === 'forbidden' ? 'not_declared' : f.code === 'resource_exhausted' ? 'rate_limited' : f.code;

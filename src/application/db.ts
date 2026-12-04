@@ -231,17 +231,34 @@ export function createDbService(deps: DbDeps): DbService {
     async query(actor, collectionPath, rawQuery) {
       const target = locate(actor, collectionPath, 'collection');
       const query: Query = parseQuery(rawQuery ?? EMPTY_QUERY);
-      const all = deps.docs.query
-        ? await deps.docs.query(actor.artifactId, target.path, query)
-        : await deps.docs.list(actor.artifactId, target.path);
-      if (!deps.docs.query && all.length > deps.docs.capabilities.maxDocsPerCollection) {
-        throw resourceExhausted(
-          `This collection has more than ${deps.docs.capabilities.maxDocsPerCollection} documents, which this deployment's store will not scan; narrow the path or aggregate documents`,
-          { limit: deps.docs.capabilities.maxDocsPerCollection },
-        );
+      const readable = (doc: StoredDoc) => accessFor(actor.rules, parseSegments(doc.path), { id: actor.principalId, level: actor.level }).read;
+      let visible: StoredDoc[];
+      if (deps.docs.query) {
+        // The store cuts to the page before visibility is known, so unreadable documents inside that cut
+        // would shrink the page (or empty it) while readable ones sit just beyond. Widen the window
+        // until it holds a full page plus the lookahead, or the store has nothing more to give.
+        const max = deps.docs.capabilities.maxDocsPerCollection;
+        const slack = query.cursor ? 2 : 1;
+        let window = query.limit;
+        for (;;) {
+          const all = await deps.docs.query(actor.artifactId, target.path, window === undefined ? query : { ...query, limit: window });
+          visible = all.filter(readable);
+          if (window === undefined || query.limit === undefined) break;
+          const exhausted = all.length < window + slack;
+          if (exhausted || visible.length >= query.limit + slack || window >= max) break;
+          window = Math.min(window * 2, max);
+        }
+      } else {
+        const all = await deps.docs.list(actor.artifactId, target.path);
+        if (all.length > deps.docs.capabilities.maxDocsPerCollection) {
+          throw resourceExhausted(
+            `This collection has more than ${deps.docs.capabilities.maxDocsPerCollection} documents, which this deployment's store will not scan; narrow the path or aggregate documents`,
+            { limit: deps.docs.capabilities.maxDocsPerCollection },
+          );
+        }
+        // Visibility is per document: a deeper rule can open or close one subtree of a collection.
+        visible = all.filter(readable);
       }
-      // Visibility is per document: a deeper rule can open or close one subtree of a collection.
-      const visible = all.filter((doc) => accessFor(actor.rules, parseSegments(doc.path), { id: actor.principalId, level: actor.level }).read);
       const rows = visible.map((doc) => ({ id: doc.path.slice(doc.path.lastIndexOf('/') + 1), data: stripLease(doc.data), doc }));
       const ran = runQuery(rows, query);
       return { docs: ran.rows.map((row) => view(row.doc)), ...(ran.nextCursor ? { nextCursor: ran.nextCursor } : {}) };
@@ -311,8 +328,13 @@ export function createDbService(deps: DbDeps): DbService {
       // Plan everything against an overlay first: validation, access and version checks all happen
       // before any write, so a bad operation never leaves the earlier ones applied.
       const overlay = new Map<string, StoredDoc | null>();
-      const current = async (path: string): Promise<StoredDoc | null> =>
-        overlay.has(path) ? (overlay.get(path) ?? null) : await deps.docs.get(actor.artifactId, path);
+      const existed = new Map<string, boolean>();
+      const current = async (path: string): Promise<StoredDoc | null> => {
+        if (overlay.has(path)) return overlay.get(path) ?? null;
+        const stored = await deps.docs.get(actor.artifactId, path);
+        existed.set(path, stored !== null);
+        return stored;
+      };
       const planned: { write: DocWrite; path: string; version: number | null; created: boolean }[] = [];
 
       for (const [i, op] of ops.entries()) {
@@ -353,6 +375,27 @@ export function createDbService(deps: DbDeps): DbService {
         const total = await deps.docs.count(actor.artifactId);
         if (total + creates > MAX_DOCS_PER_ARTIFACT) throw quotaExceeded(`This batch would exceed the ${MAX_DOCS_PER_ARTIFACT}-document cap`, { limit: MAX_DOCS_PER_ARTIFACT });
       }
+      // The same per-collection cap a single write enforces: a collection past it cannot be queried at all.
+      const growth = new Map<string, number>();
+      for (const [path, after] of overlay) {
+        const delta = (after === null ? 0 : 1) - (existed.get(path) ? 1 : 0);
+        if (delta === 0) continue;
+        const collection = path.slice(0, path.lastIndexOf('/'));
+        growth.set(collection, (growth.get(collection) ?? 0) + delta);
+      }
+      for (const [collection, delta] of growth) {
+        if (delta <= 0) continue;
+        const limit = deps.docs.capabilities.maxDocsPerCollection;
+        const siblings = deps.docs.countIn
+          ? await deps.docs.countIn(actor.artifactId, collection)
+          : (await deps.docs.list(actor.artifactId, collection)).length;
+        if (siblings + delta > limit) {
+          throw quotaExceeded(
+            `This batch would leave "${collection}" with more than ${limit} documents in this deployment; aggregate items into fewer documents or delete some`,
+            { limit, collection },
+          );
+        }
+      }
 
       let applied = 0;
       if (deps.docs.batch && deps.docs.capabilities.atomicBatch) {
@@ -367,7 +410,9 @@ export function createDbService(deps: DbDeps): DbService {
               const ok = await deps.docs.put(actor.artifactId, step.write.doc, step.write.expectVersion === undefined ? {} : { expectVersion: step.write.expectVersion });
               if (!ok) throw conflict('A document in this batch changed while it was being applied', { path: step.path });
             } else {
-              await deps.docs.remove(actor.artifactId, step.write.path, step.write.expectVersion === undefined ? {} : { expectVersion: step.write.expectVersion });
+              const removed = await deps.docs.remove(actor.artifactId, step.write.path, step.write.expectVersion === undefined ? {} : { expectVersion: step.write.expectVersion });
+              // Unconditional: already gone is the outcome asked for. Conditional: false means it moved on.
+              if (!removed && step.write.expectVersion !== undefined) throw conflict('A document in this batch changed while it was being applied', { path: step.path });
             }
           } catch (error) {
             throw withDetail(error, {
@@ -397,7 +442,9 @@ export function createDbService(deps: DbDeps): DbService {
       const expiresAt = new Date(deps.clock.now().getTime() + ttl).toISOString();
       const merged = options.data === undefined ? {} : assertBody(options.data);
       const body: JsonObject = { ...(current ? stripLease(current.data) : {}), ...merged, [LEASE_FIELD]: { holder: options.holder, expiresAt } };
-      const doc = next(actor, target.path, current, body, current ? current.version : null);
+      // `next` carries the previous lease forward for ordinary writes; acquiring is the one write that
+      // replaces it, so the new lease (and its expiry) must be what is stored.
+      const doc: StoredDoc = { ...next(actor, target.path, current, body, current ? current.version : null), data: body };
       try {
         await persist(actor, doc, current ? current.version : null, current === null);
       } catch (error) {

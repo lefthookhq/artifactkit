@@ -463,3 +463,49 @@ describe('sample over the Anthropic adapter, end to end', () => {
 });
 
 void openAs;
+
+describe('sample frees the host subscription slot', () => {
+  const doneEvent = { type: 'done', text: 'hi', truncated: false, modelTierApplied: 'quick' };
+  const fakeInner = (): Parameters<typeof createSampleProvider>[0] => ({
+    async call(op) {
+      if (op === 'start') return { run: 'r1' };
+      if (op === 'poll') { await pause(15); return { cursor: 1, items: [doneEvent], done: true }; }
+      return null;
+    },
+  });
+  const listen = () => {
+    const events: string[] = [];
+    let ended!: () => void;
+    const finished = new Promise<void>((r) => (ended = r));
+    return { events, finished, sink: { data: (v: unknown) => void events.push(`data:${(v as { type: string }).type}`), error: () => void events.push('error'), end: () => { events.push('end'); ended(); } } };
+  };
+  const args = { messages: [{ role: 'user', content: 'hello' }], options: { cache: { enabled: true, gcTimeMs: 60_000, refresh: false } } };
+  const settle = (l: ReturnType<typeof listen>) => Promise.race([l.finished, pause(500)]);
+
+  it('ends the subscription after a successful run, after a cache hit, and for a call that joined a running one', async () => {
+    const provider = createSampleProvider(fakeInner(), { consent: async () => true, pollWaitMs: 50 });
+    const first = listen();
+    const joined = listen();
+    provider.subscribe!('run', args, first.sink);
+    await pause(1);
+    provider.subscribe!('run', args, joined.sink);
+    await Promise.all([settle(first), settle(joined)]);
+    assert.equal(first.events.at(-1), 'end', `the running call ended: ${first.events}`);
+    assert.equal(joined.events.at(-1), 'end', `the joined call ended: ${joined.events}`);
+    const hit = listen();
+    provider.subscribe!('run', args, hit.sink);
+    await settle(hit);
+    assert.deepEqual(hit.events.filter((e) => e !== 'data:text'), ['data:done', 'end'], 'the cached answer is followed by an end');
+  });
+
+  it('64 successful calls do not exhaust the host subscription cap', async () => {
+    const s = scripted(async () => ({ text: 'x' }));
+    const { env, id } = await makeArtifact({ sampler: s.sampler }, CAPS);
+    env.api = createApiHandler({ deps: env.deps, auth: anonymousAuth('u_sean'), baseUrl: 'https://kit.test', capabilities: { sample: { perMinute: 6000, burst: 200 } } as never });
+    const w = wiring();
+    const page = await openPage(env, id, 'tok_contrib', w.wrap);
+    const sample = await page.claude.use('sample');
+    for (let i = 0; i < 66; i++) assert.equal((await sample(`q${i}`, { cache: false })).text, 'x', `call ${i}`);
+    page.close();
+  });
+});

@@ -45,7 +45,9 @@ export interface DocStore {
    * every document the evaluator would return for the page, in evaluator order, plus the one after
    * the page (so a next cursor can be computed), starting at the cursor's own document when it still
    * matches. A store that cannot answer a query exactly may return every document that can still
-   * match, in any order; the application's evaluator then does the rest.
+   * match, in any order; the application's evaluator then does the rest. Because visibility is
+   * decided after the store has cut its page, the application may call again with a larger `limit`
+   * (same cursor) when unreadable documents left the page short; return the same ordering each time.
    */
   query?(artifactId: string, collectionPath: string, query: Query): Promise<StoredDoc[]>;
   /** Present when the store can apply several writes in one step; see `atomicBatch`. */
