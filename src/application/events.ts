@@ -9,8 +9,10 @@
  */
 
 import { clampLimit, parseCursor, type EventRecord, type NewEventRecord } from '../domain/events.ts';
+import { unsupported } from '../domain/errors.ts';
+import type { Deps } from './artifacts.ts';
 import type { ArtifactEvent } from '../domain/artifact/artifact.ts';
-import type { Clock, EventLog, EventSink } from '../ports/index.ts';
+import type { Clock, EventLog, EventSink, MutationOptions, MutationStore } from '../ports/index.ts';
 
 export interface EventDeps {
   readonly log: EventLog;
@@ -28,7 +30,14 @@ export interface SinceInput {
   readonly limit?: unknown;
 }
 
-export interface EventService extends EventSink {
+export interface ActivityReader {
+  available?(): Promise<boolean>;
+  since(input: SinceInput): Promise<{ events: unknown[]; cursor: number }>;
+  waitFor?(input: SinceInput & { readonly timeoutMs: number }): Promise<{ events: unknown[]; cursor: number }>;
+}
+
+export interface EventService extends EventSink, ActivityReader {
+  available?(): Promise<boolean>;
   since(input: SinceInput): Promise<{ events: EventRecord[]; cursor: number }>;
   /** Same as `since`, but polls until at least one record exists or `timeoutMs` elapses. */
   waitFor(input: SinceInput & { readonly timeoutMs: number }): Promise<{ events: EventRecord[]; cursor: number }>;
@@ -47,19 +56,26 @@ export function createEventService(deps: EventDeps): EventService {
     }));
 
   const since = async ({ artifactId, after, limit }: SinceInput) => {
+    if (await deps.log.available?.() === false) throw unsupported('The installed store does not support live activity');
     const events = await deps.log.since(artifactId, parseCursor(after), clampLimit(limit));
     return { events, cursor: events.at(-1)?.seq ?? parseCursor(after) };
   };
 
   return {
-    async publish(events) {
+    ...(deps.log.available && { available: () => deps.log.available!() }),
+    async publish(events, recordedIn) {
       if (events.length === 0) return;
-      await deps.log.append(toRecords(events));
+      // A previous schema can still store artifacts and emit telemetry. Probe failures and
+      // append failures on an installed outbox still reject rather than losing a live event.
+      if (recordedIn !== deps.log && await deps.log.available?.() !== false) {
+        await deps.log.append(toRecords(events));
+        recordedIn ??= deps.log;
+      }
       // Downstream runs after the durable write and never fails the publish: the record is the
       // contract, telemetry is a side channel. A log outage still rejects — that one did lose data.
       if (deps.downstream) {
         try {
-          await deps.downstream.publish(events);
+          await deps.downstream.publish(events, recordedIn);
         } catch (error) {
           deps.onDownstreamError?.(error);
         }
@@ -80,4 +96,46 @@ export function createEventService(deps: EventDeps): EventService {
       }
     },
   };
+}
+
+/** Carry the same domain events through the store's transaction when it has an outbox.
+ * A CAS miss publishes nothing. Other adapters retain write-then-publish semantics.
+ */
+export async function commitMutation<T>(
+  store: MutationStore, sink: EventSink | undefined, events: readonly ArtifactEvent[],
+  write: (options: MutationOptions) => Promise<T>,
+): Promise<T> {
+  const log = events.length ? await store.mutationLog?.() : undefined;
+  const result = await write(log ? { events } : {});
+  if (result !== false && events.length) await sink?.publish(events, log);
+  return result;
+}
+
+/** Compose a stock host's reader and writer over the same log, preserving custom telemetry. */
+export function withDefaultActivity(deps: Deps): Deps {
+  if (deps.events || !deps.store.defaultEventLog) return deps;
+  const log = deps.store.defaultEventLog;
+  const runtime = deps.runtime;
+  const reader = createEventService({ log, clock: runtime });
+  const events: EventSink = {
+    async publish(batch, recordedIn) {
+      await reader.publish(batch, recordedIn);
+      await runtime.events.publish(batch, log);
+    },
+  };
+  return { ...deps, runtime: {
+    now: () => runtime.now(), ids: runtime.ids, signer: runtime.signer, events,
+    ...(runtime.lock ? { lock: runtime.lock.bind(runtime) } : {}),
+  }, events: reader };
+}
+
+/** A transaction-aware adapter can supply the cursor even to a host upgraded in place.
+ * Existing Supabase projects acquire it after applying the additive schema migration. */
+export async function resolveActivity(deps: Deps): Promise<ActivityReader | undefined> {
+  if (deps.events) {
+    if (deps.events.available && !(await deps.events.available())) return undefined;
+    return deps.events;
+  }
+  const log = await deps.store.mutationLog?.() ?? deps.store.defaultEventLog;
+  return log && createEventService({ log, clock: deps.runtime });
 }

@@ -66,7 +66,7 @@ export interface MountOptions {
 export interface MountedCapabilities {
   readonly host: CapabilityHost;
   readonly activity: ActivityWatcher;
-  readonly manifest: readonly { name: string; chromeOnly: boolean; config: Record<string, unknown> }[];
+  readonly manifest: readonly { name: string; chromeOnly: boolean; live?: boolean; config: Record<string, unknown> }[];
   dispose(): void;
 }
 

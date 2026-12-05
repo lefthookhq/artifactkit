@@ -183,7 +183,12 @@ describe('batch planning', () => {
   it('a conditional delete that loses after planning on a non-atomic store is a conflict with the partial count', async () => {
     const base = createMemoryAdapter().docs;
     const docs: DocStore = { ...base, remove: async (artifactId, path, options) => (options?.expectVersion === undefined ? base.remove(artifactId, path, options) : false) };
-    const svc = createDbService({ docs, clock: clockAt('2026-01-01T00:00:00.000Z') });
+    const observed: string[] = [];
+    const svc = createDbService({ docs, clock: clockAt('2026-01-01T00:00:00.000Z'), events: {
+      async publish(batch) {
+        for (const event of batch) if (event.type === 'artifact.data.changed') observed.push(event.path);
+      },
+    } });
     await svc.set(owner, 'c/gone', {});
     await assert.rejects(
       svc.batch(owner, [
@@ -192,5 +197,6 @@ describe('batch planning', () => {
       ]),
       (e: { code?: string; detail?: Record<string, unknown> }) => e.code === 'conflict' && e.detail?.applied === 1 && e.detail?.atomic === false,
     );
+    assert.deepEqual(observed, ['c/gone', 'c/new'], 'viewers see the write committed before the conflict');
   });
 });

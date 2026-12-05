@@ -55,7 +55,9 @@ export function createFsAdapter(root: string): FsAdapter {
   const sharePath = (token: string) => join(root, 'shares', `${token}.json`);
   const threadPath = (id: string) => join(root, 'threads', `${id}.json`);
 
+  const events = createFsEventLog(root);
   const store: ArtifactStore = {
+    defaultEventLog: events,
     capabilities: { atomicConditionalWrite: false, consistentListings: true, transactionalBodies: false, keepsRuntimeDeclaration: true },
 
     async get(id) {
@@ -168,6 +170,6 @@ export function createFsAdapter(root: string): FsAdapter {
     assets: createFsAssetStore(root),
     leads: createFsLeadStore(root),
     grants: createFsGrantStore(root),
-    events: createFsEventLog(root),
+    events,
   };
 }

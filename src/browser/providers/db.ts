@@ -44,7 +44,7 @@ export function createDbProvider(inner: CapabilityProvider, activity: ActivityWa
           const e = error as { code?: string; message?: string };
           alive = false;
           stop();
-          sink.error({ code: e.code === 'forbidden' ? 'revoked' : e.code === 'invalid' ? 'invalid_argument' : (e.code ?? 'unavailable'), message: e.message ?? 'The subscription failed' });
+          sink.error({ code: e.code === 'forbidden' || e.code === 'unauthorized' || e.code === 'not_found' ? 'revoked' : e.code === 'invalid' ? 'invalid_argument' : (e.code ?? 'unavailable'), message: e.message ?? 'The subscription failed' });
         } finally {
           inflight = false;
           if (again && alive) {
@@ -59,6 +59,11 @@ export function createDbProvider(inner: CapabilityProvider, activity: ActivityWa
         // A republish may carry new `db.rules`: a path that became private produces no data event the viewer is
         // allowed to see, so only the version change tells this watch to re-read and report that it vanished.
         if (type === 'artifact.updated' || type === 'artifact.published' || (type === 'artifact.data.changed' && relevant(eventPath))) void refresh();
+      }, (error) => {
+        if (!alive || !(error.auth || error.status === 404)) return;
+        alive = false;
+        stop();
+        sink.error({ code: 'revoked', message: error.message });
       });
       void refresh();
       return () => {

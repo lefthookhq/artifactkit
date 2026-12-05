@@ -25,7 +25,7 @@ import { collectionSegments, docSegments, joinPath } from '../../domain/db/path.
 import { MAX_IN_VALUES, MAX_WHERE, WHERE_OPS, type Clause, type Query } from '../../domain/db/query.ts';
 import { assertGrant, subjectKey, type Grant, type GrantSubject } from '../../domain/grant/grant.ts';
 import { isLevel } from '../../domain/level/level.ts';
-import type { DocStore, DocStoreCapabilities, DocWrite, GrantStore } from '../../ports/index.ts';
+import type { DocStore, DocStoreCapabilities, DocWrite, GrantStore, MutationOptions } from '../../ports/index.ts';
 
 /** Run one of the runtime functions. `args` keys are the SQL parameter names. */
 export type RpcCall = <T>(fn: string, args: Record<string, unknown>) => Promise<T>;
@@ -174,12 +174,14 @@ function containment(clauses: readonly Clause[]): JsonObject | null {
   return Object.keys(out).length === 0 ? null : out;
 }
 
+export type RpcMutation = <T>(fn: string, args: Record<string, unknown>, options?: MutationOptions) => Promise<T>;
+
 export interface RpcDocStoreOptions {
   /** Largest collection a fallback scan will read. Default 50,000. */
   readonly maxDocsPerCollection?: number;
 }
 
-export function createRpcDocStore(call: RpcCall, options: RpcDocStoreOptions = {}): DocStore {
+export function createRpcDocStore(call: RpcCall, options: RpcDocStoreOptions = {}, mutate: RpcMutation = call): DocStore {
   const maxDocs = options.maxDocsPerCollection ?? DEFAULT_MAX_DOCS_PER_COLLECTION;
   const capabilities: DocStoreCapabilities = {
     nativeQuery: true,
@@ -233,11 +235,11 @@ export function createRpcDocStore(call: RpcCall, options: RpcDocStoreOptions = {
     },
 
     async put(artifactId, doc, opts) {
-      return (await call<boolean>('artifactkit_doc_apply', { p_artifact_id: artifactId, p_op: putOp(doc, opts?.expectVersion) })) === true;
+      return (await mutate<boolean>('artifactkit_doc_apply', { p_artifact_id: artifactId, p_op: putOp(doc, opts?.expectVersion) }, opts)) === true;
     },
 
     async remove(artifactId, path, opts) {
-      return (await call<boolean>('artifactkit_doc_apply', { p_artifact_id: artifactId, p_op: removeOp(path, opts?.expectVersion) })) === true;
+      return (await mutate<boolean>('artifactkit_doc_apply', { p_artifact_id: artifactId, p_op: removeOp(path, opts?.expectVersion) }, opts)) === true;
     },
 
     async list(artifactId, collectionPath) {
@@ -314,10 +316,10 @@ export function createRpcDocStore(call: RpcCall, options: RpcDocStoreOptions = {
       return wide.docs.map(toDoc);
     },
 
-    async batch(artifactId, writes: readonly DocWrite[]) {
+    async batch(artifactId, writes: readonly DocWrite[], opts) {
       if (writes.length > MAX_BATCH_WRITES) throw invalid(`A native batch has at most ${MAX_BATCH_WRITES} writes`, { limit: MAX_BATCH_WRITES });
       const ops = writes.map((w) => (w.op === 'put' ? putOp(w.doc, w.expectVersion) : removeOp(w.path, w.expectVersion)));
-      const result = await call<{ ok: boolean }>('artifactkit_doc_batch', { p_artifact_id: artifactId, p_ops: ops });
+      const result = await mutate<{ ok: boolean }>('artifactkit_doc_batch', { p_artifact_id: artifactId, p_ops: ops }, opts);
       return result.ok === true;
     },
 

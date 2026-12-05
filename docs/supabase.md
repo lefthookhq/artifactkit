@@ -17,7 +17,7 @@ const deps = { store: adapter.store, bodies: adapter.bodies, comments: adapter.c
 Provides `ArtifactStore`, `BodyStore`, `CommentStore` and, for the ADR 0007 runtime, `GrantStore` (`adapter.grants`)
 and `DocStore` (`adapter.docs`); wire the last two as `deps.caps = { grants: adapter.grants, docs: adapter.docs }`.
 The optional collaboration ports (`adapter.state`, `adapter.access`, `adapter.leads`, `adapter.analytics`) need the
-additive collaboration and analytics migrations below. The event log is not part of this adapter. Capabilities are
+additive collaboration and analytics migrations below. Schema v3 adds an ordered activity log. The REST capability routes discover the log on the adapter store. Pages using `db.collection(...).onSnapshot(...)` can receive changes from other viewers without changing page code. Capabilities are
 all true, because each write is one RPC and therefore one transaction, and the artifact store keeps the page's
 runtime declaration (`capabilities`, `contract`). How the grant and document stores work, what to run when upgrading
 an existing install (including the exact order alongside the collaboration schema), and how to roll back:
@@ -36,11 +36,10 @@ for concurrent writes.
 
 `SUPABASE_SCHEMA_SQL` (also `adapter.schema`) is idempotent and creates:
 
-- a private schema `artifactkit` with seven tables (the five artifact tables plus `artifact_grant` and `artifact_document`), **not** exposed through the Data API, RLS enabled
+- a private schema `artifactkit` with tables for artifacts, shares, comments, grants, documents and activity, **not** exposed through the Data API, RLS enabled
   on all of them with no policies, and no privileges for `anon` or `authenticated`;
-- twenty-four narrow `public.artifactkit_*` functions (`SUPABASE_RPC_NAMES`: twelve for artifacts, bodies, shares
-  and comments, twelve for grants, documents and the schema version), all `SECURITY INVOKER` with an empty
-  `search_path`, each doing one thing the ports need. None takes SQL text. Four helpers live in the private
+- narrow `public.artifactkit_*` functions for artifact storage, capabilities and the activity cursor (see `SUPABASE_CORE_RPC_NAMES`), all `SECURITY INVOKER` with an empty
+  `search_path`, each doing one thing the ports need. None takes SQL text. Internal helpers live in the private
   `artifactkit` schema and are not callable by API roles;
 - explicit `revoke ... from public, anon, authenticated` and `grant execute ... to service_role` on every
   function, and `grant ... to service_role` on the tables.

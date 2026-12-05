@@ -7,6 +7,7 @@ import { CommentThread, asThreadId, type ThreadState } from '../domain/comment/t
 import { bindAnchor, type AnchorRef, type Binding } from '../domain/anchor/binding.ts';
 import { notFound } from '../domain/errors.ts';
 import { asArtifactId } from '../domain/artifact/artifact.ts';
+import { commitMutation } from './events.ts';
 import type { Deps } from './artifacts.ts';
 
 export interface ThreadView {
@@ -37,10 +38,9 @@ export async function openThread(
     comment: { authorId: input.authorId, authorName: input.authorName, body: input.body },
     now: deps.runtime.now(),
   });
-  await deps.comments.putThread(thread.state);
-  await deps.runtime.events.publish([
+  await commitMutation(deps.comments, deps.runtime.events, [
     { type: 'comment.thread.created', id: artifactId, threadId: thread.state.id, by: input.authorId ?? input.authorName },
-  ]);
+  ], (options) => deps.comments.putThread(thread.state, options));
   return thread.state;
 }
 
@@ -50,15 +50,14 @@ export async function replyToThread(
 ): Promise<ThreadState> {
   const thread = await load(deps, input.threadId, input.artifactId);
   thread.reply({ authorId: input.authorId, authorName: input.authorName, body: input.body, now: deps.runtime.now() });
-  await deps.comments.putThread(thread.state);
-  await deps.runtime.events.publish([
+  await commitMutation(deps.comments, deps.runtime.events, [
     {
       type: 'comment.created',
       id: asArtifactId(thread.state.artifactId),
       threadId: thread.state.id,
       by: input.authorId ?? input.authorName,
     },
-  ]);
+  ], (options) => deps.comments.putThread(thread.state, options));
   return thread.state;
 }
 
@@ -69,8 +68,7 @@ export async function setThreadStatus(
   const thread = await load(deps, input.threadId, input.artifactId);
   if (input.status === 'resolved') thread.resolve({ now: deps.runtime.now() });
   else thread.reopen();
-  await deps.comments.putThread(thread.state);
-  await deps.runtime.events.publish([
+  await commitMutation(deps.comments, deps.runtime.events, [
     {
       type: 'comment.thread.resolved',
       id: asArtifactId(thread.state.artifactId),
@@ -78,7 +76,7 @@ export async function setThreadStatus(
       by: 'system',
       ...(input.status === 'open' ? { re: true } : {}),
     },
-  ]);
+  ], (options) => deps.comments.putThread(thread.state, options));
   return thread.state;
 }
 

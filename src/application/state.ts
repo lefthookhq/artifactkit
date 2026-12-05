@@ -23,6 +23,7 @@ import {
 } from '../domain/state/state.ts';
 import { conflict, notFound } from '../domain/errors.ts';
 import type { ArtifactId } from '../domain/artifact/artifact.ts';
+import { commitMutation } from './events.ts';
 import type { Clock, EventSink, StateStore } from '../ports/index.ts';
 
 export interface StateDeps {
@@ -98,31 +99,14 @@ export function createStateService(deps: StateDeps): StateService {
         updatedAt: deps.clock.now().toISOString(),
       };
 
-      let committed: StateEntry = entry;
-      if (expectRev !== undefined) {
-        const won = await deps.state.putIfRev(entry, expectRev);
-        if (!won) {
-          // Re-read so the caller can retry against the value that actually won.
-          const current = await deps.state.get(artifactId, id, key);
-          throw conflict('This key changed since you read it', { key, expectedRev: expectRev, currentRev: current?.rev ?? null });
-        }
-      } else {
-        // The store's own answer: a re-read here could return another writer's value and revision.
-        committed = await deps.state.put(entry);
-      }
-
-      if (events) {
-        // The value never leaves the store: an event says what changed, not what it says now.
-        await events.publish([
-          {
-            type: 'artifact.state.changed',
-            id: artifactId,
-            scope: id,
-            key,
-            bytes: checked.bytes,
-            by: principal,
-          },
-        ]);
+      const changed = { type: 'artifact.state.changed' as const, id: artifactId, scope: id, key, bytes: checked.bytes, by: principal };
+      const committed = await commitMutation(deps.state, events, [changed], async (options) => {
+        if (expectRev === undefined) return deps.state.put(entry, options);
+        return (await deps.state.putIfRev(entry, expectRev, options)) ? entry : false;
+      });
+      if (committed === false) {
+        const current = await deps.state.get(artifactId, id, key);
+        throw conflict('This key changed since you read it', { key, expectedRev: expectRev, currentRev: current?.rev ?? null });
       }
       return committed;
     },
@@ -132,7 +116,10 @@ export function createStateService(deps: StateDeps): StateService {
       // after the write, and leaving the row behind would be worse than letting its author clean up.
       assertScopeAccess(scope, principal, true);
       assertKey(key, limits);
-      return deps.state.remove(artifactId, scopeId(scope), key);
+      const id = scopeId(scope);
+      return commitMutation(deps.state, events, [{
+        type: 'artifact.state.changed', id: artifactId, scope: id, key, bytes: 0, by: principal,
+      }], (options) => deps.state.remove(artifactId, id, key, options));
     },
 
     async list({ artifactId, scope, prefix, principal, artifactShared }) {

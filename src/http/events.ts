@@ -3,15 +3,9 @@
  * `/cap/events` so the cursor, limit and long-poll rules are written once.
  */
 
-import type { Deps } from '../application/artifacts.ts';
+import type { ActivityReader } from '../application/events.ts';
 
-interface EventReader {
-  since(input: { artifactId: string; after: unknown; limit?: unknown }): Promise<{ events: unknown[]; cursor: number }>;
-  waitFor?(input: { artifactId: string; after: unknown; limit?: unknown; timeoutMs: number }): Promise<{ events: unknown[]; cursor: number }>;
-}
-
-export async function readActivity(deps: Deps, artifactId: string, params: URLSearchParams): Promise<{ events: unknown[]; cursor: number }> {
-  const service = deps.events as EventReader;
+export async function readActivity(service: ActivityReader, artifactId: string, params: URLSearchParams): Promise<{ events: unknown[]; cursor: number }> {
   const after = params.get('after') ?? '0';
   const limit = params.get('limit') ?? undefined;
   const waitSeconds = Math.min(Math.max(Number(params.get('wait') ?? 0) || 0, 0), 25);
