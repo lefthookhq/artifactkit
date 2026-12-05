@@ -57,7 +57,7 @@ versioned with the code.
 
 ## 3. The MCP surface
 
-`src/mcp/tools.ts` exposes seven tools over the same use cases the HTTP adapter uses:
+`src/mcp/tools.ts` exposes tools over the same use cases the HTTP adapter uses. The publishing workflow uses:
 
 `artifact_publish` · `artifact_update` · `artifact_get` · `artifact_list` · `artifact_share` ·
 `artifact_unshare` · `artifact_delete`
@@ -84,8 +84,41 @@ registerArtifactTools(server, deps, {
 `schemaAdapter` (Zod 4: `(s) => z.fromJSONSchema(s).shape`); `only: [...]` mounts a subset of the tools.
 
 `registerArtifactTools` uses `registerTool()` when the SDK has it and falls back to `tool()`, so it
-mounts on either generation. Nothing else in the repo imports the SDK — that is deliberate, so a host
-server can pin its own version.
+mounts on either generation. The host server pins its own SDK version.
+
+### Artifact review
+
+Use `artifact_list` to pick an owned artifact. `artifact_review` returns the selected version and, in
+an MCP Apps client, opens a private static preview with comments and a reply form. In any client,
+`artifact_comments` lists threads and the version each quote came from, and `artifact_comment_reply`
+posts with the signed-in identity. Agents can follow the [review skill](../assets/skills/artifactkit-review/SKILL.md).
+
+For an MCP Apps host using the SDK above, register the resource and pass `reviewApp: true` to the tool
+adapter. For custom tool registries, forward both tool registration and tool result `_meta`.
+
+```ts
+import {
+  ARTIFACT_REVIEW_URI,
+  ARTIFACT_REVIEW_MIME_TYPE,
+  artifactReviewResource,
+} from '@artifactkitdev/core/mcp';
+
+server.registerResource('artifactkit-review', ARTIFACT_REVIEW_URI,
+  { mimeType: ARTIFACT_REVIEW_MIME_TYPE }, artifactReviewResource);
+```
+
+Mount the review, comments, and reply tools together for the full panel. Restrict the tools to the
+same artifact read and comment write scopes you use elsewhere. Snapshots up to 256 KiB go to the
+view in tool result metadata and use an isolated HTML frame. The preview supports inline styling
+and embedded raster images. Use the regular artifact view for interactive pages or larger documents.
+
+When the host supplies an event log, `artifact_events` polls changes to one owned artifact. Use the
+returned `cursor` as the next `after`. `hasMore` means the page was full, so the next page may be
+empty. This works across stateless requests without an open stream.
+
+For local validation, run an MCP Apps-capable client or MCPJam Inspector against your own development
+server using a test artifact. Call `artifact_review`, confirm that the selected version opens, and
+post a test reply from the review panel.
 
 ### Auth is a policy, default off
 

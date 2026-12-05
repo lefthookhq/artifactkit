@@ -2,6 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createArtifactTools, registerArtifactTools } from '../src/mcp/tools.ts';
 import { anonymousAuth, bearerAuth, delegatedAuth, tokensFromEnv, authFromEnv } from '../src/mcp/auth.ts';
+import { openThread } from '../src/application/comments.ts';
+import { snapshotDocument } from '../src/mcp/review-snapshot.ts';
+import { ARTIFACT_REVIEW_URI } from '../src/mcp/review-uri.ts';
+import { JSDOM } from 'jsdom';
 import { memoryHarness, PAGE } from './helpers.ts';
 
 const tools = async (auth = anonymousAuth('sean')) => {
@@ -25,11 +29,15 @@ test('artifact_publish returns an id, a version and a view url', async () => {
 test('the tool surface is exactly the documented set', async () => {
   const { tools: t } = await tools();
   assert.deepEqual(t.specs.map((s) => s.name).sort(), [
+    'artifact_comment_reply',
+    'artifact_comments',
     'artifact_data',
     'artifact_delete',
+    'artifact_events',
     'artifact_get',
     'artifact_list',
     'artifact_publish',
+    'artifact_review',
     'artifact_share',
     'artifact_state_get',
     'artifact_state_list',
@@ -126,7 +134,7 @@ test('registerArtifactTools mounts on both SDK generations', async () => {
     deps,
     { auth: anonymousAuth('sean') },
   );
-  assert.equal(modern.length, 15);
+  assert.equal(modern.length, 19);
   assert.deepEqual(modern, legacy);
 });
 
@@ -192,4 +200,66 @@ test('the state tools refuse someone else’s artifact', async () => {
   // The store is owner-scoped, so another person's artifact is not found rather than forbidden —
   // whether it exists is not their business.
   assert.equal(payload(result).error, 'not_found');
+});
+
+test('review keeps private version HTML in App metadata and checks ownership for all tools', async () => {
+  const { deps } = await memoryHarness();
+  const auth = delegatedAuth();
+  const api = createArtifactTools(deps, { auth, reviewApp: true });
+  const owner = { principal: { id: 'owner', label: 'Reviewer' } };
+  const other = { principal: { id: 'other' } };
+  const { id } = payload(await api.call('artifact_publish', { title: 'Draft', html: PAGE }, owner));
+  await api.call('artifact_update', { id, expectedVersion: 1, html: PAGE.replace('World', 'Latest') }, owner);
+  const thread = await openThread(deps, {
+    artifactId: id, anchorId: 'highlight', anchorText: 'World', version: 1,
+    authorId: 'private-author-id', authorName: 'Guest', body: 'Review this.',
+  });
+  const preview = await api.call('artifact_review', { id, version: 1 }, owner);
+  assert.equal(preview._meta?.previewHtml, PAGE);
+  assert.deepEqual(preview.structuredContent, {
+    id, title: 'Draft', description: '', version: 1, previewAvailable: true,
+  });
+  assert.doesNotMatch(preview.content[0]!.text, /<html|shareUrl/);
+  assert.deepEqual(api.specs.find(({ name }) => name === 'artifact_review')?._meta,
+    { ui: { resourceUri: ARTIFACT_REVIEW_URI } });
+  assert.equal((await createArtifactTools(deps, { auth }).call('artifact_review', { id }, owner))._meta, undefined);
+
+  const args = { id, threadId: thread.id, body: 'Thanks', authorName: 'Spoofed' };
+  for (const name of ['artifact_review', 'artifact_comments', 'artifact_comment_reply', 'artifact_events']) {
+    assert.equal(payload(await api.call(name, args, other)).error, 'not_found');
+  }
+  const { id: otherArtifact } = payload(await api.call('artifact_publish', { title: 'Other', html: PAGE }, owner));
+  assert.equal(payload(await api.call('artifact_comment_reply', { ...args, id: otherArtifact }, owner)).error, 'not_found');
+  const reply = payload(await api.call('artifact_comment_reply', args, owner));
+  assert.equal(reply.comment.authorName, 'Reviewer');
+  const comments = await api.call('artifact_comments', { id }, owner);
+  assert.equal(payload(comments).threads[0].anchor.version, 1);
+  assert.doesNotMatch(comments.content[0]!.text, /private-author-id|authorId/);
+
+  const first = payload(await api.call('artifact_events', { id, limit: 1 }, owner));
+  assert.equal(first.events[0].type, 'artifact.published');
+  assert.equal(first.hasMore, true);
+  const next = payload(await api.call('artifact_events', { id, after: first.cursor }, owner));
+  assert.deepEqual(next.events.map(({ type }: { type: string }) => type), [
+    'artifact.updated', 'comment.thread.created', 'comment.created',
+  ]);
+  assert.equal(next.events.at(-1).threadId, thread.id);
+  assert.doesNotMatch(JSON.stringify(next), /private-author-id|Thanks/);
+});
+
+test('static snapshot strips active and navigable content before sandboxing', () => {
+  const { document } = new JSDOM().window;
+  const html = snapshotDocument(document, `
+    <meta http-equiv="refresh" content="0;url=https://example.test/">
+    <style>p { color: teal; }</style>
+    <a href="https://example.test/" onclick="danger()">Review</a>
+    <img src="https://example.test/image" srcset="https://example.test/img 2x" alt="Screenshot">
+    <script>danger()</script><svg><a href="https://example.test/"></a></svg>
+    <iframe src="/secret"></iframe><template shadowrootmode="open"><script>danger()</script></template>
+  `);
+  assert.match(html, /default-src 'none'/);
+  assert.match(html, /<style>p \{ color: teal; \}<\/style>/);
+  assert.match(html, /<a>Review<\/a>/);
+  assert.match(html, /<img alt="Screenshot">/);
+  assert.doesNotMatch(html, /refresh|example\.test|danger|<iframe|<svg|shadowrootmode/);
 });
