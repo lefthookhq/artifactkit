@@ -25,6 +25,8 @@ import { isLevel } from '../domain/level/level.ts';
 import { DEFAULT_LIMITS, type Limits } from '../domain/policy/contract.ts';
 import { DomainError } from '../domain/errors.ts';
 import type { ArtifactMeta } from '../domain/artifact/artifact.ts';
+import { getReviewSnapshot, getReviewComments, postReviewReply, pollReviewEvents } from '../application/review.ts';
+import { ARTIFACT_REVIEW_URI } from './review-uri.ts';
 import type { AuthPolicy, AuthContext, Principal } from './auth.ts';
 
 export interface ToolSpec {
@@ -33,11 +35,15 @@ export interface ToolSpec {
   readonly description: string;
   /** JSON Schema, as MCP expects it. */
   readonly inputSchema: Record<string, unknown>;
+  readonly annotations?: Record<string, boolean>;
+  readonly _meta?: Record<string, unknown>;
 }
 
 export interface ToolResult {
   readonly content: { readonly type: 'text'; readonly text: string }[];
   readonly isError?: boolean;
+  readonly structuredContent?: Record<string, unknown>;
+  readonly _meta?: Record<string, unknown>;
 }
 
 export interface ArtifactTools {
@@ -50,9 +56,15 @@ export interface ToolOptions {
   readonly limits?: Limits;
   /** Public base URL used to build the links returned to the agent. */
   readonly baseUrl?: string;
+  /** Enable inline review after mounting the MCP App resource on this host. */
+  readonly reviewApp?: boolean;
 }
 
 const ARTIFACT_ID = { type: 'string', description: 'Artifact id, e.g. art_1a2b3c4d5e6f7g8h' } as const;
+
+const ID_FIELDS = { type: 'object', required: ['id'], additionalProperties: false } as const;
+const POSITIVE_INTEGER = { type: 'integer', minimum: 1 } as const;
+const CURSOR = { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER } as const;
 
 const SPECS: readonly ToolSpec[] = [
   {
@@ -174,6 +186,40 @@ const SPECS: readonly ToolSpec[] = [
       properties: { limit: { type: 'number', description: 'Default 20, max 100' } },
       additionalProperties: false,
     },
+  },
+  {
+    name: 'artifact_review',
+    title: 'Preview an artifact',
+    description: 'Show an owned artifact version as a private static snapshot in clients that support MCP Apps.',
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    inputSchema: { ...ID_FIELDS, properties: { id: ARTIFACT_ID, version: POSITIVE_INTEGER } },
+  },
+  {
+    name: 'artifact_comments',
+    title: 'Read artifact comments',
+    description: 'Read comment threads, anchored quotes, and recent replies. Pass threadId to page through all replies in one thread.',
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    inputSchema: { ...ID_FIELDS, properties: {
+      id: ARTIFACT_ID, offset: CURSOR, threadId: { type: 'string' },
+    } },
+  },
+  {
+    name: 'artifact_comment_reply',
+    title: 'Post a reply to a comment',
+    description: 'Post a reply as the signed-in user. Use only when the user confirms the exact text to post.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    inputSchema: { ...ID_FIELDS, required: ['id', 'threadId', 'body'], properties: {
+      id: ARTIFACT_ID, threadId: { type: 'string' }, body: { type: 'string', minLength: 1, maxLength: 4000 },
+    } },
+  },
+  {
+    name: 'artifact_events',
+    title: 'Read artifact events',
+    description: 'Poll an owned artifact’s event log. Pass the returned cursor as after on the next call. A full page can have more events.',
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    inputSchema: { ...ID_FIELDS, properties: {
+      id: ARTIFACT_ID, after: CURSOR, limit: { type: 'integer', minimum: 1, maximum: 100 },
+    } },
   },
   {
     name: 'artifact_share',
@@ -398,6 +444,15 @@ export function createArtifactTools(deps: Deps, options: ToolOptions): ArtifactT
         const limit = Math.min(Math.max(typeof args.limit === 'number' ? args.limit : 20, 1), 100);
         return { artifacts: (await listArtifacts(deps, principal.id, limit)).map(view) };
       }
+      case 'artifact_comments':
+        return getReviewComments(deps, str(args, 'id'), principal.id, integer(args, 'offset', 0) ?? 0,
+          args.threadId === undefined ? undefined : str(args, 'threadId'));
+      case 'artifact_comment_reply':
+        return postReviewReply(deps, str(args, 'id'), principal.id, principal.label || 'Artifact owner',
+          str(args, 'threadId'), str(args, 'body'));
+      case 'artifact_events':
+        return pollReviewEvents(deps, str(args, 'id'), principal.id,
+          integer(args, 'after', 0) ?? 0, integer(args, 'limit', 1, 100) ?? 25);
       case 'artifact_share': {
         const { token } = await shareArtifact(deps, {
           id: str(args, 'id'),
@@ -554,13 +609,30 @@ export function createArtifactTools(deps: Deps, options: ToolOptions): ArtifactT
     }
   };
 
+  const specs = SPECS.filter((spec) => spec.name !== 'artifact_events' || deps.events).map((spec) =>
+    options.reviewApp && spec.name === 'artifact_review'
+      ? { ...spec, _meta: { ui: { resourceUri: ARTIFACT_REVIEW_URI } } }
+      : spec);
   return {
-    specs: SPECS,
+    specs,
     async call(name, args, context = {}) {
       try {
-        if (!SPECS.some((spec) => spec.name === name)) throw new DomainError('invalid', `Unknown tool: ${name}`);
+        if (!specs.some((spec) => spec.name === name)) throw new DomainError('invalid', `Unknown tool: ${name}`);
         const principal = await options.auth.authenticate(context);
+        if (name === 'artifact_review') {
+          const { summary, html } = await getReviewSnapshot(deps, str(args, 'id'), principal.id,
+            integer(args, 'version', 1), Boolean(options.reviewApp));
+          return {
+            content: [{ type: 'text', text: JSON.stringify(summary, null, 2) }],
+            structuredContent: summary,
+            ...(html !== null ? { _meta: { previewHtml: html } } : {}),
+          };
+        }
         const payload = await handler(name, args, principal);
+        if (name === 'artifact_comments' || name === 'artifact_comment_reply' || name === 'artifact_events') {
+          return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+            structuredContent: payload as Record<string, unknown> };
+        }
         return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
       } catch (error) {
         const code = toCode(error);
@@ -601,7 +673,7 @@ export interface RegisterOptions extends ToolOptions {
 }
 
 export function registerArtifactTools(host: ToolHost, deps: Deps, options: RegisterOptions): ArtifactTools {
-  const tools = createArtifactTools(deps, options);
+  const tools = createArtifactTools(deps, { ...options, reviewApp: Boolean(options.reviewApp && host.registerTool) });
   const adapt = options.schemaAdapter ?? ((schema: Record<string, unknown>) => schema);
   const known = new Set(tools.specs.map((s) => s.name));
   const unknown = (options.only ?? []).filter((name) => !known.has(name));
@@ -613,7 +685,8 @@ export function registerArtifactTools(host: ToolHost, deps: Deps, options: Regis
     if (wanted && !wanted.has(spec.name)) continue;
     const handler = async (args: Record<string, unknown>, extra?: unknown) => tools.call(spec.name, args, principalFrom(extra));
     if (host.registerTool) {
-      host.registerTool(spec.name, { title: spec.title, description: spec.description, inputSchema: adapt(spec.inputSchema) }, handler as never);
+      const { name, inputSchema, ...metadata } = spec;
+      host.registerTool(name, { ...metadata, inputSchema: adapt(inputSchema) }, handler as never);
     } else if (host.tool) {
       host.tool(spec.name, spec.description, adapt(spec.inputSchema) as Record<string, unknown>, handler as never);
     } else {
@@ -632,6 +705,13 @@ function str(args: Record<string, unknown>, key: string): string {
 function num(args: Record<string, unknown>, key: string): number {
   const value = args[key];
   if (typeof value !== 'number' || !Number.isInteger(value)) throw new DomainError('invalid', `${key} must be an integer`);
+  return value;
+}
+
+function integer(args: Record<string, unknown>, key: string, min: number, max = Number.MAX_SAFE_INTEGER) {
+  if (args[key] === undefined) return undefined;
+  const value = num(args, key);
+  if (value < min || value > max) throw new DomainError('invalid', `${key} must be between ${min} and ${max}`);
   return value;
 }
 
