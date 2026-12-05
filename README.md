@@ -245,9 +245,10 @@ failures. Delivery is a port: `createInProcessSender()` by default,
 
 ## MCP
 
-Seven tools over the same use cases: `artifact_publish`, `artifact_update`, `artifact_get`,
-`artifact_list`, `artifact_share`, `artifact_unshare`, `artifact_delete` (plus `artifact_upload_url`, see Upload tickets above). Mount them on the official
-SDK or roll them into an MCP server you already run:
+Publish, list, version, and share artifacts from an MCP client. Open a private inline preview with
+comments and replies in an MCP Apps client, or use the review tools in a text client. Mount the tools
+on the official SDK or include them in an MCP server you already run.
+See the [review tools and hosting guide](docs/hosting.md#artifact-review).
 
 ```ts
 registerArtifactTools(server, deps, { auth: delegatedAuth(), baseUrl: 'https://artifactkit.dev' });
