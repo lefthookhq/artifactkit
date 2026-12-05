@@ -87,3 +87,16 @@ See [collaboration.md](collaboration.md). These tables and RPCs keep the same se
 collaboration migration adds `artifact_state`, `artifact_access` and `artifact_lead` (11 tables in all once the
 analytics `artifact_view` is applied) and the RPCs `artifactkit_state`, `artifactkit_access` and
 `artifactkit_leads`; analytics adds `artifactkit_record_view` and `artifactkit_analytics`.
+
+## Upgrade an existing runtime v2 installation to live updates
+
+Back up the artifact schema and data first. Apply `SUPABASE_EVENT_SCHEMA_SQL` from
+`@artifactkitdev/core/adapters/supabase` to add the private activity table and three service-role
+RPCs. After those definitions succeed, replace `public.artifactkit_schema_version()` with a
+`security invoker`, `stable` SQL function returning `3` (empty search path), retaining its
+service-role-only execution grants. Notify PostgREST with `notify pgrst, 'reload schema'`.
+Run these steps in one transaction so schema version 3 never advertises incomplete event support.
+
+This upgrade preserves existing artifact, runtime, collaboration, analytics and upload-ticket
+tables and their data. Do not rerun a host's historical base migration over newer runtime RPCs.
+Fresh installations can continue to use `SUPABASE_SCHEMA_SQL`, which includes these definitions.

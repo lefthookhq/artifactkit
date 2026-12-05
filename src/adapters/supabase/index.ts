@@ -37,6 +37,8 @@ import { SUPABASE_COLLABORATION_SCHEMA_SQL } from './collaboration-schema.ts';
 export { SUPABASE_COLLABORATION_SCHEMA_SQL } from './collaboration-schema.ts';
 import { SUPABASE_UPLOAD_TICKETS_SCHEMA_SQL } from './tickets-schema.ts';
 export { SUPABASE_UPLOAD_TICKETS_SCHEMA_SQL } from './tickets-schema.ts';
+/** Additive event table/RPC definitions for hosts upgrading an existing schema. */
+export { SUPABASE_EVENT_SCHEMA_SQL, SUPABASE_EVENT_RPC_NAMES } from './events.ts';
 import { SUPABASE_SCHEMA_SQL } from './schema.ts';
 
 export { SUPABASE_SCHEMA_SQL, SUPABASE_RPC_NAMES, SUPABASE_CORE_RPC_NAMES } from './schema.ts';
