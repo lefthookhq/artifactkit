@@ -73,6 +73,10 @@
       "types": "./dist/adapters/postgres/index.d.ts",
       "default": "./dist/adapters/postgres/index.js"
     },
+    "./adapters/http": {
+      "types": "./dist/adapters/http/index.d.ts",
+      "default": "./dist/adapters/http/index.js"
+    },
     "./mcp": {
       "types": "./dist/mcp/index.d.ts",
       "default": "./dist/mcp/index.js"
