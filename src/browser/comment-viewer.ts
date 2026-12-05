@@ -66,7 +66,12 @@ export function mountCommentViewer(options: CommentViewerOptions) {
   header.append(title, close);
   const tools = element('div', '', 'tools');
   const pageComment = button('Comment on page', () => { saveDraft(); target = null; replyId = null; renderComposer(); textarea.focus(); });
-  const pick = button('Select element', () => startSelection()); tools.append(pageComment);
+  pageComment.setAttribute('aria-keyshortcuts', 'm');
+  pageComment.title = 'Comment on the whole page (m)';
+  const pick = button('Select element', () => startSelection());
+  pick.setAttribute('aria-keyshortcuts', 'c');
+  pick.title = 'Select an element to comment on (c)';
+  tools.append(pageComment);
   if (options.selection ?? preset.selection) tools.append(pick);
   const filterLabel = element('div', '', 'filter');
   const filterText = element('label', 'Show');
@@ -85,7 +90,10 @@ export function mountCommentViewer(options: CommentViewerOptions) {
   form.append(targetBox, label, textarea, submit);
   const readOnly = element('p', 'You have read-only access. Sign in with comment access to join the discussion.', 'hint');
   const live = element('p', '', 'sr-only'); live.setAttribute('role', 'status'); live.setAttribute('aria-live', 'polite');
-  panel.append(header, tools, filterLabel, errorBox, stream, form, readOnly);
+  // Shortcuts, stated where a reader will see them. c selects an element, m comments on the page.
+  const shortcuts = element('p', '', 'hint shortcuts');
+  shortcuts.append(element('kbd', 'c'), element('span', 'select element'), element('kbd', 'm'), element('span', 'comment on page'), element('kbd', 'Esc'), element('span', 'close'));
+  panel.append(header, tools, filterLabel, errorBox, stream, form, shortcuts, readOnly);
   shadow.append(trigger, panel, live); (options.container ?? doc.body).append(root);
   const host = createCommentHost({
     frame: () => options.frame.contentWindow,
@@ -190,8 +198,28 @@ export function mountCommentViewer(options: CommentViewerOptions) {
       else if (!event.shiftKey && shadow.activeElement === last) { event.preventDefault(); first?.focus(); }
     }
   };
+  const isTyping = (event: KeyboardEvent) => {
+    const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+    return path.some(node => node instanceof win.HTMLElement && (
+      node.tagName === 'TEXTAREA' || node.tagName === 'INPUT' || node.tagName === 'SELECT' || node.isContentEditable
+    ));
+  };
+  const onShortcut = (event: KeyboardEvent) => {
+    if (!canComment || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isTyping(event)) return;
+    const key = event.key.toLowerCase();
+    if (key === 'c') {
+      event.preventDefault();
+      if (picking) cancelSelection(); else startSelection();
+    } else if (key === 'm') {
+      event.preventDefault();
+      saveDraft(); target = null; replyId = null; setOpen(true); renderComposer(); textarea.focus();
+    } else if (event.key === 'Escape' && picking) {
+      event.preventDefault(); cancelSelection();
+    }
+  };
   const onLoad = () => { host.reset(); if (picking) cancelSelection(); };
   win.addEventListener('message', host.onMessage); shadow.addEventListener('keydown', onKey as EventListener); options.frame.addEventListener('load', onLoad);
+  doc.addEventListener('keydown', onShortcut as EventListener, true);
   mobile?.addEventListener('change', syncModal);
   host.connect(); renderComposer(); void refresh();
   const unsubscribe = options.client.subscribe?.(() => { void refresh(); });
@@ -199,6 +227,6 @@ export function mountCommentViewer(options: CommentViewerOptions) {
     element: root, open: () => setOpen(true), close: () => setOpen(false), refresh, startSelection,
     hasDraft: () => [...drafts.values()].some(value => value.trim().length > 0),
     setPermissions(value: boolean) { canComment = value; if (!value && picking) cancelSelection(); renderComposer(); renderThreads(); },
-    destroy() { if (!alive) return; saveDraft(); host.destroy(); unsubscribe?.(); alive = false; generation++; win.removeEventListener('message', host.onMessage); options.frame.removeEventListener('load', onLoad); mobile?.removeEventListener('change', syncModal); options.frame.inert = wasInert; root.remove(); },
+    destroy() { if (!alive) return; saveDraft(); host.destroy(); unsubscribe?.(); alive = false; generation++; win.removeEventListener('message', host.onMessage); doc.removeEventListener('keydown', onShortcut as EventListener, true); options.frame.removeEventListener('load', onLoad); mobile?.removeEventListener('change', syncModal); options.frame.inert = wasInert; root.remove(); },
   };
 }
