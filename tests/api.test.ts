@@ -231,6 +231,20 @@ test('activity: publish shows up, the cursor advances, and waiting picks up a st
   assert.equal(next.events[0]?.event.key, 'zoom');
 });
 
+test('polling the owner and viewer cursors reads metadata without loading version bodies', async () => {
+  const { deps, call } = await api();
+  const created = await (await call('POST', '/api/artifacts', { title: 'Cursor cost', html: PAGE })).json() as { id: string };
+  const handler = createApiHandler({
+    deps: { ...deps, bodies: { ...deps.bodies, get: async () => { throw new Error('Unexpected body read on cursor poll'); } } },
+    auth: anonymousAuth('sean'),
+  });
+  for (const route of ['events', 'cap/events']) {
+    const response = await handler(new Request('https://kit.test/api/artifacts/' + created.id + '/' + route));
+    assert.equal(response.status, 200, route);
+    assert.ok(Array.isArray((await response.json()).events));
+  }
+});
+
 test('webhooks: subscribe, publish, drain, rotate, remove', async () => {
   const { call, deliveries } = await api();
 

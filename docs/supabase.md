@@ -17,7 +17,7 @@ const deps = { store: adapter.store, bodies: adapter.bodies, comments: adapter.c
 Provides `ArtifactStore`, `BodyStore`, `CommentStore` and, for the ADR 0007 runtime, `GrantStore` (`adapter.grants`)
 and `DocStore` (`adapter.docs`); wire the last two as `deps.caps = { grants: adapter.grants, docs: adapter.docs }`.
 The optional collaboration ports (`adapter.state`, `adapter.access`, `adapter.leads`, `adapter.analytics`) need the
-additive collaboration and analytics migrations below. The event log is not part of this adapter. Capabilities are
+additive collaboration and analytics migrations below. Schema v3 adds an ordered activity log. The REST capability routes discover the log on the adapter store. Pages using `db.collection(...).onSnapshot(...)` can receive changes from other viewers without changing page code. Capabilities are
 all true, because each write is one RPC and therefore one transaction, and the artifact store keeps the page's
 runtime declaration (`capabilities`, `contract`). How the grant and document stores work, what to run when upgrading
 an existing install (including the exact order alongside the collaboration schema), and how to roll back:
@@ -36,11 +36,10 @@ for concurrent writes.
 
 `SUPABASE_SCHEMA_SQL` (also `adapter.schema`) is idempotent and creates:
 
-- a private schema `artifactkit` with seven tables (the five artifact tables plus `artifact_grant` and `artifact_document`), **not** exposed through the Data API, RLS enabled
+- a private schema `artifactkit` with tables for artifacts, shares, comments, grants, documents and activity, **not** exposed through the Data API, RLS enabled
   on all of them with no policies, and no privileges for `anon` or `authenticated`;
-- twenty-four narrow `public.artifactkit_*` functions (`SUPABASE_RPC_NAMES`: twelve for artifacts, bodies, shares
-  and comments, twelve for grants, documents and the schema version), all `SECURITY INVOKER` with an empty
-  `search_path`, each doing one thing the ports need. None takes SQL text. Four helpers live in the private
+- narrow `public.artifactkit_*` functions for artifact storage, capabilities and the activity cursor (see `SUPABASE_CORE_RPC_NAMES`), all `SECURITY INVOKER` with an empty
+  `search_path`, each doing one thing the ports need. None takes SQL text. Internal helpers live in the private
   `artifactkit` schema and are not callable by API roles;
 - explicit `revoke ... from public, anon, authenticated` and `grant execute ... to service_role` on every
   function, and `grant ... to service_role` on the tables.
@@ -88,3 +87,16 @@ See [collaboration.md](collaboration.md). These tables and RPCs keep the same se
 collaboration migration adds `artifact_state`, `artifact_access` and `artifact_lead` (11 tables in all once the
 analytics `artifact_view` is applied) and the RPCs `artifactkit_state`, `artifactkit_access` and
 `artifactkit_leads`; analytics adds `artifactkit_record_view` and `artifactkit_analytics`.
+
+## Upgrade an existing runtime v2 installation to live updates
+
+Back up the artifact schema and data first. Apply `SUPABASE_EVENT_SCHEMA_SQL` from
+`@artifactkitdev/core/adapters/supabase` to add the private activity table and three service-role
+RPCs. After those definitions succeed, replace `public.artifactkit_schema_version()` with a
+`security invoker`, `stable` SQL function returning `3` (empty search path), retaining its
+service-role-only execution grants. Notify PostgREST with `notify pgrst, 'reload schema'`.
+Run these steps in one transaction so schema version 3 never advertises incomplete event support.
+
+This upgrade preserves existing artifact, runtime, collaboration, analytics and upload-ticket
+tables and their data. Do not rerun a host's historical base migration over newer runtime RPCs.
+Fresh installations can continue to use `SUPABASE_SCHEMA_SQL`, which includes these definitions.

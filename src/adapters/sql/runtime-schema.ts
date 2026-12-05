@@ -56,6 +56,7 @@ export const SUPABASE_DIALECT: SqlDialect = {
  * schema would silently drop (the runtime declaration on an artifact).
  */
 export const RUNTIME_SCHEMA_VERSION = 2;
+export const SUPABASE_EVENT_SCHEMA_VERSION = 3;
 
 interface Entry {
   readonly name: string;
@@ -220,7 +221,7 @@ const entries = (d: SqlDialect): Entry[] => {
       returns: 'integer',
       language: 'sql',
       volatility: 'stable',
-      body: () => `  select ${RUNTIME_SCHEMA_VERSION}`,
+      body: () => `  select ${d === SUPABASE_DIALECT ? SUPABASE_EVENT_SCHEMA_VERSION : RUNTIME_SCHEMA_VERSION}`,
     },
 
     /* grants */

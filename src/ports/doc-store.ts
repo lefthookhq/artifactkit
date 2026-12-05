@@ -10,6 +10,7 @@
  */
 
 import type { StoredDoc } from '../domain/db/document.ts';
+import type { MutationOptions, MutationStore } from './index.ts';
 import type { Query } from '../domain/db/query.ts';
 
 export interface DocStoreCapabilities {
@@ -27,7 +28,7 @@ export type DocWrite =
   | { readonly op: 'put'; readonly doc: StoredDoc; readonly expectVersion?: number | null }
   | { readonly op: 'remove'; readonly path: string; readonly expectVersion?: number };
 
-export interface DocStore {
+export interface DocStore extends MutationStore {
   readonly capabilities: DocStoreCapabilities;
   get(artifactId: string, path: string): Promise<StoredDoc | null>;
   /**
@@ -35,8 +36,8 @@ export interface DocStore {
    * "only if absent". Returns false when the condition lost. A store without atomic conditional
    * writes throws `unsupported` rather than ignoring the condition.
    */
-  put(artifactId: string, doc: StoredDoc, options?: { readonly expectVersion?: number | null }): Promise<boolean>;
-  remove(artifactId: string, path: string, options?: { readonly expectVersion?: number }): Promise<boolean>;
+  put(artifactId: string, doc: StoredDoc, options?: MutationOptions & { readonly expectVersion?: number | null }): Promise<boolean>;
+  remove(artifactId: string, path: string, options?: MutationOptions & { readonly expectVersion?: number }): Promise<boolean>;
   /** Every document directly in one collection, in no particular order. */
   list(artifactId: string, collectionPath: string): Promise<StoredDoc[]>;
   /**
@@ -54,7 +55,7 @@ export interface DocStore {
    */
   query?(artifactId: string, collectionPath: string, query: Query): Promise<StoredDoc[]>;
   /** Present when the store can apply several writes in one step; see `atomicBatch`. */
-  batch?(artifactId: string, writes: readonly DocWrite[]): Promise<boolean>;
+  batch?(artifactId: string, writes: readonly DocWrite[], options?: MutationOptions): Promise<boolean>;
   /** Optional: how many documents sit directly in one collection, without reading them. */
   countIn?(artifactId: string, collectionPath: string): Promise<number>;
   /** Total documents in this artifact's database, for the database-wide cap. */
