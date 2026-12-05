@@ -43,6 +43,13 @@ textarea{width:100%;resize:vertical;min-height:54px;max-height:160px;padding:7px
 .shortcuts kbd{font:inherit;font-size:10.5px;padding:1px 4px;border:1px solid var(--ak-comment-line);border-radius:4px;background:color-mix(in srgb,var(--ak-comment-ink) 4%,var(--ak-comment-paper))}
 .shortcuts span{color:var(--ak-comment-muted);margin-right:5px;overflow:hidden;text-overflow:ellipsis}
 .target{display:flex;gap:6px;align-items:center;margin-bottom:6px;font-size:12px}.target span{overflow-wrap:anywhere;flex:1}
+.pop{position:fixed;z-index:1002;display:flex;flex-direction:column;gap:6px;padding:8px;border:1px solid var(--ak-comment-line);border-radius:10px;background:color-mix(in srgb,var(--ak-comment-paper) 92%,transparent);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);box-shadow:0 10px 30px rgba(20,20,30,.22)}
+.pop-target{margin:0;font-size:11px;color:var(--ak-comment-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pop textarea{min-height:84px;max-height:40vh;border:0;background:transparent;padding:2px;font-size:13.5px;line-height:1.45;resize:vertical}
+.pop textarea:focus-visible{outline:none}
+.pop-row{display:flex;justify-content:flex-end;gap:6px}
+.pop .submit{background:var(--ak-comment-ink);color:var(--ak-comment-paper);border-color:transparent;padding:4px 14px}
+.pop .submit:hover{background:var(--ak-comment-accent)}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}
 ::selection{background:#f7c3d7;color:#32132d}
 @media(max-width:600px){
