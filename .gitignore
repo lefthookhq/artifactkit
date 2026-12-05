@@ -9,3 +9,5 @@ release-plan.json
 
 .impeccable/review/
 .presentation-output/
+
+/src/mcp/review-app.generated.ts

@@ -1,5 +1,49 @@
 # @artifactkitdev/core
 
+## 0.3.0
+
+### Minor Changes
+
+- 2e128ee: Compact comment chrome and keyboard shortcuts: the panel is a small floating card instead of a
+  full-height sidebar, `c` starts element selection, `m` comments on the whole page, and Esc cancels.
+  The shortcut hints sit in the panel footer. The picker already switched the cursor to a crosshair;
+  that behaviour is unchanged and now documented next to the shortcuts.
+- 2e128ee: Add `@artifactkitdev/core/adapters/http`: `createHttpCommentStore`, a `CommentStore` that keeps
+  comment threads in a deployment which owns Postgres, over the documented comment routes
+  (`GET/POST /api/artifacts/:id/comments`, `POST /api/comments/:threadId/replies`,
+  `PATCH /api/comments/:threadId`). `putThread` is expressed as create/reply/PATCH rather than an
+  upsert, so it is not atomic; see `docs/http-comment-store.md`.
+- bc01934: Inline comment composer: picking an element opens a thin, translucent box next to it, almost all
+  textarea, instead of putting the composer in the corner panel. The picker now reports the element's
+  viewport rectangle (optional field, older hosts unaffected), and `commentInline(anchor, rect)` lets a
+  host that draws its own picker open the same composer.
+- 218e47f: Add owner-scoped MCP tools for previewing artifact versions, reading anchored comments, posting replies and polling event history. Ship a mountable MCP App review panel and an agent skill for the same workflow.
+
+## 0.2.3
+
+### Patch Changes
+
+- 877b117: Prepare the first public npm prerelease of ArtifactKit, including the capability runtime, durable Supabase upload tickets, adapters, browser bridges, and CLI.
+- c84c3c1: Prepare a follow-up preview to verify the protected GitHub Actions release workflow and npm provenance after the initial local bootstrap publication. Runtime behavior is unchanged.
+
+## 0.2.3-next.1
+
+### Patch Changes
+
+- Prepare a follow-up preview to verify the protected GitHub Actions release workflow and npm provenance after the initial local bootstrap publication. Runtime behavior is unchanged.
+
+## 0.2.3-next.0
+
+### Patch Changes
+
+- Prepare the first public npm prerelease of ArtifactKit, including the capability runtime, durable Supabase upload tickets, adapters, browser bridges, and CLI.
+
+## 0.2.2
+
+### Patch Changes
+
+- 89ae769: Add a shared upload-ticket ledger to the Postgres and Supabase adapters (`adapter.tickets`). One-time upload tickets now work on serverless and multi-instance hosts: `take` is a single atomic `DELETE ... RETURNING`, `put` admits one mint at a time and sweeps expired rows without a cron. Additive migration: `UPLOAD_TICKET_SCHEMA_SQL` (Postgres) and `SUPABASE_UPLOAD_TICKETS_SCHEMA_SQL` (Supabase, new `artifactkit_upload_ticket` RPC, RLS on); `artifactkit_schema_version()` is unchanged.
+
 ## 0.2.1
 
 ### Patch Changes

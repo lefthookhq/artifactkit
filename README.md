@@ -67,7 +67,7 @@ can see an `import` crossing that boundary the other way, it is a bug.
 | `ArtifactStore` | metadata + share index, with capabilities | memory, fs, Cloudflare KV, Postgres, Supabase |
 | `GrantStore`, `DocStore` | grants and the `db` capability's documents (ADR 0007; [native stores](docs/native-stores.md)) | memory, fs, KV (docs, state-backed), Postgres, Supabase |
 | `BodyStore` | version bodies, keyed `<id>/<version>` | memory, fs, KV, Postgres, Supabase |
-| `CommentStore` | threads and comments | memory, fs, KV, Postgres, Supabase |
+| `CommentStore` | threads and comments | memory, fs, KV, Postgres, Supabase, HTTP (another deployment's REST API) |
 | `Clock`, `IdSource` | time and ids, injectable | node runtime |
 | `TokenSigner` | sign/verify a view token | HMAC (swap for KMS) |
 | `EventSink` | `artifact.published` / `updated` / `shared` / `unshared` | console, collecting (tests) |
@@ -82,6 +82,35 @@ suite runs against it when `ARTIFACTKIT_PG_URL` is set:
 docker run -d --name artifactkit-pg -e POSTGRES_PASSWORD=artifactkit -p 55444:5432 postgres:16-alpine
 ARTIFACTKIT_PG_URL=postgres://postgres:artifactkit@127.0.0.1:55444/postgres npm test
 ```
+
+### Comments when another app owns the database
+
+`artifactkit/adapters/http` is a `CommentStore` that keeps threads in a deployment which already
+owns Postgres, over that deployment's documented REST routes. Use it when the process you are
+wiring has no database of its own (an MCP server, a CLI, a worker) but the app next to it does:
+
+```ts
+import { createHttpCommentStore } from '@artifactkitdev/core/adapters/http';
+
+const comments = createHttpCommentStore({
+  baseUrl: 'https://artifacts.example.com',
+  headers: { authorization: `Bearer ${process.env.ARTIFACTKIT_TOKEN}` },
+});
+```
+
+It speaks exactly four routes: `GET /api/artifacts/:id/comments` (optionally `?anchors=[…]`),
+`POST /api/artifacts/:id/comments`, `POST /api/comments/:threadId/replies` and
+`PATCH /api/comments/:threadId`. The list route answers `ThreadView` objects; the adapter unwraps
+`thread` and returns `ThreadState[]`. Headers are the only credentials it sends — it never invents
+a token — and any non-2xx throws with the status and the server's text, so a bad token never looks
+like "no comments".
+
+`putThread` is a reproduction, not an upsert: an unknown thread is opened with its first comment,
+missing comments are posted as replies in order, and a status change is a PATCH. It is **not
+atomic**: the core calls `putThread` with the full new state, so two concurrent writers can both
+append the same reply and the app will store both. The owning app assigns thread ids and comment
+authors from the authenticated principal, not from the local `ThreadState`. See
+[`docs/http-comment-store.md`](docs/http-comment-store.md) for the full caveats.
 
 ### Behavioural differences are declared
 
@@ -216,9 +245,10 @@ failures. Delivery is a port: `createInProcessSender()` by default,
 
 ## MCP
 
-Seven tools over the same use cases: `artifact_publish`, `artifact_update`, `artifact_get`,
-`artifact_list`, `artifact_share`, `artifact_unshare`, `artifact_delete` (plus `artifact_upload_url`, see Upload tickets above). Mount them on the official
-SDK or roll them into an MCP server you already run:
+Publish, list, version, and share artifacts from an MCP client. Open a private inline preview with
+comments and replies in an MCP Apps client, or use the review tools in a text client. Mount the tools
+on the official SDK or include them in an MCP server you already run.
+See the [review tools and hosting guide](docs/hosting.md#artifact-review).
 
 ```ts
 registerArtifactTools(server, deps, { auth: delegatedAuth(), baseUrl: 'https://artifactkit.dev' });

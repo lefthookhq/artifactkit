@@ -14,11 +14,14 @@ import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts
 import type { DeclaredCapabilities } from '../../domain/capability/registry.ts';
 import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
 import { conflict } from '../../domain/errors.ts';
-import type { ArtifactStore, BodyStore, CommentStore, DocStore, GrantStore, StateStore } from '../../ports/index.ts';
+import type { ArtifactStore, BodyStore, CommentStore, DocStore, GrantStore, StateStore, UploadTicketLedger } from '../../ports/index.ts';
 import { POSTGRES_DIALECT, runtimeSchemaSql } from '../sql/runtime-schema.ts';
 import { createRpcDocStore, createRpcGrantStore, type RpcCall, type RpcDocStoreOptions } from '../sql/rpc-stores.ts';
 import { STATE_SCHEMA_SQL, createPostgresStateStore } from './state.ts';
 import { EVENTS_SCHEMA_SQL, createPostgresEventLog } from './events.ts';
+import { UPLOAD_TICKET_SCHEMA_SQL, createPostgresTicketLedger } from './tickets.ts';
+
+export { UPLOAD_TICKET_SCHEMA_SQL } from './tickets.ts';
 
 export interface PgResult {
   readonly rows: Record<string, unknown>[];
@@ -38,6 +41,8 @@ export interface PgAdapter {
   readonly grants: GrantStore;
   /** The `db` capability's documents, with native queries and atomic batches (ADR 0007). */
   readonly docs: DocStore;
+  /** One-time upload tickets (ADR 0007 section 8): shared across instances, `take` is one atomic delete. */
+  readonly tickets: UploadTicketLedger;
   /** Run once at boot (idempotent). Exported as a string so deployments can paste it into a migration. */
   readonly schema: string;
 }
@@ -341,7 +346,8 @@ export function createPostgresAdapter(rawPool: PgLike, options: RpcDocStoreOptio
     events,
     grants: createRpcGrantStore(callFunction(pool)),
     docs: createRpcDocStore(callFunction(pool), options),
-    schema: `${SCHEMA_SQL}\n${STATE_SCHEMA_SQL}\n${EVENTS_SCHEMA_SQL}\n${RUNTIME_SCHEMA_SQL}`,
+    tickets: createPostgresTicketLedger(pool),
+    schema: `${SCHEMA_SQL}\n${STATE_SCHEMA_SQL}\n${EVENTS_SCHEMA_SQL}\n${RUNTIME_SCHEMA_SQL}\n${UPLOAD_TICKET_SCHEMA_SQL}`,
   };
 }
 
