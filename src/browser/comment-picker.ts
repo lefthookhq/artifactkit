@@ -71,7 +71,9 @@ export const COMMENT_PICKER_SCRIPT = String.raw`(() => {
     const entry = [...targets.entries()].find(([,target]) => target === el);
     if (!entry) return;
     const anchor = anchors.find(a => a.id === entry[0]);
-    setMode(false); send({type:'selected', anchor});
+    const box = el.getBoundingClientRect();
+    const rect = { x: box.left, y: box.top, width: box.width, height: box.height };
+    setMode(false); send({type:'selected', anchor, rect});
   };
   const move = event => { if (mode) draw(event.target); };
   const click = event => { if (!mode) return; event.preventDefault(); event.stopImmediatePropagation(); pick(event.target); };
