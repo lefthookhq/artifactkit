@@ -25,7 +25,8 @@ import { collectionSegments, docSegments, joinPath, parseSegments } from '../dom
 import { EMPTY_QUERY, parseQuery, runQuery, type Cursor, type Query } from '../domain/db/query.ts';
 import { accessFor, resolveMe, type DbRule } from '../domain/db/rules.ts';
 import { DomainError, conflict, invalid, quotaExceeded, resourceExhausted } from '../domain/errors.ts';
-import type { ArtifactId } from '../domain/artifact/artifact.ts';
+import { commitMutation } from './events.ts';
+import type { ArtifactEvent, ArtifactId } from '../domain/artifact/artifact.ts';
 import type { Level } from '../domain/level/level.ts';
 import type { Clock, DocStore, DocWrite, EventSink, Lock } from '../ports/index.ts';
 
@@ -139,19 +140,13 @@ export function createDbService(deps: DbDeps): DbService {
 
   const missing = (path: string): DocView => ({ id: path.slice(path.lastIndexOf('/') + 1), path, exists: false });
 
-  const announce = async (actor: DbActor, path: string, version: number, deleted = false) => {
-    if (!deps.events) return;
-    await deps.events.publish([
-      {
-        type: 'artifact.data.changed',
-        id: actor.artifactId as ArtifactId,
-        path,
-        version,
-        ...(deleted ? { deleted: true } : {}),
-        by: actor.principalId ?? 'anonymous',
-      },
-    ]);
-  };
+  const change = (actor: DbActor, path: string, version: number): ArtifactEvent => ({
+    type: 'artifact.data.changed',
+    id: actor.artifactId as ArtifactId,
+    path, version,
+    ...(version === 0 ? { deleted: true } : {}),
+    by: actor.principalId ?? 'anonymous',
+  });
 
   const denyWrite = (path: string): never => {
     // The same refusal whether the path is someone else's private subtree or simply above this viewer's level.
@@ -224,7 +219,8 @@ export function createDbService(deps: DbDeps): DbService {
     // Store without compare-and-set: under the lock the check in `next` already held; without one the
     // caller asked for a pin, so hand it to the store, which says `unsupported` rather than ignoring it.
     const options = atomic || (pinned && !deps.lock) ? { expectVersion: expect } : {};
-    return deps.docs.put(actor.artifactId, doc, options);
+    return commitMutation(deps.docs, deps.events, [change(actor, doc.path, doc.version)], (batch) =>
+      deps.docs.put(actor.artifactId, doc, { ...options, ...batch }));
   };
 
   const staleConflict = async (actor: DbActor, path: string, expected: number | null): Promise<never> => {
@@ -251,7 +247,6 @@ export function createDbService(deps: DbDeps): DbService {
         const doc = next(actor, target.path, current, build(current), pinned);
         const expect = pinned !== undefined ? pinned : (current?.version ?? null);
         if (await commit(actor, doc, expect, current === null, pinned !== undefined)) {
-          await announce(actor, doc.path, doc.version);
           return { path: target.path, version: doc.version };
         }
         if (pinned !== undefined) return staleConflict(actor, target.path, pinned);
@@ -331,7 +326,8 @@ export function createDbService(deps: DbDeps): DbService {
       if (!target.access.write) denyWrite(target.path);
       const pin = options?.ifVersion;
       const removed = await serialised(actor.artifactId, async () => {
-        const gone = await deps.docs.remove(actor.artifactId, target.path, pin === undefined ? {} : { expectVersion: pin });
+        const gone = await commitMutation(deps.docs, deps.events, [change(actor, target.path, 0)], (batch) =>
+          deps.docs.remove(actor.artifactId, target.path, { ...batch, ...(pin === undefined ? {} : { expectVersion: pin }) }));
         if (pin !== undefined && !gone) {
           const current = await deps.docs.get(actor.artifactId, target.path);
           if (current) {
@@ -344,7 +340,6 @@ export function createDbService(deps: DbDeps): DbService {
         }
         return gone;
       });
-      if (removed) await announce(actor, target.path, 0, true);
       return { path: target.path, deleted: removed };
     },
 
@@ -455,7 +450,10 @@ export function createDbService(deps: DbDeps): DbService {
 
         let applied = 0;
         if (deps.docs.batch && deps.docs.capabilities.atomicBatch) {
-          const ok = await deps.docs.batch(actor.artifactId, planned.map((p) => p.write));
+          const batch = deps.docs.batch.bind(deps.docs);
+          const changes = planned.map((step) => change(actor, step.path, step.version ?? 0));
+          const ok = await commitMutation(deps.docs, deps.events, changes, (options) =>
+            batch(actor.artifactId, planned.map((p) => p.write), options));
           // Nothing was written, so re-planning against fresh reads is safe: a pinned op that really lost
           // fails the plan with its own conflict, an unpinned one simply merges into the winner.
           if (!ok) return RETRY;
@@ -464,16 +462,18 @@ export function createDbService(deps: DbDeps): DbService {
           // Not atomic on this store, and the result says so: how many landed before the failure.
           for (const step of planned) {
             try {
-              if (step.write.op === 'put') {
-                const ok = await deps.docs.put(actor.artifactId, step.write.doc, step.write.expectVersion === undefined ? {} : { expectVersion: step.write.expectVersion });
-                if (!ok) {
-                  if (applied === 0) return RETRY;
-                  throw conflict('A document in this batch changed while it was being applied', { path: step.path });
-                }
-              } else {
-                const removed = await deps.docs.remove(actor.artifactId, step.write.path, step.write.expectVersion === undefined ? {} : { expectVersion: step.write.expectVersion });
-                // Unconditional: already gone is the outcome asked for. Conditional: false means it moved on.
-                if (!removed && step.write.expectVersion !== undefined) throw conflict('A document in this batch changed while it was being applied', { path: step.path });
+              const { write } = step;
+              const changed = await commitMutation(deps.docs, deps.events, [change(actor, step.path, step.version ?? 0)], async (batch) => {
+                const committed = write.op === 'put'
+                  ? await deps.docs.put(actor.artifactId, write.doc, { ...batch, ...(write.expectVersion !== undefined && { expectVersion: write.expectVersion }) })
+                  : await deps.docs.remove(actor.artifactId, write.path, { ...batch, ...(write.expectVersion !== undefined && { expectVersion: write.expectVersion }) });
+                // An unconditional delete already achieved its requested result if the document vanished.
+                if (committed || (write.op === 'remove' && write.expectVersion === undefined)) applied += 1;
+                return committed;
+              });
+              if (!changed && (write.op === 'put' || write.expectVersion !== undefined)) {
+                if (write.op === 'put' && applied === 0) return RETRY;
+                throw conflict('A document in this batch changed while it was being applied', { path: step.path });
               }
             } catch (error) {
               throw withDetail(error, {
@@ -482,10 +482,8 @@ export function createDbService(deps: DbDeps): DbService {
                 note: 'This store applies a batch in order and cannot roll back; the first `applied` operations are in place',
               });
             }
-            applied += 1;
           }
         }
-        for (const step of planned) await announce(actor, step.path, step.version ?? 0, step.version === null);
         return { applied, results: planned.map((p) => ({ path: p.path, version: p.version })) };
       };
 
@@ -523,7 +521,6 @@ export function createDbService(deps: DbDeps): DbService {
           const l = now2?.data[LEASE_FIELD] as { expiresAt?: string } | undefined;
           return { acquired: false, ...(l?.expiresAt ? { expiresAt: l.expiresAt } : {}) };
         }
-        await announce(actor, doc.path, doc.version);
         return { acquired: true, version: doc.version, expiresAt, holder: options.holder };
       });
     },

@@ -6,7 +6,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDbProvider } from '../src/browser/providers/db.ts';
-import type { ActivityRecord, ActivityWatcher } from '../src/browser/providers/activity.ts';
+import { ActivityPollError, createActivityWatcher, type ActivityRecord, type ActivityWatcher } from '../src/browser/providers/activity.ts';
 import type { SubscriptionSink } from '../src/browser/host.ts';
 
 function harness() {
@@ -59,4 +59,24 @@ describe('db provider watches', () => {
       stopQuery();
     }
   });
+});
+
+
+it('ends the snapshot once on revocation and drops a read already in flight', async () => {
+  let finishRead!: (doc: unknown) => void;
+  const read = new Promise(resolve => { finishRead = resolve; });
+  const activity = createActivityWatcher({
+    fetchEvents: async () => { throw new ActivityPollError(403, 'forbidden', 'Access withdrawn'); },
+  });
+  const provider = createDbProvider({ call: () => read }, activity);
+  const delivered: unknown[] = [];
+  const stop = await provider.subscribe!('watchDoc', { path: 'notes/a' }, {
+    data: doc => delivered.push(doc), error: error => delivered.push(error.code), end: () => {},
+  });
+  await activity.tick();
+  finishRead({ data: 'stale response' });
+  await read;
+  await activity.tick();
+  assert.deepEqual(delivered, ['revoked']);
+  stop();
 });

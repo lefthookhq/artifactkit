@@ -29,7 +29,25 @@ export interface StoreCapabilities {
   readonly keepsRuntimeDeclaration?: boolean;
 }
 
-export interface ArtifactStore {
+/** A store with a transactional outbox accepts domain events on the same write as the mutation. */
+export interface MutationStore {
+  mutationLog?(): Promise<EventLog | undefined>;
+}
+export interface MutationOptions {
+  readonly events?: readonly ArtifactEvent[];
+}
+
+export interface ArtifactWriteOptions extends MutationOptions {
+  readonly expectVersion?: number | null;
+  /** Protect against an intervening share rotation, which does not bump the artifact version. */
+  readonly expectShareToken?: string | null;
+}
+
+export interface ArtifactStore extends MutationStore {
+  /** When true, the metadata commit also updates the share lookup in the same transaction. */
+  managesShareIndex?(): Promise<boolean>;
+  /** Stock adapters with a separate, post-commit activity log expose it to host composition. */
+  readonly defaultEventLog?: EventLog;
   readonly capabilities: StoreCapabilities;
   get(id: ArtifactId): Promise<ArtifactMeta | null>;
   /**
@@ -37,7 +55,7 @@ export interface ArtifactStore {
    * with `atomicConditionalWrite` honour it atomically; the others check and then write, and the
    * caller relies on the optional lock port for in-process serialisation.
    */
-  put(meta: ArtifactMeta, options?: { readonly expectVersion?: number | null }): Promise<void>;
+  put(meta: ArtifactMeta, options?: ArtifactWriteOptions): Promise<void>;
   /**
    * Optional atomic metadata + body commit. The body bundle belongs to this operation, avoiding
    * shared staging buffers when concurrent writers use one adapter instance. Adapters without this
@@ -46,7 +64,7 @@ export interface ArtifactStore {
   putWithBodies?(
     meta: ArtifactMeta,
     bodies: readonly { readonly key: string; readonly html: string }[],
-    options?: { readonly expectVersion?: number | null },
+    options?: ArtifactWriteOptions,
   ): Promise<void>;
   remove(id: ArtifactId): Promise<void>;
   list(owner: string, options?: { readonly limit?: number }): Promise<ArtifactMeta[]>;
@@ -70,7 +88,7 @@ export interface BodyStore {
  * throw `unsupported` rather than pretend, so the caller can decide (the memory and Postgres stores
  * do it; Cloudflare KV cannot).
  */
-export interface StateStore {
+export interface StateStore extends MutationStore {
   removeArtifact?(artifactId: ArtifactId): Promise<number>;
   get(artifactId: ArtifactId, scope: string, key: string): Promise<StateEntry | null>;
   /**
@@ -79,26 +97,26 @@ export interface StateStore {
    * caller must hand back the returned entry, never a later `get`, which may already be someone
    * else's write.
    */
-  put(entry: StateEntry): Promise<StateEntry>;
+  put(entry: StateEntry, options?: MutationOptions): Promise<StateEntry>;
   /**
    * CAS on `rev`. `expectRev: null` means "only if absent". False when it lost. On a win the stored
    * entry is the argument as given, so the caller supplies `rev: expectRev + 1` (or 1) itself.
    */
-  putIfRev(entry: StateEntry, expectRev: number | null): Promise<boolean>;
-  remove(artifactId: ArtifactId, scope: string, key: string): Promise<boolean>;
+  putIfRev(entry: StateEntry, expectRev: number | null, options?: MutationOptions): Promise<boolean>;
+  remove(artifactId: ArtifactId, scope: string, key: string, options?: MutationOptions): Promise<boolean>;
   list(artifactId: ArtifactId, scope: string, prefix: string): Promise<StateSummary[]>;
   /** Bytes held by every scope of one artifact, for the quota check. */
   usage(artifactId: ArtifactId): Promise<number>;
 }
 
-export interface CommentStore {
+export interface CommentStore extends MutationStore {
   listThreads(artifactId: string): Promise<ThreadState[]>;
   getThread(id: ThreadId): Promise<ThreadState | null>;
-  putThread(state: ThreadState): Promise<void>;
+  putThread(state: ThreadState, options?: MutationOptions): Promise<void>;
 }
 
 export interface EventSink {
-  publish(events: readonly ArtifactEvent[]): Promise<void>;
+  publish(events: readonly ArtifactEvent[], recordedIn?: EventLog): Promise<void>;
 }
 
 /**
@@ -107,6 +125,8 @@ export interface EventSink {
  * hand; the sequence itself is global so one cursor can span artifacts.
  */
 export interface EventLog {
+  /** Whether the backing schema supports an activity cursor. */
+  available?(): Promise<boolean>;
   append(records: readonly NewEventRecord[]): Promise<number[]>;
   since(artifactId: string, after: number, limit: number): Promise<EventRecord[]>;
   /** Global read across artifacts, which is what a webhook drain needs: one cursor, many artifacts. */

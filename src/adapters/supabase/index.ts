@@ -14,7 +14,7 @@
  * writes can safely share one adapter instance. The legacy low-level bodies.put + store.put
  * protocol is retained for sequential callers only; buffered bodies are never returned by reads.
  * State, access settings, leads and analytics are opt-in through the additive collaboration and analytics
- * migrations (exact operator order: docs/native-stores.md). Event logs are not included.
+ * migrations (exact operator order: docs/native-stores.md). The base migration includes the durable activity cursor.
  *
  * ADR 0007: `grants` and `docs` are the native GrantStore and DocStore over the same kind of RPC, and
  * the artifact store keeps the runtime declaration (`capabilities`, `contract`). The first write that
@@ -27,8 +27,9 @@ import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
 import type { DeclaredCapabilities } from '../../domain/capability/registry.ts';
 import { conflict, quotaExceeded, unsupported } from '../../domain/errors.ts';
 import type { StateEntry } from '../../domain/state/state.ts';
-import type { AccessStore, AnalyticsStore, ArtifactStore, BodyStore, CommentStore, DocStore, GrantStore, LeadStore, StateStore, UploadTicketLedger } from '../../ports/index.ts';
-import { RUNTIME_SCHEMA_VERSION } from '../sql/runtime-schema.ts';
+import type { AccessStore, AnalyticsStore, ArtifactStore, ArtifactWriteOptions, BodyStore, CommentStore, DocStore, GrantStore, LeadStore, MutationOptions, StateStore, UploadTicketLedger } from '../../ports/index.ts';
+import { createSupabaseEventLog, type SupabaseActivity } from './events.ts';
+import { RUNTIME_SCHEMA_VERSION, SUPABASE_EVENT_SCHEMA_VERSION } from '../sql/runtime-schema.ts';
 import { createRpcDocStore, createRpcGrantStore, type RpcDocStoreOptions } from '../sql/rpc-stores.ts';
 import { SUPABASE_ANALYTICS_SCHEMA_SQL } from './analytics-schema.ts';
 export { SUPABASE_ANALYTICS_SCHEMA_SQL } from './analytics-schema.ts';
@@ -36,6 +37,8 @@ import { SUPABASE_COLLABORATION_SCHEMA_SQL } from './collaboration-schema.ts';
 export { SUPABASE_COLLABORATION_SCHEMA_SQL } from './collaboration-schema.ts';
 import { SUPABASE_UPLOAD_TICKETS_SCHEMA_SQL } from './tickets-schema.ts';
 export { SUPABASE_UPLOAD_TICKETS_SCHEMA_SQL } from './tickets-schema.ts';
+/** Additive event table/RPC definitions for hosts upgrading an existing schema. */
+export { SUPABASE_EVENT_SCHEMA_SQL, SUPABASE_EVENT_RPC_NAMES } from './events.ts';
 import { SUPABASE_SCHEMA_SQL } from './schema.ts';
 
 export { SUPABASE_SCHEMA_SQL, SUPABASE_RPC_NAMES, SUPABASE_CORE_RPC_NAMES } from './schema.ts';
@@ -55,6 +58,8 @@ export interface SupabaseLike {
 export interface SupabaseAdapter {
   readonly store: ArtifactStore;
   readonly bodies: BodyStore;
+  /** Durable activity shared by every service instance in this project. */
+  readonly events: SupabaseActivity;
   readonly comments: CommentStore;
   /** Who besides the owner may use an artifact (ADR 0007). */
   readonly grants: GrantStore;
@@ -69,6 +74,10 @@ export interface SupabaseAdapter {
   /** The idempotent migration: paste into a migration or the SQL editor. */
   readonly schema: string;
 }
+
+// One RPC client represents one project. Reusing it across request-local adapter objects must
+// preserve outbox identity when a longer-lived event service receives a committed batch.
+const projectLogs = new WeakMap<SupabaseLike, SupabaseActivity>();
 
 const iso = (value: unknown): string => new Date(value as string | Date).toISOString();
 
@@ -90,33 +99,42 @@ export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStore
   /** Bodies written by this request, not yet flushed with their metadata. */
   const pending = new Map<string, string>();
 
-  /** Resolves once the installed schema is new enough to keep a runtime declaration; a failure is not cached. */
-  let declarationReady: Promise<void> | undefined;
-  const requireDeclarationSchema = (): Promise<void> => {
-    declarationReady ??= (async () => {
-      let version = 0;
-      try {
-        version = Number(await rpc<number | null>('artifactkit_schema_version', {}));
-      } catch {
-        // the function does not exist: a schema from before ADR 0007
+  let versionCheck: Promise<number> | undefined;
+  function installedVersion(): Promise<number> {
+    versionCheck ??= (async () => {
+      const { data, error } = await client.rpc('artifactkit_schema_version');
+      if (error?.code === '42883' || error?.code === 'PGRST202') {
+        versionCheck = undefined;
+        return 0;
       }
-      if (!(version >= RUNTIME_SCHEMA_VERSION)) {
-        throw unsupported(
-          'This project\'s artifactkit schema is older than the adapter: it would drop the page\'s runtime capabilities. ' +
-            'Run SUPABASE_SCHEMA_SQL (idempotent) with a privileged connection, then retry.',
-          { installed: version, required: RUNTIME_SCHEMA_VERSION },
-        );
-      }
-    })().catch((error) => {
-      declarationReady = undefined;
-      throw error;
-    });
-    return declarationReady;
-  };
+      if (error) throw new Error(`Cannot check the artifactkit schema version: ${error.message}`);
+      const version = Number(data) || 0;
+      // Existing warm instances must discover a migration applied while they are serving.
+      if (version < SUPABASE_EVENT_SCHEMA_VERSION) versionCheck = undefined;
+      return version;
+    })().catch((error) => { versionCheck = undefined; throw error; });
+    return versionCheck;
+  }
+
+  async function requireDeclarationSchema() {
+    const version = await installedVersion();
+    if (version < RUNTIME_SCHEMA_VERSION) throw unsupported(
+      "This project's artifactkit schema would drop the page's runtime capabilities. Run SUPABASE_SCHEMA_SQL, then retry.",
+      { installed: version, required: RUNTIME_SCHEMA_VERSION },
+    );
+  }
+  const available = async () => (await installedVersion()) >= SUPABASE_EVENT_SCHEMA_VERSION;
+  const events = projectLogs.get(client) ?? createSupabaseEventLog(rpc, available);
+  projectLogs.set(client, events);
+  const mutationLog = async () => await available() ? events : undefined;
+  const mutate = <T>(fn: string, args: Record<string, unknown>, options?: MutationOptions): Promise<T> =>
+    options?.events?.length
+      ? rpc<T>('artifactkit_write_events', { p_write: fn, p_args: args, p_events: options.events })
+      : rpc<T>(fn, args);
 
   async function commit(
     meta: ArtifactMeta,
-    options: { readonly expectVersion?: number | null } | undefined,
+    options: ArtifactWriteOptions | undefined,
     staged: ReadonlyMap<string, string>,
   ): Promise<void> {
     const expect = options?.expectVersion;
@@ -144,7 +162,7 @@ export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStore
 
     let result: { ok: boolean; code?: string; currentVersion?: number };
     try {
-      result = await rpc<{ ok: boolean; code?: string; currentVersion?: number }>('artifactkit_put', {
+      result = await mutate<{ ok: boolean; code?: string; currentVersion?: number }>('artifactkit_put', {
         p_meta: {
           id: meta.id,
           title: meta.title,
@@ -161,7 +179,8 @@ export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStore
         p_mode: mode,
         p_expect_version: typeof expect === 'number' ? expect : null,
         p_versions: versions,
-      });
+        ...(options?.events?.length && options.expectShareToken !== undefined ? { p_expected_share_token: options.expectShareToken } : {}),
+      }, options);
     } finally {
       // Win or lose, these bodies are spent: a loser's buffered body must never be served or
       // flushed for the same id/version later.
@@ -180,6 +199,8 @@ export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStore
   }
 
   const store: ArtifactStore = {
+    mutationLog,
+    managesShareIndex: available,
     capabilities: { atomicConditionalWrite: true, consistentListings: true, transactionalBodies: true, keepsRuntimeDeclaration: true },
 
     async get(id) {
@@ -230,6 +251,7 @@ export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStore
   };
 
   const comments: CommentStore = {
+    mutationLog,
     async listThreads(artifactId) {
       const rows = await rpc<ThreadRow[] | null>('artifactkit_list_threads', { p_artifact_id: artifactId });
       return (rows ?? []).map(toThread);
@@ -238,8 +260,8 @@ export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStore
       const row = await rpc<ThreadRow | null>('artifactkit_get_thread', { p_id: id });
       return row ? toThread(row) : null;
     },
-    async putThread(state) {
-      await rpc('artifactkit_put_thread', {
+    async putThread(state, options) {
+      await mutate('artifactkit_put_thread', {
         p_thread: {
           id: state.id,
           artifact_id: state.artifactId,
@@ -257,20 +279,21 @@ export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStore
             created_at: c.createdAt,
           })),
         },
-      });
+      }, options);
     },
   };
 
-  const stateCall = <T>(op: string, id: string, scope = '', key = '', extra: Record<string, unknown> = {}) => rpc<T>('artifactkit_state', { p_op: op, p_id: id, p_scope: scope, p_key: key, ...extra });
+  const stateCall = <T>(op: string, id: string, scope = '', key = '', extra: Record<string, unknown> = {}, options?: MutationOptions) => mutate<T>('artifactkit_state', { p_op: op, p_id: id, p_scope: scope, p_key: key, ...extra }, options);
   const state: StateStore = {
+    mutationLog,
     get: (id, scope, key) => stateCall('get', id, scope, key),
     list: (id, scope, prefix) => stateCall('list', id, scope, prefix),
     usage: (id) => stateCall('usage', id),
-    remove: (id, scope, key) => stateCall('remove', id, scope, key),
+    remove: (id, scope, key, opts) => stateCall('remove', id, scope, key, {}, opts),
     removeArtifact: (id) => stateCall('removeArtifact', id),
-    put: (entry) => stateCall<StateEntry>('put', entry.artifactId, entry.scope, entry.key, { p_entry: entry }),
-    async putIfRev(entry, rev) {
-      return (await stateCall<StateEntry | false>('put', entry.artifactId, entry.scope, entry.key, { p_entry: entry, p_expect_rev: rev, p_conditional: true })) !== false;
+    put: (entry, opts) => stateCall<StateEntry>('put', entry.artifactId, entry.scope, entry.key, { p_entry: entry }, opts),
+    async putIfRev(entry, rev, opts) {
+      return (await stateCall<StateEntry | false>('put', entry.artifactId, entry.scope, entry.key, { p_entry: entry, p_expect_rev: rev, p_conditional: true }, opts)) !== false;
     },
   };
   const access: AccessStore = {
@@ -309,9 +332,10 @@ export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStore
   return {
     store,
     bodies,
+    events,
     comments,
     grants: createRpcGrantStore(rpc),
-    docs: createRpcDocStore(rpc, options),
+    docs: { ...createRpcDocStore(rpc, options, mutate), mutationLog },
     state,
     access,
     leads,

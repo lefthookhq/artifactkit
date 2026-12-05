@@ -16,6 +16,18 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea
+        env:
+          POSTGRES_PASSWORD: artifactkit-ci
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 15
     strategy:
       fail-fast: false
       matrix:
@@ -35,4 +47,8 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run typecheck
       - run: npm test
+      - name: Verify concurrent activity on PostgreSQL 16
+        env:
+          ARTIFACTKIT_PG_URL: postgres://postgres:artifactkit-ci@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
+        run: node --import tsx --test --test-name-pattern="Postgres readers cannot advance" tests/events.test.ts
       - run: npm run test:package

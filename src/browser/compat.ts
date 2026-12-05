@@ -144,7 +144,7 @@ function checked<T>(build: () => T): T {
   }
 }
 
-export function createDbNamespace(bridge: CapBridge) {
+export function createDbNamespace(bridge: CapBridge, live = false) {
   const call = async (op: string, args: Dict): Promise<unknown> => {
     try {
       return await bridge.call('db', op, args);
@@ -254,7 +254,7 @@ export function createDbNamespace(bridge: CapBridge) {
     };
   }
 
-  return Object.freeze({ doc: (path: string) => docRef(path), collection: (path: string) => collectionRef(path) });
+  return Object.freeze({ live, doc: (path: string) => docRef(path), collection: (path: string) => collectionRef(path) });
 }
 
 function structuredCloneJson<T>(value: T): T {
@@ -489,8 +489,8 @@ export function installClaudeCompat(options: ClaudeCompatOptions = {}): ClaudeCo
   const bridge = options.bridge ?? installCapabilityBridge(options);
   const target = view as unknown as Record<string, unknown>;
 
-  let manifest: Promise<readonly { name: string; config?: Dict }[]> | undefined;
-  const served = () => (manifest ??= bridge.call('runtime', 'manifest').then((list) => (Array.isArray(list) ? (list as { name: string }[]) : []), () => []));
+  let manifest: Promise<readonly { name: string; config?: Dict; live?: boolean }[]> | undefined;
+  const served = () => (manifest ??= bridge.call('runtime', 'manifest').then((list) => (Array.isArray(list) ? (list as { name: string; live?: boolean }[]) : []), () => []));
 
   const memo = new Map<string, Promise<object | null>>();
   const use = (name: string): Promise<object | null> => {
@@ -502,7 +502,7 @@ export function installClaudeCompat(options: ClaudeCompatOptions = {}): ClaudeCo
     const pending = served().then(async (list) => {
       const entry = list.find((e) => e.name === descriptor.name);
       if (entry) {
-        const namespace = await factory(bridge);
+        const namespace = entry.name === 'db' ? createDbNamespace(bridge, entry.live === true) : await factory(bridge);
         if (namespace === null) memo.delete(descriptor.name);
         return namespace;
       }
