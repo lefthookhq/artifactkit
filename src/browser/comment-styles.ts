@@ -18,14 +18,14 @@ button.icon{display:inline-flex;align-items:center;justify-content:center;paddin
 .trigger:hover,.trigger:focus-visible{opacity:1}
 .trigger[aria-pressed=true]{color:var(--ak-comment-accent);border-color:var(--ak-comment-accent)}
 .badge:empty{display:none}.badge{font-size:11px;font-variant-numeric:tabular-nums;font-weight:600}
-.panel{position:fixed;right:14px;bottom:58px;width:min(var(--ak-comment-width),calc(100vw - 28px));max-height:min(68svh,520px);z-index:1001;background:var(--ak-comment-paper);border:1px solid var(--ak-comment-line);border-radius:12px;box-shadow:0 12px 40px rgba(20,20,30,.18);display:flex;flex-direction:column;overflow:hidden}
+.panel{position:fixed;right:14px;bottom:58px;width:min(var(--ak-comment-width),calc(100vw - 28px));max-height:min(460px,calc(100% - 80px));z-index:1001;background:var(--ak-comment-paper);border:1px solid var(--ak-comment-line);border-radius:12px;box-shadow:0 12px 40px rgba(20,20,30,.18);display:flex;flex-direction:column;overflow:hidden}
 .panel[hidden]{display:none}
 .header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 12px;border-bottom:1px solid var(--ak-comment-line)}
 h2{min-width:0;overflow-wrap:anywhere;font-size:13.5px;line-height:1.3;margin:0;font-weight:600}
 .tools{display:flex;gap:6px;padding:7px 12px;flex-wrap:wrap}.tools button{flex:1}
 .filter{display:flex;gap:6px;align-items:center;padding:0 12px 8px}
 .filter select{flex:1;min-height:28px;font-size:12px;background:transparent;border:1px solid var(--ak-comment-line);padding:3px 5px;border-radius:6px}
-.stream{overflow:auto;overscroll-behavior:contain;flex:1;padding:0 12px;min-height:44px;scrollbar-color:var(--ak-comment-line) transparent}
+.stream{overflow:auto;overscroll-behavior:contain;flex:0 1 auto;padding:0 12px;min-height:0;max-height:280px;scrollbar-color:var(--ak-comment-line) transparent}
 .thread{overflow-wrap:anywhere;padding:10px 0;border-top:1px solid var(--ak-comment-line)}
 .thread p{white-space:pre-wrap;overflow-wrap:anywhere;margin:2px 0 8px;font-size:13px}
 .thread strong{display:block;font-size:12px}
@@ -34,14 +34,14 @@ h2{min-width:0;overflow-wrap:anywhere;font-size:13.5px;line-height:1.3;margin:0;
 .actions{display:flex;gap:6px;flex-wrap:wrap}
 .composer{padding:8px 12px;border-top:1px solid var(--ak-comment-line)}
 label{display:block;margin-bottom:4px;font-size:12px}
-textarea{width:100%;resize:vertical;min-height:54px;max-height:20svh;padding:7px 8px;font-size:13px;background:var(--ak-comment-paper);border:1px solid var(--ak-comment-line);border-radius:6px;caret-color:var(--ak-comment-accent)}
+textarea{width:100%;resize:vertical;min-height:54px;max-height:160px;padding:7px 8px;font-size:13px;background:var(--ak-comment-paper);border:1px solid var(--ak-comment-line);border-radius:6px;caret-color:var(--ak-comment-accent)}
 .submit{background:var(--ak-comment-ink);color:var(--ak-comment-paper);margin-top:6px;min-height:30px}
 .submit:hover{background:var(--ak-comment-accent)}
 .error{overflow-wrap:anywhere;padding:4px 12px;color:#9a2525;font-size:12px}
 .hint{color:var(--ak-comment-muted);padding:8px 12px;font-size:12px}
-.shortcuts{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;padding:6px 12px;border-top:1px solid var(--ak-comment-line);font-size:11px}
+.shortcuts{display:flex;flex-wrap:nowrap;align-items:center;gap:4px;padding:5px 12px;border-top:1px solid var(--ak-comment-line);font-size:10.5px;white-space:nowrap;overflow:hidden}
 .shortcuts kbd{font:inherit;font-size:10.5px;padding:1px 4px;border:1px solid var(--ak-comment-line);border-radius:4px;background:color-mix(in srgb,var(--ak-comment-ink) 4%,var(--ak-comment-paper))}
-.shortcuts span{color:var(--ak-comment-muted);margin-right:4px}
+.shortcuts span{color:var(--ak-comment-muted);margin-right:5px;overflow:hidden;text-overflow:ellipsis}
 .target{display:flex;gap:6px;align-items:center;margin-bottom:6px;font-size:12px}.target span{overflow-wrap:anywhere;flex:1}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}
 ::selection{background:#f7c3d7;color:#32132d}
