@@ -2,8 +2,12 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, next]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -15,26 +19,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: [22, 24]
+        node: ['22.22.2', '24.22.2']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: ${{ matrix.node }}
-          cache: npm
-      - run: npm ci
-      # Two commands on purpose: type-stripping test runners execute TypeScript without checking it,
-      # so a green suite can sit on top of a red typecheck.
+          package-manager-cache: false
+      - name: Install pinned npm without replacing the running CLI
+        run: |
+          npm install --prefix "$RUNNER_TEMP/artifactkit-npm" npm@12.2.3 --ignore-scripts --no-audit --no-fund
+          echo "$RUNNER_TEMP/artifactkit-npm/node_modules/.bin" >> "$GITHUB_PATH"
+      - run: npm ci --ignore-scripts
       - run: npm run typecheck
       - run: npm test
-
-  package:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npm pack --dry-run
+      - run: npm run test:package

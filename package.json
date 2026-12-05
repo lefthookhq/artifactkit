@@ -1,6 +1,6 @@
 {
-  "name": "artifactkit",
-  "version": "0.1.0",
+  "name": "@artifactkitdev/core",
+  "version": "0.3.0",
   "description": "Self-hosted HTML artifacts for agents: publish, version, share — with a hexagonal core you can extend.",
   "type": "module",
   "license": "MIT",
@@ -24,10 +24,12 @@
     "hexagonal"
   ],
   "engines": {
-    "node": ">=22"
+    "node": "^22.22.2 || ^24.15.0 || >=26",
+    "npm": ">=12.2.3"
   },
   "files": [
     "dist",
+    "src",
     "assets",
     "site",
     "README.md",
@@ -71,6 +73,10 @@
       "types": "./dist/adapters/postgres/index.d.ts",
       "default": "./dist/adapters/postgres/index.js"
     },
+    "./adapters/http": {
+      "types": "./dist/adapters/http/index.d.ts",
+      "default": "./dist/adapters/http/index.js"
+    },
     "./mcp": {
       "types": "./dist/mcp/index.d.ts",
       "default": "./dist/mcp/index.js"
@@ -94,32 +100,156 @@
     "./adapters/telemetry": {
       "types": "./dist/adapters/telemetry/index.d.ts",
       "default": "./dist/adapters/telemetry/index.js"
+    },
+    "./browser/host": {
+      "types": "./dist/browser/host.d.ts",
+      "default": "./dist/browser/host.js"
+    },
+    "./browser/bridge": {
+      "types": "./dist/browser/bridge.d.ts",
+      "default": "./dist/browser/bridge.js"
+    },
+    "./adapters/runtime/web": {
+      "types": "./dist/adapters/runtime/web.d.ts",
+      "default": "./dist/adapters/runtime/web.js"
+    },
+    "./adapters/webhook/svix": {
+      "types": "./dist/adapters/webhook/svix.d.ts",
+      "default": "./dist/adapters/webhook/svix.js"
+    },
+    "./browser/comments": {
+      "types": "./dist/browser/comments.d.ts",
+      "default": "./dist/browser/comments.js"
+    },
+    "./browser/compat": {
+      "types": "./dist/browser/compat.d.ts",
+      "default": "./dist/browser/compat.js"
+    },
+    "./browser/cap-bridge": {
+      "types": "./dist/browser/cap-bridge.d.ts",
+      "default": "./dist/browser/cap-bridge.js"
+    },
+    "./browser/providers": {
+      "types": "./dist/browser/providers/index.d.ts",
+      "default": "./dist/browser/providers/index.js"
+    },
+    "./adapters/room": {
+      "types": "./dist/adapters/room/index.d.ts",
+      "default": "./dist/adapters/room/index.js"
+    },
+    "./adapters/anthropic": {
+      "types": "./dist/adapters/anthropic/index.d.ts",
+      "default": "./dist/adapters/anthropic/index.js"
+    },
+    "./adapters/mcp": {
+      "types": "./dist/adapters/mcp/index.d.ts",
+      "default": "./dist/adapters/mcp/index.js"
+    },
+    "./adapters/grants": {
+      "types": "./dist/adapters/grants/index.d.ts",
+      "default": "./dist/adapters/grants/index.js"
+    },
+    "./adapters/docstore": {
+      "types": "./dist/adapters/docstore/index.d.ts",
+      "default": "./dist/adapters/docstore/index.js"
+    },
+    "./capabilities": {
+      "types": "./dist/application/capabilities/service.d.ts",
+      "default": "./dist/application/capabilities/service.js"
+    },
+    "./browser/shim": {
+      "types": "./dist/browser/shim.d.ts",
+      "default": "./dist/browser/shim.js"
+    },
+    "./browser/mount": {
+      "types": "./dist/browser/mount.d.ts",
+      "default": "./dist/browser/mount.js"
+    },
+    "./capabilities/assets": {
+      "types": "./dist/application/capabilities/assets.d.ts",
+      "default": "./dist/application/capabilities/assets.js"
+    },
+    "./capabilities/files": {
+      "types": "./dist/application/capabilities/files.d.ts",
+      "default": "./dist/application/capabilities/files.js"
+    },
+    "./adapters/files": {
+      "types": "./dist/adapters/files/index.d.ts",
+      "default": "./dist/adapters/files/index.js"
+    },
+    "./http/blob": {
+      "types": "./dist/http/blob.d.ts",
+      "default": "./dist/http/blob.js"
+    },
+    "./browser/protocol": {
+      "types": "./dist/browser/protocol.d.ts",
+      "default": "./dist/browser/protocol.js"
+    },
+    "./application/state": {
+      "types": "./dist/application/state.d.ts",
+      "default": "./dist/application/state.js"
+    },
+    "./application/access": {
+      "types": "./dist/application/access.d.ts",
+      "default": "./dist/application/access.js"
+    },
+    "./domain/access": {
+      "types": "./dist/domain/access.d.ts",
+      "default": "./dist/domain/access.js"
+    },
+    "./adapters/posthog": {
+      "types": "./dist/adapters/posthog/index.d.ts",
+      "default": "./dist/adapters/posthog/index.js"
     }
   },
   "publishConfig": {
     "access": "public",
-    "provenance": true
+    "provenance": true,
+    "registry": "https://registry.npmjs.org"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "node scripts/build-compat-shim.mjs && npm run build:mcp-app && tsc -p tsconfig.build.json",
     "prepare": "npm run build",
     "prepublishOnly": "npm run build && npm test",
-    "release": "npm run build && changeset publish",
+    "release": "node scripts/release-policy.mjs --publish && changeset publish --no-git-tag --from-pack-dir release-pack",
     "changeset": "changeset",
     "openapi": "node --import tsx scripts/openapi.ts",
-    "test": "node --import tsx --test tests/*.test.ts",
+    "test": "node --import tsx --test tests/*.test.ts tests/release.test.mjs",
     "test:watch": "node --import tsx --test --watch tests/*.test.ts",
-    "typecheck": "tsc --noEmit",
-    "demo": "node --import tsx examples/memory-server.ts"
+    "typecheck": "npm run build:mcp-app && tsc --noEmit",
+    "demo": "node --import tsx examples/memory-server.ts",
+    "release:version": "changeset version && npm install --package-lock-only --ignore-scripts --no-audit --no-fund",
+    "release:plan": "changeset publish-plan",
+    "release:pack": "changeset pack",
+    "release:check": "node scripts/release-policy.mjs",
+    "release:verify": "node scripts/verify-publication.mjs",
+    "test:package": "npm run build && node scripts/check-package.mjs",
+    "test:release": "node --test tests/release.test.mjs",
+    "demo:comments": "npm run build && node --import tsx examples/comment-viewer.ts",
+    "example:presentation": "node --import tsx examples/presentation/build.ts",
+    "check:contract": "node --import tsx scripts/check-contract.ts",
+    "demo:queue": "node --import tsx scripts/demo-queue-host.ts",
+    "build:mcp-app": "node scripts/build-mcp-review-app.mjs",
+    "build:shim": "node scripts/build-compat-shim.mjs"
   },
   "devDependencies": {
-    "@changesets/cli": "^3.1.0",
+    "@changesets/cli": "3.1.0",
     "@electric-sql/pglite": "^0.6.1",
+    "@modelcontextprotocol/ext-apps": "2.0.4",
+    "@types/jsdom": "30.0.0",
     "@types/node": "^22.10.0",
     "@types/pg": "^8.23.1",
+    "esbuild": "0.28.2",
+    "jsdom": "31.0.1",
     "pg": "^8.23.1",
     "tsx": "^4.19.0",
     "typescript": "^5.7.0",
-    "wrangler": "^4.169.0"
+    "wrangler": "4.170.0"
+  },
+  "packageManager": "npm@12.2.3",
+  "overrides": {
+    "miniflare": {
+      "ws": "8.23.1"
+    }
   }
 }

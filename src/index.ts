@@ -4,6 +4,7 @@ export * from './domain/comment/thread.ts';
 export * from './domain/errors.ts';
 export * from './domain/policy/contract.ts';
 export * from './domain/policy/csp.ts';
+export * from './domain/policy/fragment.ts';
 export * from './ports/index.ts';
 export * from './application/artifacts.ts';
 export * from './application/gate.ts';
@@ -12,3 +13,7 @@ export * from './adapters/runtime/node.ts';
 export * from './adapters/memory/index.ts';
 export * from './adapters/fs/index.ts';
 export * from './http/handler.ts';
+
+export * from './domain/access.ts';
+export * from './application/access.ts';
+export * from './application/state.ts';

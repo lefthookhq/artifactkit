@@ -57,13 +57,17 @@ export function createPostgresStateStore(pool: PgLike): StateStore {
     },
 
     async put(entry) {
-      await pool.query(
+      // The rev is bumped by the statement itself (row-locked on conflict), so the row returned is
+      // exactly what this writer committed, whatever else was writing the key.
+      const result = await pool.query(
         `insert into artifact_state (artifact_id, scope, key, value, rev, bytes, updated_at)
-         values ($1, $2, $3, $4, $5, $6, $7)
+         values ($1, $2, $3, $4, 1, $5, $6)
          on conflict (artifact_id, scope, key) do update
-           set value = excluded.value, rev = excluded.rev, bytes = excluded.bytes, updated_at = excluded.updated_at`,
-        [entry.artifactId, entry.scope, entry.key, entry.value, entry.rev, entry.bytes, entry.updatedAt],
+           set value = excluded.value, rev = artifact_state.rev + 1, bytes = excluded.bytes, updated_at = excluded.updated_at
+         returning artifact_id, scope, key, value, rev, bytes, updated_at`,
+        [entry.artifactId, entry.scope, entry.key, entry.value, entry.bytes, entry.updatedAt],
       );
+      return toEntry(result.rows[0] as Row);
     },
 
     async putIfRev(entry, expectRev) {

@@ -218,6 +218,23 @@ describe('the same scenario on every store', () => {
   ];
 
   for (const adapter of stores) {
+    it(`${adapter.name}: concurrent writers each get back the entry they committed`, async () => {
+      const { store, cleanup } = await adapter.make();
+      const service = createStateService({ state: store, clock });
+      const base = { artifactId: ARTIFACT, scope: { kind: 'shared' } as const, key: 'race', principal: 'p1', artifactShared: true };
+
+      const writers = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+      const results = await Promise.all(writers.map((value) => service.write({ ...base, value })));
+
+      // Each caller must see its own value and a revision no other writer was handed; otherwise a
+      // client could treat someone else's revision as the one it just wrote and overwrite an update it never saw.
+      assert.deepEqual(results.map((r) => r.value), writers);
+      assert.deepEqual(results.map((r) => r.rev).sort((a, b) => a - b), writers.map((_, i) => i + 1));
+      assert.equal((await service.read(base))?.rev, writers.length);
+
+      await cleanup?.();
+    });
+
     it(`${adapter.name}: bumps rev, separates scopes, lists by prefix, deletes`, async () => {
       const { store, cleanup } = await adapter.make();
       const service = createStateService({ state: store, clock });

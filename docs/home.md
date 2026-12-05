@@ -32,7 +32,7 @@ The page answers, in order:
 1. what this host is — a place where self-contained pages agents wrote are published, built on the
    open-source artifactkit project;
 2. that you were probably shared a link, what `/s/…` looks like, and that it always opens the
-   page's current version (so an old link keeps working until it is revoked);
+   page's current version (subject to its access and expiry settings);
 3. where to sign in (top right, and optionally a dashboard link);
 4. what a page can and cannot do here — no network requests of its own, no cookies or storage from
    the host, because `connect-src 'none'` and an opaque-origin sandbox are enforced;
@@ -43,7 +43,7 @@ It is deliberately not a marketing page: no claim it cannot keep, no fake UI, no
 ## Enable it
 
 ```ts
-import { createArtifactHandler } from 'artifactkit/http';
+import { createArtifactHandler } from '@artifactkitdev/core/http';
 
 const handler = createArtifactHandler({
   deps,

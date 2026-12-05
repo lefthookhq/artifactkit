@@ -27,6 +27,7 @@ single artifact's numbers is normal.
 | `artifact.shared` / `artifact.unshared` | the public link changed |
 | `artifact.viewed` | a page was served — `{ version, channel }`, one per GET; HEAD is not a view |
 | `artifact.state.changed` | a state key was written — `{ scope, key, bytes }`, **never the value** |
+| `artifact.data.changed` | a `db` document was written or deleted — `{ path, version, deleted? }`, never the value (`version` is 0 on delete) |
 | `comment.thread.created` / `comment.thread.resolved` / `comment.created` | threads and replies |
 
 The payload is the domain event plus `seq`, `artifactId` and `at`. Nothing that could be large or
@@ -51,8 +52,13 @@ A downstream failure is caught and reported through `onDownstreamError`, never p
 having a bad afternoon must not fail somebody's publish. A **log** failure does reject — that one lost
 data.
 
+## Webhook delivery
+
+Webhook subscriptions, signed delivery and retries are implemented. Wire the event log and
+webhook service into your host and explicitly run the delivery drain; a configured event log
+alone does not deliver notifications. See [Webhooks](webhooks.md) for the sender port,
+signature verification, retries and receiver deduplication.
+
 ## Not yet
 
-- Webhook delivery (ADR 0003 phase 3). The outbox this reads is what a sender drains, and the
-  delivery is a port so Svix/Hookdeck can replace the in-process sender.
 - Server-Sent Events. The cursor is the contract; SSE is only a transport for it.

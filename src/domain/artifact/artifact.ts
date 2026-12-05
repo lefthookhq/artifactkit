@@ -6,6 +6,14 @@
 
 import { conflict, forbidden, invalid } from '../errors.ts';
 import { validatePage, type Limits } from '../policy/contract.ts';
+import {
+  CONTRACT,
+  EMPTY_DECLARATION,
+  declarationOf,
+  mergeDeclaration,
+  type DeclaredCapabilities,
+} from '../capability/registry.ts';
+import { privateCapabilities } from '../capability/visibility.ts';
 
 export type ArtifactId = string & { readonly __brand: 'ArtifactId' };
 
@@ -45,6 +53,14 @@ export interface ArtifactMeta {
   readonly shareToken: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
+  /**
+   * The runtime capabilities the page declared (ADR 0007), keyed by canonical name. Optional because
+   * metadata written before the runtime existed has none, and a store that cannot keep it says so
+   * through `StoreCapabilities.keepsRuntimeDeclaration` instead of dropping it silently.
+   */
+  readonly capabilities?: DeclaredCapabilities;
+  /** The Claude runtime contract the page was written against, or null when it declares nothing. */
+  readonly contract?: string | null;
 }
 
 export type ArtifactEvent =
@@ -72,6 +88,32 @@ export type ArtifactEvent =
       readonly bytes: number;
       readonly by: string;
     }
+  /**
+   * A `db` document changed. Like state events it names the path and the new version and never the
+   * value: the chrome re-reads what it is allowed to see and pushes snapshots to the page.
+   */
+  | {
+      readonly type: 'artifact.data.changed';
+      readonly id: ArtifactId;
+      readonly path: string;
+      /** The document's version after the write; 0 for a delete. */
+      readonly version: number;
+      readonly deleted?: boolean;
+      readonly by: string;
+    }
+  /**
+   * An asset was stored or removed (ADR 0007, `assets`). Names the asset, its type and its size and
+   * never carries a byte: the log is for "what happened", the blob route is for the content.
+   */
+  | {
+      readonly type: 'artifact.asset.uploaded';
+      readonly id: ArtifactId;
+      readonly assetId: string;
+      readonly contentType: string;
+      readonly bytes: number;
+      readonly by: string;
+    }
+  | { readonly type: 'artifact.asset.deleted'; readonly id: ArtifactId; readonly assetId: string; readonly by: string }
   | { readonly type: 'comment.thread.created'; readonly id: ArtifactId; readonly threadId: string; readonly by: string }
   | {
       readonly type: 'comment.thread.resolved';
@@ -90,9 +132,14 @@ export interface CreateInput {
   readonly owner: string;
   readonly now: Date;
   readonly limits: Limits;
+  /** Raw, unvalidated declaration from the publisher; validated here. */
+  readonly capabilities?: unknown;
+  readonly contract?: unknown;
 }
 
 export interface UpdateInput {
+  /** Capability checked by the application layer, never taken from untrusted request data. */
+  readonly editorAuthorized?: boolean;
   readonly expectedVersion: number;
   readonly by: string;
   readonly now: Date;
@@ -102,6 +149,18 @@ export interface UpdateInput {
   /** Either whole new HTML, or ordered string replacements against the current version. */
   readonly html?: string;
   readonly edits?: readonly { readonly oldStr: string; readonly newStr: string }[];
+  /**
+   * The three gestures (ADR 0007): `undefined` carries the stored set forward, `{}` clears it, and a
+   * non-empty object is the full new set.
+   */
+  readonly capabilities?: unknown;
+  readonly contract?: unknown;
+  /**
+   * The caller already proved they may write this artifact by another route (an `admin` grant). The
+   * application layer sets it after checking the level; every other path leaves it false and the
+   * owner rule applies.
+   */
+  readonly authorised?: boolean;
 }
 
 interface ArtifactState extends Omit<ArtifactMeta, 'versions'> {
@@ -124,6 +183,11 @@ export class Artifact {
     const title = normaliseTitle(input.title);
     const page = validatePage(input.html, input.limits);
     const now = input.now.toISOString();
+    const declared = mergeDeclaration(EMPTY_DECLARATION, {
+      ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
+      ...(input.contract === undefined ? {} : { contract: input.contract }),
+    });
+    const declaresAny = Object.keys(declared.capabilities).length > 0;
     const artifact = new Artifact({
       id: input.id,
       title,
@@ -134,6 +198,8 @@ export class Artifact {
       shareToken: null,
       createdAt: now,
       updatedAt: now,
+      // Pages that declare nothing keep the exact metadata shape they always had.
+      ...(declaresAny || declared.contract ? { capabilities: declared.capabilities, contract: declared.contract ?? CONTRACT } : {}),
     });
     artifact.#events.push({ type: 'artifact.published', id: input.id, version: 1, by: input.owner });
     return artifact;
@@ -180,7 +246,10 @@ export class Artifact {
    * an agent that got distracted never silently overwrites someone's edits.
    */
   update(input: UpdateInput): VersionEntry {
-    this.assertOwner(input.by);
+    // Two routes prove the caller may write without being the owner: an `admin` capability grant
+    // (`authorised`, ADR 0007) and a collaboration editor (`editorAuthorized`, ADR 0006). Both are set only
+    // by the application layer after it derived the level; the aggregate never trusts request data.
+    if (input.authorised !== true && input.editorAuthorized !== true) this.assertOwner(input.by);
     if (input.expectedVersion !== this.#state.version) {
       throw conflict('The artifact changed since it was read; re-read it and retry', {
         id: this.#state.id,
@@ -192,6 +261,17 @@ export class Artifact {
     const html = input.html !== undefined ? input.html : applyEdits(this.htmlAt(), input.edits ?? []);
     const page = validatePage(html, input.limits);
     const now = input.now.toISOString();
+    const declared =
+      input.capabilities === undefined && input.contract === undefined
+        ? null
+        : mergeDeclaration(declarationOf(this.#state), {
+            ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
+            ...(input.contract === undefined ? {} : { contract: input.contract }),
+          });
+    if (declared && this.#state.shareToken) {
+      const blocked = privateCapabilities(declared.capabilities);
+      if (blocked.length > 0) throw refuseShared(this.#state.id, blocked, 'declare');
+    }
     const entry: VersionEntry = {
       version: this.#state.version + 1,
       html,
@@ -210,6 +290,11 @@ export class Artifact {
       version: entry.version,
       versions: [...this.#state.versions, entry],
       updatedAt: now,
+      ...(declared
+        ? Object.keys(declared.capabilities).length === 0 && declared.contract === null
+          ? { capabilities: {}, contract: null }
+          : { capabilities: declared.capabilities, contract: declared.contract ?? CONTRACT }
+        : {}),
     };
     this.#events.push({ type: 'artifact.updated', id: this.#state.id, version: entry.version, by: input.by });
     return entry;
@@ -217,6 +302,8 @@ export class Artifact {
 
   /** Idempotent: sharing an already-shared artifact keeps the existing link rather than breaking it. */
   share(input: { token: string; by: string }): { token: string; changed: boolean } {
+    const blocked = privateCapabilities(this.#state.capabilities);
+    if (blocked.length > 0) throw refuseShared(this.#state.id, blocked, 'share');
     if (this.#state.shareToken === input.token) return { token: input.token, changed: false };
     this.#state = { ...this.#state, shareToken: input.token };
     this.#events.push({ type: 'artifact.shared', id: this.#state.id, by: input.by });
@@ -261,6 +348,22 @@ export class Artifact {
 }
 
 export const bodyKey = (id: ArtifactId, version: number): string => `${id}/${version}`;
+
+/** A declaring artifact is organisation-internal (see `capability/visibility.ts`); the message names the way out.
+ * Both messages say "public link" and the share one says it can never be shared that way: callers and tests match on both phrasings. */
+function refuseShared(id: ArtifactId, names: readonly string[], act: 'declare' | 'share') {
+  const list = names.join(', ');
+  return act === 'share'
+    ? forbidden(
+        `This artifact declares ${list}, which keeps it internal: a public share link is refused, so it can never be shared by public link. ` +
+          'Publish a copy without that capability to share it, or give people access through grants.',
+        { id, capabilities: [...names] },
+      )
+    : forbidden(
+        `${list} cannot be declared on an artifact that has a public link (share link). Unshare it first (artifact_unshare), then declare it.`,
+        { id, capabilities: [...names] },
+      );
+}
 
 function notFoundVersion(id: ArtifactId, version: number) {
   return Object.assign(new Error(`Artifact ${id} has no version ${version}`), { code: 'not_found' as const });

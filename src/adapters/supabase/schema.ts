@@ -17,7 +17,9 @@
  * the Data API has no way to execute DDL.
  */
 
-export const SUPABASE_SCHEMA_SQL = `
+import { RUNTIME_ENTRY_NAMES, SUPABASE_DIALECT, runtimeSchemaSql } from '../sql/runtime-schema.ts';
+
+const BASE_SQL = `
 -- artifactkit: Supabase adapter schema (idempotent)
 
 create schema if not exists artifactkit;
@@ -34,6 +36,9 @@ create table if not exists artifactkit.artifact_meta (
   created_at   timestamptz not null,
   updated_at   timestamptz not null
 );
+-- ADR 0007: the runtime declaration a page published (nullable: older rows have none).
+alter table artifactkit.artifact_meta add column if not exists capabilities jsonb;
+alter table artifactkit.artifact_meta add column if not exists contract text;
 create unique index if not exists artifact_meta_share_token
   on artifactkit.artifact_meta (share_token) where share_token is not null;
 create index if not exists artifact_meta_owner
@@ -101,6 +106,7 @@ as $fn$
     'id', m.id, 'title', m.title, 'description', m.description, 'owner', m.owner,
     'version', m.version, 'share_token', m.share_token,
     'created_at', m.created_at, 'updated_at', m.updated_at,
+    'capabilities', m.capabilities, 'contract', m.contract,
     'versions', coalesce((
       select jsonb_agg(jsonb_build_object(
         'version', v.version, 'bytes', v.bytes, 'created_by', v.created_by, 'created_at', v.created_at
@@ -150,10 +156,11 @@ declare
   v_entry jsonb;
 begin
   if p_mode = 'create' then
-    insert into artifactkit.artifact_meta (id, title, description, owner, version, share_token, created_at, updated_at)
+    insert into artifactkit.artifact_meta (id, title, description, owner, version, share_token, created_at, updated_at, capabilities, contract)
     values (v_id, p_meta->>'title', coalesce(p_meta->>'description', ''), p_meta->>'owner',
             (p_meta->>'version')::integer, p_meta->>'share_token',
-            (p_meta->>'created_at')::timestamptz, (p_meta->>'updated_at')::timestamptz)
+            (p_meta->>'created_at')::timestamptz, (p_meta->>'updated_at')::timestamptz,
+            nullif(p_meta->'capabilities', 'null'::jsonb), p_meta->>'contract')
     on conflict (id) do nothing;
     get diagnostics v_rows = row_count;
     if v_rows = 0 then return jsonb_build_object('ok', false, 'code', 'exists'); end if;
@@ -161,7 +168,11 @@ begin
     update artifactkit.artifact_meta
        set title = p_meta->>'title', description = coalesce(p_meta->>'description', ''),
            version = (p_meta->>'version')::integer, share_token = p_meta->>'share_token',
-           updated_at = (p_meta->>'updated_at')::timestamptz
+           updated_at = (p_meta->>'updated_at')::timestamptz,
+           -- A caller that does not send the key (an adapter from before ADR 0007) leaves the
+           -- stored declaration alone; one that sends null clears it.
+           capabilities = case when p_meta ? 'capabilities' then nullif(p_meta->'capabilities', 'null'::jsonb) else capabilities end,
+           contract = case when p_meta ? 'contract' then p_meta->>'contract' else contract end
      where id = v_id and (p_mode = 'replace' or version = p_expect_version);
     get diagnostics v_rows = row_count;
     if v_rows = 0 then
@@ -325,13 +336,25 @@ grant execute on function public.artifactkit_remove_share(text)               to
 grant execute on function public.artifactkit_get_thread(text)                 to service_role;
 grant execute on function public.artifactkit_list_threads(text)               to service_role;
 grant execute on function public.artifactkit_put_thread(jsonb)                to service_role;
+`;
+
+/**
+ * The whole migration: the original artifact tables and RPCs, then grants and documents for the
+ * ADR 0007 runtime (rendered from the same definitions the Postgres adapter uses), then the
+ * PostgREST reload so the new functions are callable at once.
+ */
+export const SUPABASE_SCHEMA_SQL = `${BASE_SQL}
+${runtimeSchemaSql(SUPABASE_DIALECT)}
 
 -- PostgREST caches the function list; ask it to reload so the RPCs are callable immediately.
 notify pgrst, 'reload schema';
 `;
 
-/** The RPC names the adapter calls, for tests and for anyone auditing what it can reach. */
-export const SUPABASE_RPC_NAMES = [
+/**
+ * The RPCs `SUPABASE_SCHEMA_SQL` itself defines: the base artifact surface plus the ADR 0007 native
+ * stores. The collaboration and analytics migrations add the rest (`SUPABASE_RPC_NAMES`).
+ */
+export const SUPABASE_CORE_RPC_NAMES = [
   'artifactkit_get',
   'artifactkit_list',
   'artifactkit_put',
@@ -344,4 +367,19 @@ export const SUPABASE_RPC_NAMES = [
   'artifactkit_get_thread',
   'artifactkit_list_threads',
   'artifactkit_put_thread',
+  ...RUNTIME_ENTRY_NAMES,
+] as const;
+
+/**
+ * The RPC names the adapter calls, for tests and for anyone auditing what it can reach: everything
+ * `adapter.schema` installs (core, then the collaboration migration, then analytics).
+ */
+export const SUPABASE_RPC_NAMES = [
+  'artifactkit_record_view',
+  'artifactkit_analytics',
+  'artifactkit_state',
+  'artifactkit_access',
+  'artifactkit_leads',
+  'artifactkit_upload_ticket',
+  ...SUPABASE_CORE_RPC_NAMES,
 ] as const;

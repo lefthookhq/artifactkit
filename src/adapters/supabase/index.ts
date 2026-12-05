@@ -13,16 +13,32 @@
  * The core uses putWithBodies to attach each operation's bodies to its metadata, so concurrent
  * writes can safely share one adapter instance. The legacy low-level bodies.put + store.put
  * protocol is retained for sequential callers only; buffered bodies are never returned by reads.
- * State and event logs are not part of this adapter; leave `deps.state` unset and those routes are absent.
+ * State, access settings, leads and analytics are opt-in through the additive collaboration and analytics
+ * migrations (exact operator order: docs/native-stores.md). Event logs are not included.
+ *
+ * ADR 0007: `grants` and `docs` are the native GrantStore and DocStore over the same kind of RPC, and
+ * the artifact store keeps the runtime declaration (`capabilities`, `contract`). The first write that
+ * carries a declaration checks the installed schema version, because an older `artifactkit_put`
+ * would accept the call and silently drop the declaration.
  */
 
 import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts';
 import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
-import { conflict } from '../../domain/errors.ts';
-import type { ArtifactStore, BodyStore, CommentStore } from '../../ports/index.ts';
+import type { DeclaredCapabilities } from '../../domain/capability/registry.ts';
+import { conflict, quotaExceeded, unsupported } from '../../domain/errors.ts';
+import type { StateEntry } from '../../domain/state/state.ts';
+import type { AccessStore, AnalyticsStore, ArtifactStore, BodyStore, CommentStore, DocStore, GrantStore, LeadStore, StateStore, UploadTicketLedger } from '../../ports/index.ts';
+import { RUNTIME_SCHEMA_VERSION } from '../sql/runtime-schema.ts';
+import { createRpcDocStore, createRpcGrantStore, type RpcDocStoreOptions } from '../sql/rpc-stores.ts';
+import { SUPABASE_ANALYTICS_SCHEMA_SQL } from './analytics-schema.ts';
+export { SUPABASE_ANALYTICS_SCHEMA_SQL } from './analytics-schema.ts';
+import { SUPABASE_COLLABORATION_SCHEMA_SQL } from './collaboration-schema.ts';
+export { SUPABASE_COLLABORATION_SCHEMA_SQL } from './collaboration-schema.ts';
+import { SUPABASE_UPLOAD_TICKETS_SCHEMA_SQL } from './tickets-schema.ts';
+export { SUPABASE_UPLOAD_TICKETS_SCHEMA_SQL } from './tickets-schema.ts';
 import { SUPABASE_SCHEMA_SQL } from './schema.ts';
 
-export { SUPABASE_SCHEMA_SQL, SUPABASE_RPC_NAMES } from './schema.ts';
+export { SUPABASE_SCHEMA_SQL, SUPABASE_RPC_NAMES, SUPABASE_CORE_RPC_NAMES } from './schema.ts';
 
 export interface SupabaseRpcError {
   readonly message: string;
@@ -40,13 +56,23 @@ export interface SupabaseAdapter {
   readonly store: ArtifactStore;
   readonly bodies: BodyStore;
   readonly comments: CommentStore;
+  /** Who besides the owner may use an artifact (ADR 0007). */
+  readonly grants: GrantStore;
+  /** The `db` capability's documents, with native queries and atomic batches (ADR 0007). */
+  readonly docs: DocStore;
+  readonly state: StateStore;
+  readonly access: AccessStore;
+  readonly leads: LeadStore;
+  readonly analytics: AnalyticsStore;
+  /** One-time upload tickets (ADR 0007 section 8): shared across instances, `take` is one atomic delete. */
+  readonly tickets: UploadTicketLedger;
   /** The idempotent migration: paste into a migration or the SQL editor. */
   readonly schema: string;
 }
 
 const iso = (value: unknown): string => new Date(value as string | Date).toISOString();
 
-export function createSupabaseAdapter(client: SupabaseLike): SupabaseAdapter {
+export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStoreOptions = {}): SupabaseAdapter {
   const rpc = async <T>(fn: string, args: Record<string, unknown>): Promise<T> => {
     const { data, error } = await client.rpc(fn, args);
     if (error) {
@@ -64,12 +90,37 @@ export function createSupabaseAdapter(client: SupabaseLike): SupabaseAdapter {
   /** Bodies written by this request, not yet flushed with their metadata. */
   const pending = new Map<string, string>();
 
+  /** Resolves once the installed schema is new enough to keep a runtime declaration; a failure is not cached. */
+  let declarationReady: Promise<void> | undefined;
+  const requireDeclarationSchema = (): Promise<void> => {
+    declarationReady ??= (async () => {
+      let version = 0;
+      try {
+        version = Number(await rpc<number | null>('artifactkit_schema_version', {}));
+      } catch {
+        // the function does not exist: a schema from before ADR 0007
+      }
+      if (!(version >= RUNTIME_SCHEMA_VERSION)) {
+        throw unsupported(
+          'This project\'s artifactkit schema is older than the adapter: it would drop the page\'s runtime capabilities. ' +
+            'Run SUPABASE_SCHEMA_SQL (idempotent) with a privileged connection, then retry.',
+          { installed: version, required: RUNTIME_SCHEMA_VERSION },
+        );
+      }
+    })().catch((error) => {
+      declarationReady = undefined;
+      throw error;
+    });
+    return declarationReady;
+  };
+
   async function commit(
     meta: ArtifactMeta,
     options: { readonly expectVersion?: number | null } | undefined,
     staged: ReadonlyMap<string, string>,
   ): Promise<void> {
     const expect = options?.expectVersion;
+    if (meta.capabilities !== undefined) await requireDeclarationSchema();
     const mode = expect === null ? 'create' : typeof expect === 'number' ? 'cas' : 'replace';
 
     // Only versions that came with a buffered body are written; older versions are already stored.
@@ -103,6 +154,9 @@ export function createSupabaseAdapter(client: SupabaseLike): SupabaseAdapter {
           share_token: meta.shareToken,
           created_at: meta.createdAt,
           updated_at: meta.updatedAt,
+          // Always sent, null when nothing is declared, so a write clears what the aggregate cleared.
+          capabilities: meta.capabilities ?? null,
+          contract: meta.contract ?? null,
         },
         p_mode: mode,
         p_expect_version: typeof expect === 'number' ? expect : null,
@@ -126,7 +180,7 @@ export function createSupabaseAdapter(client: SupabaseLike): SupabaseAdapter {
   }
 
   const store: ArtifactStore = {
-    capabilities: { atomicConditionalWrite: true, consistentListings: true, transactionalBodies: true },
+    capabilities: { atomicConditionalWrite: true, consistentListings: true, transactionalBodies: true, keepsRuntimeDeclaration: true },
 
     async get(id) {
       const row = await rpc<Row | null>('artifactkit_get', { p_id: id });
@@ -207,7 +261,65 @@ export function createSupabaseAdapter(client: SupabaseLike): SupabaseAdapter {
     },
   };
 
-  return { store, bodies, comments, schema: SUPABASE_SCHEMA_SQL };
+  const stateCall = <T>(op: string, id: string, scope = '', key = '', extra: Record<string, unknown> = {}) => rpc<T>('artifactkit_state', { p_op: op, p_id: id, p_scope: scope, p_key: key, ...extra });
+  const state: StateStore = {
+    get: (id, scope, key) => stateCall('get', id, scope, key),
+    list: (id, scope, prefix) => stateCall('list', id, scope, prefix),
+    usage: (id) => stateCall('usage', id),
+    remove: (id, scope, key) => stateCall('remove', id, scope, key),
+    removeArtifact: (id) => stateCall('removeArtifact', id),
+    put: (entry) => stateCall<StateEntry>('put', entry.artifactId, entry.scope, entry.key, { p_entry: entry }),
+    async putIfRev(entry, rev) {
+      return (await stateCall<StateEntry | false>('put', entry.artifactId, entry.scope, entry.key, { p_entry: entry, p_expect_rev: rev, p_conditional: true })) !== false;
+    },
+  };
+  const access: AccessStore = {
+    get: (id) => rpc('artifactkit_access', { p_id: id }),
+    put: (id, settings, rev) => rpc('artifactkit_access', { p_id: id, p_settings: settings, p_expect_rev: rev }),
+  };
+  const leads: LeadStore = {
+    capabilities: { dedupesEmail: true, consistentListings: true },
+    record: (lead) => rpc('artifactkit_leads', { p_op: 'record', p_id: lead.artifactId, p_lead: lead }),
+    list: (id) => rpc('artifactkit_leads', { p_op: 'list', p_id: id }),
+    count: (id) => rpc('artifactkit_leads', { p_op: 'count', p_id: id }),
+    prune: (before) => rpc('artifactkit_leads', { p_op: 'prune', p_before: before }),
+  };
+  const analytics: AnalyticsStore = {
+    async recordView(input) { await rpc('artifactkit_record_view', { p_view: input }); },
+    summaries: (ids) => rpc('artifactkit_analytics', { p_ids: ids }),
+  };
+  const ticketCall = async <T>(args: Record<string, unknown>): Promise<T> => {
+    try {
+      return await rpc<T>('artifactkit_upload_ticket', args);
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('schema is not installed')) {
+        throw new Error('artifactkit upload tickets are not installed (artifactkit_upload_ticket not found). Run SUPABASE_UPLOAD_TICKETS_SCHEMA_SQL once with a privileged connection.');
+      }
+      throw error;
+    }
+  };
+  const tickets: UploadTicketLedger = {
+    capabilities: { atomicTake: true },
+    async put(record) {
+      const result = await ticketCall<{ quota?: boolean } | null>({ p_op: 'put', p_record: record, p_now: Math.floor(Date.now() / 1000) });
+      if (result?.quota) throw quotaExceeded('Too many outstanding upload tickets; use or wait out some');
+    },
+    take: (id, nowSeconds) => ticketCall({ p_op: 'take', p_id: id, p_now: nowSeconds }),
+  };
+  return {
+    store,
+    bodies,
+    comments,
+    grants: createRpcGrantStore(rpc),
+    docs: createRpcDocStore(rpc, options),
+    state,
+    access,
+    leads,
+    analytics,
+    tickets,
+    // Base + native stores first, then collaboration, analytics, then upload tickets (docs/native-stores.md).
+    schema: SUPABASE_SCHEMA_SQL + SUPABASE_COLLABORATION_SCHEMA_SQL + SUPABASE_ANALYTICS_SCHEMA_SQL + SUPABASE_UPLOAD_TICKETS_SCHEMA_SQL,
+  };
 }
 
 type Row = {
@@ -219,6 +331,8 @@ type Row = {
   share_token?: string | null;
   created_at: string;
   updated_at: string;
+  capabilities?: DeclaredCapabilities | null;
+  contract?: string | null;
   versions: { version: number | string; bytes: number | string; created_by: string; created_at: string }[];
 };
 
@@ -250,6 +364,8 @@ function toMeta(row: Row): ArtifactMeta {
     shareToken: row.share_token ?? null,
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
+    // No declaration stays as it was before ADR 0007 (no keys), matching what memory returns.
+    ...(row.capabilities == null ? {} : { capabilities: row.capabilities, contract: row.contract ?? null }),
   };
 }
 

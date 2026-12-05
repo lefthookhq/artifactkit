@@ -1,0 +1,299 @@
+import { bindAnchor } from '../domain/anchor/binding.ts';
+import type { ThreadView } from '../application/comments.ts';
+import { createCommentHost } from './comment-host.ts';
+import type { AnchorRect, CommentAnchor } from './comment-protocol.ts';
+import type { CommentClient } from './comment-client.ts';
+import { COMMENT_VIEWER_CSS } from './comment-styles.ts';
+
+export const COMMENT_EXPERIENCES = {
+  document: { title: 'Discussion', selection: true },
+  mockup: { title: 'Feedback', selection: true },
+  presentation: { title: 'Questions', selection: false },
+  'sales-room': { title: 'Questions', selection: true },
+} as const;
+export interface CommentViewerOptions {
+  frame: HTMLIFrameElement;
+  version: number;
+  client: CommentClient;
+  canComment: boolean;
+  canResolve?: (thread: ThreadView['thread']) => boolean;
+  experience?: keyof typeof COMMENT_EXPERIENCES;
+  title?: string;
+  selection?: boolean;
+  container?: HTMLElement;
+  /** Host nonce for strict style CSPs. Or set styles:false and supply your own shadow stylesheet. */
+  styleNonce?: string;
+  styles?: boolean;
+}
+/** Imperative, framework-independent chrome. Call destroy before replacing the artifact/version. */
+export function mountCommentViewer(options: CommentViewerOptions) {
+  if (!Number.isSafeInteger(options.version) || options.version < 1) throw new Error('A displayed artifact version is required');
+  const doc = options.frame.ownerDocument;
+  const win = doc.defaultView!;
+  const preset = COMMENT_EXPERIENCES[options.experience ?? 'document'];
+  const root = doc.createElement('div');
+  root.dataset.artifactkitComments = '';
+  const shadow = root.attachShadow({ mode: 'open' });
+  if (options.styles !== false) {
+    const style = doc.createElement('style');
+    if (options.styleNonce) style.nonce = options.styleNonce;
+    style.textContent = COMMENT_VIEWER_CSS; shadow.append(style);
+  }
+  const element = <K extends keyof HTMLElementTagNameMap>(tag: K, text = '', className = '') => {
+    const el = doc.createElement(tag); el.textContent = text; el.className = className; return el;
+  };
+  const button = (text: string, action: () => void, className = '') => {
+    const el = element('button', text, className); el.type = 'button'; el.addEventListener('click', action); return el;
+  };
+  const icon = (path: string) => {
+    const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg'); svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true');
+    const shape = doc.createElementNS(svg.namespaceURI, 'path'); shape.setAttribute('d', path); svg.append(shape); return svg;
+  };
+  let alive = true, opened = false, picking = false, busy = false, loading = true, error = '';
+  let canComment = options.canComment, anchors: readonly CommentAnchor[] = [], threads: readonly ThreadView[] = [];
+  let target: CommentAnchor | null = null, targetRect: AnchorRect | null = null, replyId: string | null = null, generation = 0, anchorSignature = '';
+  const drafts = new Map<string, string>();
+  const wasInert = options.frame.inert;
+  const mobile = win.matchMedia?.('(max-width: 600px)');
+  const key = () => replyId ? `reply:${replyId}` : target?.id ?? 'document';
+  const trigger = button('', () => { if (picking) cancelSelection(); else setOpen(!opened); }, 'trigger icon');
+  trigger.setAttribute('part', 'trigger'); trigger.setAttribute('aria-label', 'Comments'); trigger.setAttribute('aria-expanded', 'false');
+  trigger.append(icon('M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l-3 2V11.5A8.5 8.5 0 0 1 9.5 3h3a8.5 8.5 0 0 1 8.5 8.5Z'));
+  const badge = element('span', '', 'badge'); trigger.append(badge);
+  const panel = element('aside', '', 'panel'); panel.hidden = true; panel.setAttribute('part', 'panel'); panel.setAttribute('aria-label', options.title ?? preset.title);
+  const header = element('div', '', 'header'); const title = element('h2', options.title ?? preset.title);
+  const close = button('', () => setOpen(false), 'icon'); close.setAttribute('aria-label', 'Close comments'); close.append(icon('M6 6l12 12M18 6 6 18'));
+  header.append(title, close);
+  const tools = element('div', '', 'tools');
+  const pageComment = button('Comment on page', () => { saveDraft(); target = null; replyId = null; renderComposer(); textarea.focus(); });
+  pageComment.setAttribute('aria-keyshortcuts', 'm');
+  pageComment.title = 'Comment on the whole page (m)';
+  const pick = button('Select element', () => startSelection());
+  pick.setAttribute('aria-keyshortcuts', 'c');
+  pick.title = 'Select an element to comment on (c)';
+  tools.append(pageComment);
+  if (options.selection ?? preset.selection) tools.append(pick);
+  const filterLabel = element('div', '', 'filter');
+  const filterText = element('label', 'Show');
+  const filter = element('select'); filter.id = `ak-filter-${crypto.randomUUID()}`; filterText.htmlFor = filter.id; filterLabel.append(filterText);
+  for (const [value, label] of [['open','Open threads'],['all','All threads'],['resolved','Resolved']]) { const option = element('option', label); option.value = value!; filter.append(option); }
+  filter.addEventListener('change', renderThreads); filterLabel.append(filter);
+  const refreshButton = button('Refresh', () => { void refresh(); }); filterLabel.append(refreshButton);
+  const errorBox = element('p', '', 'error'); errorBox.setAttribute('role', 'alert'); errorBox.hidden = true;
+  const stream = element('div', '', 'stream'); stream.setAttribute('part', 'stream'); stream.setAttribute('aria-label', 'Comment threads');
+  const form = element('form', '', 'composer'); form.setAttribute('part', 'composer');
+  const targetBox = element('div', '', 'target');
+  const label = element('label', 'Add a comment'); const inputId = `ak-comment-${crypto.randomUUID()}`; label.htmlFor = inputId;
+  const textarea = element('textarea'); textarea.id = inputId; textarea.maxLength = 4000; textarea.setAttribute('part', 'input');
+  textarea.addEventListener('input', () => { saveDraft(); submit.disabled = busy || !textarea.value.trim(); });
+  const submit = element('button', 'Post comment', 'submit'); submit.type = 'submit'; submit.setAttribute('part', 'submit');
+  form.append(targetBox, label, textarea, submit);
+  const readOnly = element('p', 'You have read-only access. Sign in with comment access to join the discussion.', 'hint');
+  const live = element('p', '', 'sr-only'); live.setAttribute('role', 'status'); live.setAttribute('aria-live', 'polite');
+  // Shortcuts, stated where a reader will see them. c selects an element, m comments on the page.
+  const shortcuts = element('p', '', 'hint shortcuts');
+  shortcuts.append(element('kbd', 'c'), element('span', 'select element'), element('kbd', 'm'), element('span', 'comment on page'), element('kbd', 'Esc'), element('span', 'close'));
+  // Inline composer: a thin, mostly-textarea card anchored to the picked element. The card in the
+  // corner is for reading threads; starting one should happen where the reader is looking.
+  const inline = element('form', '', 'pop'); inline.hidden = true; inline.setAttribute('part', 'inline-composer');
+  const inlineTarget = element('p', '', 'pop-target');
+  const inlineInput = element('textarea'); inlineInput.maxLength = 4000; inlineInput.rows = 3;
+  inlineInput.setAttribute('aria-label', 'Comment on the selected element');
+  const inlineRow = element('div', '', 'pop-row');
+  const inlinePost = element('button', 'Post', 'submit'); inlinePost.type = 'submit';
+  const inlineCancel = button('Cancel', () => closeInline());
+  inlineRow.append(inlineCancel, inlinePost);
+  const inlineError = element('p', '', 'error'); inlineError.hidden = true;
+  inline.append(inlineTarget, inlineInput, inlineError, inlineRow);
+    panel.append(header, tools, filterLabel, errorBox, stream, form, shortcuts, readOnly);
+  shadow.append(trigger, panel, inline, live); (options.container ?? doc.body).append(root);
+  const host = createCommentHost({
+    frame: () => options.frame.contentWindow,
+    onAnchors(next) {
+      const signature = JSON.stringify(next);
+      anchors = next;
+      if (signature !== anchorSignature) { anchorSignature = signature; renderThreads(); renderComposer(); }
+    },
+    onSelect(anchor, rect) {
+      saveDraft(); target = anchor; targetRect = rect ?? null; replyId = null; picking = false;
+      trigger.setAttribute('aria-pressed', 'false'); renderThreads();
+      live.textContent = `Selected ${anchor.kind}: ${anchor.text}`;
+      if (targetRect && canComment) openInline(anchor, targetRect);
+      else { setOpen(true); renderComposer(); textarea.focus(); }
+    },
+    onCancel() { picking = false; trigger.setAttribute('aria-pressed', 'false'); setOpen(true); renderThreads(); pick.focus(); },
+  });
+  function saveDraft() { drafts.set(key(), textarea.value); }
+  function renderComposer() {
+    targetBox.replaceChildren();
+    if (target || replyId) {
+      const text = element('span', replyId ? 'Replying to thread' : `On ${target!.kind}: ${target!.text}`);
+      const clear = button('Clear', () => { saveDraft(); target = null; replyId = null; renderComposer(); });
+      targetBox.append(text, clear);
+    }
+    label.textContent = replyId ? 'Reply to thread' : 'Add a comment';
+    const nextDraft = drafts.get(key()) ?? '';
+    if (textarea.value !== nextDraft) textarea.value = nextDraft; submit.textContent = busy ? 'Posting…' : replyId ? 'Post reply' : 'Post comment';
+    form.hidden = !canComment; readOnly.hidden = canComment; tools.hidden = !canComment;
+    textarea.disabled = busy; submit.disabled = busy || !textarea.value.trim(); pageComment.disabled = busy; pick.disabled = busy || anchors.length === 0;
+    pick.title = anchors.length ? 'Choose an element inside the artifact' : 'Element selection is unavailable until the host-installed picker connects';
+  }
+  function setOpen(value: boolean) {
+    if (!alive) return;
+    opened = value; panel.hidden = !value; trigger.hidden = value; trigger.setAttribute('aria-expanded', String(value));
+    syncModal();
+    if (value) { close.focus(); if (loading) void refresh(); }
+    else trigger.focus();
+  }
+  function syncModal() {
+    const modal = opened && mobile?.matches === true;
+    panel.setAttribute('role', modal ? 'dialog' : 'complementary');
+    if (modal) panel.setAttribute('aria-modal', 'true'); else panel.removeAttribute('aria-modal');
+    options.frame.inert = wasInert || modal;
+  }
+  function cancelSelection() { host.setMode(false); picking = false; trigger.setAttribute('aria-pressed', 'false'); setOpen(true); renderThreads(); }
+  function startSelection() {
+    if (!canComment || !(options.selection ?? preset.selection) || busy || anchors.length === 0) return;
+    saveDraft(); picking = true; setOpen(false); trigger.setAttribute('aria-pressed', 'true'); trigger.setAttribute('aria-label', 'Cancel element selection'); host.setMode(true);
+    live.textContent = 'Select an element inside the artifact. Escape cancels.';
+  }
+  function placeInline(rect: AnchorRect) {
+    const box = options.frame.getBoundingClientRect();
+    const width = Math.min(340, win.innerWidth - 24);
+    inline.style.width = `${width}px`;
+    inline.hidden = false; inline.style.visibility = 'hidden';
+    const height = inline.offsetHeight || 160;
+    const below = box.top + rect.y + rect.height + 8;
+    const top = below + height > win.innerHeight - 12 ? Math.max(12, box.top + rect.y - height - 8) : below;
+    const left = Math.min(Math.max(12, box.left + rect.x), win.innerWidth - width - 12);
+    inline.style.left = `${left}px`; inline.style.top = `${top}px`; inline.style.visibility = '';
+  }
+  function openInline(anchor: CommentAnchor, rect: AnchorRect) {
+    target = anchor; targetRect = rect; replyId = null;
+    const draft = drafts.get(`inline:${anchor.id}`) ?? '';
+    inlineInput.value = draft; inlineError.hidden = true;
+    inlineTarget.textContent = `On ${anchor.kind}: ${anchor.text}`;
+    inlinePost.disabled = !draft.trim();
+    setOpen(false);
+    placeInline(rect);
+    inlineInput.focus();
+  }
+  function closeInline() {
+    if (inline.hidden) return;
+    drafts.set(`inline:${target?.id ?? 'document'}`, inlineInput.value);
+    inline.hidden = true;
+  }
+  function renderThreads() {
+    if (!alive) return;
+    stream.replaceChildren(); errorBox.textContent = error; errorBox.hidden = !error;
+    badge.textContent = threads.filter(t => t.thread.status === 'open').length.toString();
+    trigger.setAttribute('aria-label', picking ? 'Cancel element selection' : `Comments (${badge.textContent} open)`);
+    const shown = threads.filter(row => filter.value === 'all' || row.thread.status === filter.value);
+    if (loading) stream.append(element('p', 'Loading comments…', 'hint'));
+    else if (!shown.length) stream.append(element('p', 'No threads here yet.', 'hint'));
+    for (const row of shown) {
+      const thread = row.thread, binding = bindAnchor(thread.anchor, anchors);
+      const article = element('article', '', 'thread'); article.setAttribute('part', 'thread');
+      article.append(element('span', `${thread.status === 'resolved' ? 'Resolved' : 'Open'} · Version ${thread.anchor.version}`, 'meta'));
+      if (thread.anchor.anchorId) {
+        const quote = button(thread.anchor.anchorText || 'Selected element', () => {
+          if (binding.status === 'bound' || binding.status === 'rebound') host.focus(binding.anchorId);
+        }, 'quote');
+        quote.disabled = binding.status === 'orphaned'; article.append(quote);
+        if (binding.status === 'orphaned') article.append(element('p', 'Element no longer found. Original comment kept.', 'meta'));
+        else if (binding.status === 'rebound') article.append(element('p', 'Matched to an updated element.', 'meta'));
+      }
+      for (const comment of thread.comments) { article.append(element('strong', comment.authorName), element('p', comment.body)); }
+      const actions = element('div', '', 'actions');
+      if (canComment && thread.status === 'open') actions.append(button('Reply', () => { saveDraft(); replyId = thread.id; target = null; renderComposer(); textarea.focus(); }));
+      if (canComment && options.canResolve?.(thread)) actions.append(button(thread.status === 'open' ? 'Resolve' : 'Reopen', () => {
+        void mutate(() => options.client.setStatus(thread.id, thread.status === 'open' ? 'resolved' : 'open'));
+      }));
+      for (const control of Array.from(actions.querySelectorAll('button'))) control.disabled = busy;
+      article.append(actions); stream.append(article);
+    }
+  }
+  async function refresh() {
+    const request = ++generation;
+    try { const next = await options.client.list(); if (!alive || request !== generation) return; threads = next; error = ''; }
+    catch (e) { if (alive && request === generation) error = e instanceof Error ? e.message : 'Could not load comments. Try Refresh.'; }
+    finally { if (alive && request === generation) { loading = false; renderThreads(); } }
+  }
+  async function mutate(task: () => Promise<unknown>, after?: () => void) {
+    if (busy || !canComment || !alive) return;
+    busy = true; error = ''; renderComposer(); renderThreads();
+    try { await task(); if (!alive) return; after?.(); await refresh(); live.textContent = 'Comment saved.'; }
+    catch (e) { if (alive) { error = e instanceof Error ? e.message : 'Could not save. Your draft is kept.'; renderThreads(); } }
+    finally { if (alive) { busy = false; renderComposer(); renderThreads(); } }
+  }
+  inlineInput.addEventListener('input', () => {
+    drafts.set(`inline:${target?.id ?? 'document'}`, inlineInput.value);
+    inlinePost.disabled = busy || !inlineInput.value.trim();
+  });
+  inline.addEventListener('keydown', event => {
+    if (event.key === 'Escape') { event.preventDefault(); closeInline(); }
+    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') { event.preventDefault(); inline.requestSubmit(); }
+  });
+  inline.addEventListener('submit', event => {
+    event.preventDefault();
+    const body = inlineInput.value.trim(); const anchor = target;
+    if (!body || !anchor || !canComment) return;
+    busy = true; inlinePost.disabled = true; inlineError.hidden = true;
+    void options.client.create({ body, version: options.version, anchorId: anchor.id, anchorText: anchor.text })
+      .then(async () => {
+        drafts.delete(`inline:${anchor.id}`); inlineInput.value = ''; inline.hidden = true;
+        await refresh(); live.textContent = 'Comment posted.'; setOpen(true);
+      })
+      .catch((e: unknown) => { inlineError.textContent = e instanceof Error ? e.message : 'Could not post. Your draft is kept.'; inlineError.hidden = false; })
+      .finally(() => { busy = false; inlinePost.disabled = !inlineInput.value.trim(); });
+  });
+  form.addEventListener('submit', event => {
+    event.preventDefault(); const body = textarea.value.trim(); if (!body || body.length > 4000 || !canComment) return;
+    saveDraft(); const draftKey = key(); const threadId = replyId; const selected = target;
+    void mutate(() => threadId ? options.client.reply(threadId, body) : options.client.create({
+      body, version: options.version, anchorId: selected?.id ?? null, anchorText: selected?.text ?? null,
+    }), () => { drafts.delete(draftKey); textarea.value = ''; target = null; replyId = null; });
+  });
+  const onKey = (event: KeyboardEvent) => {
+    if (event.key === 'Escape' && opened) { event.preventDefault(); setOpen(false); }
+    if (event.key === 'Tab' && opened && mobile?.matches) {
+      const controls = Array.from(panel.querySelectorAll<HTMLElement>('button:not(:disabled),textarea:not(:disabled),select')).filter(el => !el.closest('[hidden]'));
+      const first = controls[0], last = controls.at(-1);
+      if (event.shiftKey && shadow.activeElement === first) { event.preventDefault(); last?.focus(); }
+      else if (!event.shiftKey && shadow.activeElement === last) { event.preventDefault(); first?.focus(); }
+    }
+  };
+  const isTyping = (event: KeyboardEvent) => {
+    const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+    return path.some(node => node instanceof win.HTMLElement && (
+      node.tagName === 'TEXTAREA' || node.tagName === 'INPUT' || node.tagName === 'SELECT' || node.isContentEditable
+    ));
+  };
+  const onShortcut = (event: KeyboardEvent) => {
+    if (!canComment || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isTyping(event)) return;
+    const key = event.key.toLowerCase();
+    if (key === 'c') {
+      event.preventDefault();
+      if (picking) cancelSelection(); else startSelection();
+    } else if (key === 'm') {
+      event.preventDefault();
+      saveDraft(); target = null; replyId = null; setOpen(true); renderComposer(); textarea.focus();
+    } else if (event.key === 'Escape' && picking) {
+      event.preventDefault(); cancelSelection();
+    }
+  };
+  const onLoad = () => { host.reset(); if (picking) cancelSelection(); };
+  win.addEventListener('message', host.onMessage); shadow.addEventListener('keydown', onKey as EventListener); options.frame.addEventListener('load', onLoad);
+  doc.addEventListener('keydown', onShortcut as EventListener, true);
+  mobile?.addEventListener('change', syncModal);
+  host.connect(); renderComposer(); void refresh();
+  const unsubscribe = options.client.subscribe?.(() => { void refresh(); });
+  return {
+    element: root, open: () => setOpen(true), close: () => setOpen(false), refresh, startSelection,
+    /** Open the inline composer at a known anchor and rectangle; used by hosts that draw their own picker. */
+    commentInline(anchor: CommentAnchor, rect: AnchorRect) { openInline(anchor, rect); },
+    hasDraft: () => [...drafts.values()].some(value => value.trim().length > 0),
+    setPermissions(value: boolean) { canComment = value; if (!value && picking) cancelSelection(); renderComposer(); renderThreads(); },
+    destroy() { if (!alive) return; saveDraft(); host.destroy(); unsubscribe?.(); alive = false; generation++; win.removeEventListener('message', host.onMessage); doc.removeEventListener('keydown', onShortcut as EventListener, true); options.frame.removeEventListener('load', onLoad); mobile?.removeEventListener('change', syncModal); options.frame.inert = wasInert; root.remove(); },
+  };
+}

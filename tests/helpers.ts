@@ -55,6 +55,7 @@ export async function memoryHarness(): Promise<Harness> {
     state: adapter.state,
     events: log,
     webhooks,
+    caps: { grants: adapter.grants, docs: adapter.docs },
     runtime: nodeRuntime({ secret: 'test-secret-value-0123456789', events: log }),
   };
   return { deps, events, deliveries };
@@ -74,6 +75,7 @@ export async function fsHarness(): Promise<Harness> {
     state: adapter.state,
     events: log,
     webhooks,
+    caps: { grants: adapter.grants, docs: adapter.docs },
     runtime: nodeRuntime({ secret: 'test-secret-value-0123456789', events: log }),
   };
   return { deps, events, deliveries, root };
@@ -138,7 +140,7 @@ export async function postgresHarness(): Promise<Harness> {
   const pool = new pg.Pool({ connectionString: url });
   const adapter = createPostgresAdapter(pool);
   await pool.query(adapter.schema);
-  await pool.query('truncate artifact_meta, artifact_version, artifact_share, comment_thread, comment');
+  await pool.query('truncate artifact_meta, artifact_version, artifact_share, comment_thread, comment, artifact_grant, artifact_document');
 
   const events = collectingEvents();
   const deps: Deps = {
@@ -146,6 +148,57 @@ export async function postgresHarness(): Promise<Harness> {
     bodies: adapter.bodies,
     comments: adapter.comments,
     state: adapter.state,
+    caps: { grants: adapter.grants, docs: adapter.docs },
+    runtime: nodeRuntime({ secret: 'test-secret-value-0123456789', events }),
+  };
+  return { deps, events, deliveries: [] };
+}
+
+/**
+ * The Postgres adapter against PGlite (real Postgres in WASM, no Docker), through the same three-method
+ * `PgLike` a `pg` pool would be. Runs everywhere, so the native stores are always under test;
+ * ARTIFACTKIT_PG_URL adds the same suite against a server.
+ */
+export interface PgliteDb {
+  readonly pool: PgLike;
+  readonly db: import('@electric-sql/pglite').PGlite;
+}
+
+export async function pgliteDb(): Promise<PgliteDb> {
+  const { PGlite } = await import('@electric-sql/pglite');
+  const db = new PGlite();
+  const pool: PgLike = {
+    async query(text, values) {
+      const result = await db.query(text, values ? [...values] : []);
+      return { rows: result.rows as Record<string, unknown>[], rowCount: result.affectedRows ?? result.rows.length };
+    },
+  };
+  await db.exec(createPostgresAdapter(pool).schema);
+  return { pool, db };
+}
+
+let sharedPglite: Promise<PgliteDb> | undefined;
+
+/** One PGlite per test file, emptied between uses; the schema is applied once. */
+export async function freshPglite(): Promise<PgliteDb> {
+  sharedPglite ??= pgliteDb();
+  const handle = await sharedPglite;
+  await handle.db.exec(
+    'truncate artifact_meta, artifact_version, artifact_share, comment_thread, comment, artifact_grant, artifact_document cascade',
+  );
+  return handle;
+}
+
+export async function pgliteHarness(): Promise<Harness> {
+  const { pool } = await freshPglite();
+  const adapter = createPostgresAdapter(pool);
+  const events = collectingEvents();
+  const deps: Deps = {
+    store: adapter.store,
+    bodies: adapter.bodies,
+    comments: adapter.comments,
+    state: adapter.state,
+    caps: { grants: adapter.grants, docs: adapter.docs },
     runtime: nodeRuntime({ secret: 'test-secret-value-0123456789', events }),
   };
   return { deps, events, deliveries: [] };
@@ -196,11 +249,21 @@ export async function supabaseDb(): Promise<SupabaseDb> {
 
 let sharedSupabaseDb: Promise<SupabaseDb> | undefined;
 
+/** The shared Supabase-shaped PGlite, emptied. */
+export async function freshSupabaseDb(): Promise<SupabaseDb> {
+  sharedSupabaseDb ??= supabaseDb();
+  const handle = await sharedSupabaseDb;
+  await handle.db.exec(
+    'truncate artifactkit.artifact_meta, artifactkit.artifact_version, artifactkit.artifact_share, artifactkit.comment_thread, artifactkit.comment, artifactkit.artifact_grant, artifactkit.artifact_document cascade',
+  );
+  return handle;
+}
+
 export async function supabaseHarness(): Promise<Harness> {
   sharedSupabaseDb ??= supabaseDb();
   const { client, db } = await sharedSupabaseDb;
   await db.exec(
-    'truncate artifactkit.artifact_meta, artifactkit.artifact_version, artifactkit.artifact_share, artifactkit.comment_thread, artifactkit.comment cascade',
+    'truncate artifactkit.artifact_meta, artifactkit.artifact_version, artifactkit.artifact_share, artifactkit.comment_thread, artifactkit.comment, artifactkit.artifact_grant, artifactkit.artifact_document cascade',
   );
   const adapter = createSupabaseAdapter(client);
   const events = collectingEvents();
@@ -208,6 +271,7 @@ export async function supabaseHarness(): Promise<Harness> {
     store: adapter.store,
     bodies: adapter.bodies,
     comments: adapter.comments,
+    caps: { grants: adapter.grants, docs: adapter.docs },
     runtime: nodeRuntime({ secret: 'test-secret-value-0123456789', events }),
   };
   return { deps, events, deliveries: [] };

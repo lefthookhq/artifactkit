@@ -46,10 +46,10 @@ export async function openThread(
 
 export async function replyToThread(
   deps: Deps,
-  input: { threadId: string; authorId: string | null; authorName: string; body: string },
+  input: { threadId: string; authorId: string | null; authorName: string; body: string; artifactId?: string },
 ): Promise<ThreadState> {
-  const thread = await load(deps, input.threadId);
-  thread.reply({ ...input, now: deps.runtime.now() });
+  const thread = await load(deps, input.threadId, input.artifactId);
+  thread.reply({ authorId: input.authorId, authorName: input.authorName, body: input.body, now: deps.runtime.now() });
   await deps.comments.putThread(thread.state);
   await deps.runtime.events.publish([
     {
@@ -64,9 +64,9 @@ export async function replyToThread(
 
 export async function setThreadStatus(
   deps: Deps,
-  input: { threadId: string; status: 'open' | 'resolved' },
+  input: { threadId: string; status: 'open' | 'resolved'; artifactId?: string },
 ): Promise<ThreadState> {
-  const thread = await load(deps, input.threadId);
+  const thread = await load(deps, input.threadId, input.artifactId);
   if (input.status === 'resolved') thread.resolve({ now: deps.runtime.now() });
   else thread.reopen();
   await deps.comments.putThread(thread.state);
@@ -104,8 +104,12 @@ export async function listThreads(
   }));
 }
 
-async function load(deps: Deps, id: string): Promise<CommentThread> {
+/**
+ * `artifactId` is the artifact whose door the caller came through: a thread of another artifact is the same
+ * `not_found` as one that does not exist, so a right to comment on A is never a right to touch B's threads.
+ */
+async function load(deps: Deps, id: string, artifactId?: string): Promise<CommentThread> {
   const state = await deps.comments.getThread(asThreadId(id));
-  if (!state) throw notFound('No such comment thread', { id });
+  if (!state || (artifactId !== undefined && state.artifactId !== artifactId)) throw notFound('No such comment thread', { id });
   return CommentThread.rehydrate(state);
 }

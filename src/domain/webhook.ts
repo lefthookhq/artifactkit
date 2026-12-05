@@ -24,6 +24,9 @@ export const EVENT_KINDS = [
   'artifact.share.revoked',
   'artifact.viewed',
   'artifact.state.changed',
+  'artifact.data.changed',
+  'artifact.asset.uploaded',
+  'artifact.asset.deleted',
   'comment.thread.created',
   'comment.thread.resolved',
   'comment.created',
@@ -51,6 +54,12 @@ export function kindOf(event: ArtifactEvent): EventKind {
       return 'artifact.viewed';
     case 'artifact.state.changed':
       return 'artifact.state.changed';
+    case 'artifact.data.changed':
+      return 'artifact.data.changed';
+    case 'artifact.asset.uploaded':
+      return 'artifact.asset.uploaded';
+    case 'artifact.asset.deleted':
+      return 'artifact.asset.deleted';
     case 'comment.thread.created':
       return 'comment.thread.created';
     case 'comment.thread.resolved':

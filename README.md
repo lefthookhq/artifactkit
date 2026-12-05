@@ -1,16 +1,19 @@
 <p align="center">
-  <img src="assets/wordmark.svg" alt="artifactkit" width="300">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/wordmark-reverse.svg">
+    <img src="assets/wordmark.svg" alt="ArtifactKit" width="300">
+  </picture>
 </p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/artifactkit"><img alt="npm" src="https://img.shields.io/npm/v/artifactkit?color=FF5E00&labelColor=141413"></a>
+  <a href="https://www.npmjs.com/package/@artifactkitdev/core"><img alt="npm" src="https://img.shields.io/npm/v/@artifactkitdev/core?color=81184F&labelColor=421238"></a>
   <a href="https://github.com/lefthookhq/artifactkit/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/lefthookhq/artifactkit/actions/workflows/ci.yml/badge.svg"></a>
-  <img alt="license" src="https://img.shields.io/badge/license-MIT-6B6862?labelColor=141413">
+  <img alt="license" src="https://img.shields.io/badge/license-MIT-655767?labelColor=421238">
 </p>
 
-Self-hosted HTML artifacts for agents. An agent publishes one self-contained HTML page, gets a
-versioned URL back, can update it in place, and can share it — and the page is served under a
-policy strict enough that "an agent wrote this HTML" is not a security incident.
+**Your artifacts. Bring your own AI.** Give the pages you make with AI a home on your own domain.
+Connect an agent through MCP, HTTP, or the CLI to publish HTML, then let another agent update
+the same artifact. You control the share link, the stored versions, and the policy that serves the page.
 
 Left Hook runs this shape in production for its staff. `artifactkit` is the same idea, rebuilt as a
 hexagonal core you can extend: swap the store, the signer, the event sink, or the comment backend
@@ -65,8 +68,9 @@ can see an `import` crossing that boundary the other way, it is a bug.
 | Port | What the core needs | Reference implementations |
 |---|---|---|
 | `ArtifactStore` | metadata + share index, with capabilities | memory, fs, Cloudflare KV, Postgres, Supabase |
+| `GrantStore`, `DocStore` | grants and the `db` capability's documents (ADR 0007; [native stores](docs/native-stores.md)) | memory, fs, KV (docs, state-backed), Postgres, Supabase |
 | `BodyStore` | version bodies, keyed `<id>/<version>` | memory, fs, KV, Postgres, Supabase |
-| `CommentStore` | threads and comments | memory, fs, KV, Postgres, Supabase |
+| `CommentStore` | threads and comments | memory, fs, KV, Postgres, Supabase, HTTP (another deployment's REST API) |
 | `Clock`, `IdSource` | time and ids, injectable | node runtime |
 | `TokenSigner` | sign/verify a view token | HMAC (swap for KMS) |
 | `EventSink` | `artifact.published` / `updated` / `shared` / `unshared` | console, collecting (tests) |
@@ -81,6 +85,35 @@ suite runs against it when `ARTIFACTKIT_PG_URL` is set:
 docker run -d --name artifactkit-pg -e POSTGRES_PASSWORD=artifactkit -p 55444:5432 postgres:16-alpine
 ARTIFACTKIT_PG_URL=postgres://postgres:artifactkit@127.0.0.1:55444/postgres npm test
 ```
+
+### Comments when another app owns the database
+
+`artifactkit/adapters/http` is a `CommentStore` that keeps threads in a deployment which already
+owns Postgres, over that deployment's documented REST routes. Use it when the process you are
+wiring has no database of its own (an MCP server, a CLI, a worker) but the app next to it does:
+
+```ts
+import { createHttpCommentStore } from '@artifactkitdev/core/adapters/http';
+
+const comments = createHttpCommentStore({
+  baseUrl: 'https://artifacts.example.com',
+  headers: { authorization: `Bearer ${process.env.ARTIFACTKIT_TOKEN}` },
+});
+```
+
+It speaks exactly four routes: `GET /api/artifacts/:id/comments` (optionally `?anchors=[…]`),
+`POST /api/artifacts/:id/comments`, `POST /api/comments/:threadId/replies` and
+`PATCH /api/comments/:threadId`. The list route answers `ThreadView` objects; the adapter unwraps
+`thread` and returns `ThreadState[]`. Headers are the only credentials it sends — it never invents
+a token — and any non-2xx throws with the status and the server's text, so a bad token never looks
+like "no comments".
+
+`putThread` is a reproduction, not an upsert: an unknown thread is opened with its first comment,
+missing comments are posted as replies in order, and a status change is a PATCH. It is **not
+atomic**: the core calls `putThread` with the full new state, so two concurrent writers can both
+append the same reply and the app will store both. The owning app assigns thread ids and comment
+authors from the authenticated principal, not from the local `ThreadState`. See
+[`docs/http-comment-store.md`](docs/http-comment-store.md) for the full caveats.
 
 ### Behavioural differences are declared
 
@@ -155,6 +188,19 @@ artifact. The page learns no URL and no credential: every call is a `postMessage
 holds the session. Memory and Postgres do compare-and-set; Cloudflare KV refuses it rather than
 pretending. See [`docs/state.md`](docs/state.md).
 
+## Capabilities
+
+A page written for Claude's published-artifact runtime (`claude.use('db')`, `claude.use('user')`, …) runs here
+unchanged for the capabilities that are served: `user`, `db`, `artifact` (alias `self`), `comments`,
+`permissions`, `downloads`, `assets` (uploads served at `/_blob/<id>`), `files` (read-only project files as the viewer). A publisher declares them (`capabilities: { db: {}, user: { scopes: ['profile'] } }`;
+omit to keep, `{}` to clear, non-empty is the full set), access is graded `view` < `interact` < `admin` < `owner`,
+and everything still travels one `postMessage` channel through the viewer chrome: the page learns no URL and no
+credential. `db` has live snapshots, per-path rules and `data/users/<id>` private even from the owner; agents reach
+the same documents through the `artifact_data` MCP tool and `/api/artifacts/{id}/data`. Anything not served
+(`room`, `sample`, `mcp`, `dictation`) is refused at publish with the reason, never a silent `null`.
+Every limit and every difference from Claude is stated in [`docs/capabilities.md`](docs/capabilities.md);
+the design is [ADR 0007](docs/adr/0007-capability-runtime.md).
+
 ## Activity
 
 Every mutation is recorded with a global `seq`, and `GET /api/artifacts/{id}/events?after=<seq>` reads
@@ -191,14 +237,21 @@ failures. Delivery is a port: `createInProcessSender()` by default,
 - **MCP** — seven tools, mountable in any MCP server (below).
 - **REST** — the same use cases behind `/api/artifacts`, documented by an OpenAPI 3.1 document at
   `/openapi.json` and rendered with Scalar at `/docs`. `npm run openapi` writes `docs/openapi.json`.
-- **CLI** — `npx artifactkit publish ./q1.html --title "Q1 plan"`, plus `list`, `get`, `edit`,
-  `share`, `unshare`, `rm`. Point it anywhere with `ARTIFACTKIT_URL` + `ARTIFACTKIT_TOKEN`.
+- **CLI** — `npx --package=@artifactkitdev/core artifactkit publish ./q1.html --title "Q1 plan"`, plus `update`, `list`, `get`,
+  `edit`, `share`, `unshare`, `rm`. `--normalize` wraps an HTML fragment into a complete document, `--capabilities '{"db":{}}'`
+  declares the runtime a page uses, `--upload` sends the page through a one-time upload ticket. Point it anywhere with
+  `ARTIFACTKIT_URL` + `ARTIFACTKIT_TOKEN`.
+- **Upload tickets** — for a page too large to pass through an agent's context: the `artifact_upload_url` MCP tool (or
+  `POST /api/uploads`) returns a single-use, short-lived URL scoped to one artifact and one operation; `curl -T page.html`
+  it and the page is published or updated with the same version guard and permission checks. See
+  [docs/capabilities.md](docs/capabilities.md#publishing).
 
 ## MCP
 
-Seven tools over the same use cases: `artifact_publish`, `artifact_update`, `artifact_get`,
-`artifact_list`, `artifact_share`, `artifact_unshare`, `artifact_delete`. Mount them on the official
-SDK or roll them into an MCP server you already run:
+Publish, list, version, and share artifacts from an MCP client. Open a private inline preview with
+comments and replies in an MCP Apps client, or use the review tools in a text client. Mount the tools
+on the official SDK or include them in an MCP server you already run.
+See the [review tools and hosting guide](docs/hosting.md#artifact-review).
 
 ```ts
 registerArtifactTools(server, deps, { auth: delegatedAuth(), baseUrl: 'https://artifactkit.dev' });
@@ -223,18 +276,61 @@ has the event contract and a PostHog-wired Worker you can deploy: `examples/lead
 five versions, 256 KB, seven-day TTL, a separate demo host, and a report queue. `POST /api/interest`
 records "would you pay for hosted" votes from the landing page in `site/index.html`.
 
+## Collaboration and access policy
+
+Optional and off unless wired. `Deps.access` takes an `AccessStore` and `Deps.state` the shared-state store; the
+Supabase adapter provides both (apply `SUPABASE_COLLABORATION_SCHEMA_SQL` after the base schema). `AccessSettings`
+carries a **link role** (`viewer`, `commenter`, `contributor`, `editor`, or `null` for email-only access), **named email grants**
+with the same roles, verified-email commenting and optional lead capture. The pure policy is in
+`@artifactkitdev/core/domain/access` and its use cases in `application/access`: `accessFor` grants commenting and
+editing to verified identities only, editors may update HTML and shared state but never change settings, ownership
+or delete, and the owner always has full access. `levelFor` maps the stored roles onto the capability levels (viewer
+and commenter `view`, contributor `interact`, editor `admin`, plus an orthogonal `comment` permission; the link
+role is capped at `view` for visitors without a verified email; [ADR 0006](docs/adr/0006-access-roles-and-levels.md)), and
+the capability service uses it whenever an artifact has settings. A link role above viewer is refused where the
+deployment cannot identify visitors (wire a `PrincipalDirectory` or set `Deps.verifiesVisitors`). Hosts own identity verification, the viewer and every route
+check; the built-in REST state and comment routes stay owner-only. See [`docs/collaboration.md`](docs/collaboration.md).
+
+### Optional audience analytics (`adapters/posthog`, `Deps.analytics`)
+
+`Deps.analytics` accepts an `AnalyticsStore`. Memory and Supabase adapters provide it; other
+adapters can implement the port independently. Supabase deployments apply the exported
+`SUPABASE_ANALYTICS_SCHEMA_SQL` after the base and collaboration schemas. No analytics are
+collected unless the port is wired. The HTTP handler records successful audience HTML GETs,
+excluding owner preview tokens, HEADs and errors. Signed guest claims may provide stable
+`visitId` and opaque `viewerKey`; otherwise the handler uses a browser cookie and a new visit ID.
+Duplicate visit IDs count once per artifact. Summaries return views, distinct viewers and live
+comment counts including replies across versions. Metrics failures do not break page delivery.
+
+These are estimated audience counts, without historical backfill or bot filtering. Hosts should
+explain cookie/account identity limitations, authorize summary access and own the analytics UI.
+The view table stores opaque identifiers, not raw emails or IPs; deletion cascades with the artifact.
+
+### Component comment bridge (`browser/comments`, `browser/bridge`)
+
+Two comment-targeting paths coexist. The host-injected picker (`comments: true`) needs no artifact code. The
+artifact-side `installCommentBridge` reports ephemeral element geometry (`isCommentMessage`, `commentAnchorId`,
+`bindAnchor` for exact/rebound/orphan status) for hosts that draw their own picker. Its anchor type and guard are
+exported as `ComponentAnchor` / `isComponentAnchor` because `CommentAnchor` / `isCommentAnchor` belong to the
+picker protocol. See [`docs/component-comments.md`](docs/component-comments.md).
+
 ## Releasing
 
-Changesets on `main`: add one with `npm run changeset`, merge, and the Release workflow opens a
-"Version Packages" PR; merging it publishes to npm with provenance signed by the workflow identity
-(configure trusted publishing for the package, or set `NPM_TOKEN`). No long-lived token in the repo,
-no manual `npm version`.
+The npm package is `@artifactkitdev/core`; its executable remains `artifactkit`.
+Changesets opens version PRs. Publication is a separate manual GitHub Actions workflow using npm
+trusted publishing (OIDC), provenance, and Sean's approval through the `npm-release` environment.
+`main` releases to `latest`; Changesets prereleases on `next` release to `next`.
 
 ```bash
-npm run changeset      # pick the bump, write one line for the changelog
-npm run build          # dist/ + .d.ts, imports rewritten to .js
-npm test               # the full suite
+npm run changeset      # choose @artifactkitdev/core, bump and changelog note
+npm run typecheck
+npm test
+npm run test:package   # actual packed install, public exports/types and CLI
 ```
+
+Sean has secured `artifactkit.dev` and the `artifactkitdev` npm organization. Publishing remains
+disabled pending the approved first publication and trusted-publisher setup. See [the release runbook](docs/releases.md) and [agent instructions](AGENTS.md).
+No npm publishing token is stored in Actions, and merging a version PR does not publish.
 
 ## Status
 
@@ -245,5 +341,11 @@ explainer artifact (`site/`).
 
 Not yet: the React viewer chrome (prototype exists outside this repo), a Postgres adapter, realtime
 fan-out for comments, notifications. Drafted and next, in that order.
+
+## Element comments and viewer chrome
+
+Enable automatic element selection with the host's `comments: true` serving option, then mount the optional framework-independent `@artifactkitdev/core/browser/comments` chrome in your trusted viewer. It provides a quiet top-right comment button, an on-demand drawer, replies/resolution, version-aware anchors and configurable document/mockup/presentation/sales-room defaults. No agent-authored instrumentation is needed. See [the integration guide](docs/comments.md) and run `npm run demo:comments` for a local example. Publishing permissions and credentials stay on the host.
+
+A source-checkout [presentation starter](docs/presentation-template.md) extracts stable slides, reveal steps and separate presenter data from the supplied InSite reference. Build it with `npm run example:presentation`; publish only its public HTML if desired.
 
 MIT · © Left Hook

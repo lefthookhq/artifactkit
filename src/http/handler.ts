@@ -9,10 +9,13 @@
 import { serveArtifact, toCode, type Deps } from '../application/artifacts.ts';
 import { GATE_COOKIE, PASS_TTL_SECONDS, captureLead, inspectEmail, mintPass, readPass, resolveGateTarget, type GateTarget } from '../application/gate.ts';
 import { ERROR_PAGE_CSP } from '../domain/policy/csp.ts';
+import { withCommentPicker } from '../browser/comment-picker.ts';
+import { allowShimInCsp, injectCompatShim } from '../browser/shim.ts';
 import { ARTIFACT_ID_PATTERN } from '../domain/artifact/artifact.ts';
 import { createInProcessRateLimit } from '../adapters/memory/rate-limit.ts';
 import { GATE_CSP, renderGatePage } from './gate-page.ts';
 import { HOME_CSP, renderHomePage } from './home-page.ts';
+import { createBlobHandler } from './blob.ts';
 import type { AnalyticsSink, LeadStore, RateLimiter } from '../ports/index.ts';
 
 /**
@@ -53,6 +56,8 @@ export interface HomeOptions {
 }
 
 export interface HandlerOptions {
+  /** Automatically install element selection in authenticated framed views; raw shares stay unchanged. */
+  readonly comments?: boolean;
   readonly deps: Deps;
   /** Only requests addressed to this host are served. Empty string disables the check (tests, demo). */
   readonly artifactsHost: string;
@@ -64,6 +69,12 @@ export interface HandlerOptions {
   readonly gate?: GateOptions;
   /** Opt-in lost-and-found page at `/`. Omitted = the old 404, exactly. */
   readonly home?: HomeOptions;
+  /**
+   * Install the capability shim (`claude.use`) into pages that declare capabilities. Default true;
+   * set false when the embedding app bundles `./browser/compat` itself. Pages that declare nothing
+   * are never touched either way.
+   */
+  readonly injectShim?: boolean;
 }
 
 const COMMON: Record<string, string> = {
@@ -80,11 +91,17 @@ export function createArtifactHandler(options: HandlerOptions): (request: Reques
   const gate = options.gate;
   // `home: {}` enables the page; `home: { enabled: false }` (or no `home`) is the old 404.
   const home = options.home && options.home.enabled !== false ? options.home : undefined;
+  // `/_blob/<id>` exists only where the deployment wired an asset store (ADR 0007, `assets`).
+  const blobs = options.deps.caps?.assets ? createBlobHandler(options.deps) : undefined;
 
   // Created once per handler, so the windows outlive a request. Two budgets: the reader's, which is
   // the one that stops a script working through a list, and the artifact's, which is the blunt cap.
   const readerLimit = gate?.enabled ? (gate.limiter ?? createInProcessRateLimit({ limit: 5, windowMs: 10 * 60 * 1000 })) : undefined;
   const artifactLimit = gate?.enabled ? createInProcessRateLimit({ limit: 50, windowMs: 60 * 60 * 1000 }) : undefined;
+
+  const shimWanted = (served: { declaresCapabilities: boolean }) => options.injectShim !== false && served.declaresCapabilities;
+  const withShim = (html: string, served: { declaresCapabilities: boolean }) => (shimWanted(served) ? injectCompatShim(html) : html);
+  const cspFor = (served: { csp: string; declaresCapabilities: boolean }) => (shimWanted(served) ? allowShimInCsp(served.csp) : served.csp);
 
   return async (request) => {
     if (options.artifactsHost) {
@@ -93,8 +110,23 @@ export function createArtifactHandler(options: HandlerOptions): (request: Reques
       if (host !== options.artifactsHost && url.hostname !== options.artifactsHost) return notFound();
     }
 
+    const browserCookie = 'ak_viewer';
+    const existingBrowser = cookieOf(request, browserCookie);
+    const browserId = existingBrowser && /^[A-Za-z0-9_-]{20,80}$/.test(existingBrowser) ? existingBrowser : options.deps.runtime.ids.shareToken();
+    let analytics: { viewerKey: string; visitId: string } | undefined;
+    try { analytics = options.deps.analytics ? {
+      viewerKey: (await options.deps.runtime.signer.sign(`analytics-browser:${browserId}`)).split('.').at(-1)!,
+      visitId: options.deps.runtime.ids.shareToken(),
+    } : undefined; } catch { /* Optional analytics must not prevent delivery. */ }
+    const analyticsCookie = analytics && browserId !== existingBrowser ? {
+      'Set-Cookie': `${browserCookie}=${browserId}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax${new URL(request.url).protocol === 'https:' ? '; Secure' : ''}`,
+    } : {};
     const method = request.method.toUpperCase();
     const url = new URL(request.url);
+    if (blobs) {
+      const served = await blobs(request, url.pathname);
+      if (served) return served;
+    }
     const view = /^\/v\/([^/]+)\/?$/.exec(url.pathname);
     const share = /^\/s\/([^/]+)\/?$/.exec(url.pathname);
     const gated = gate?.enabled === true && Boolean(share?.[1] && SHARE_TOKEN.test(share[1])) && readerLimit !== undefined;
@@ -145,13 +177,14 @@ export function createArtifactHandler(options: HandlerOptions): (request: Reques
           nowSeconds: nowSeconds(),
           viewTokenTtl: 0,
           recordView: method === 'GET',
+          ...(analytics ? { analytics } : {}),
         });
         return page(
-          served.html,
+          withShim(served.html, served),
           method,
           // A gated artifact must not be replayable from a cache after the pass expires.
-          { ...served, frameAncestors: [], cacheControl: gate?.enabled ? 'private, no-store' : served.cacheControl },
-          gate?.enabled ? { Vary: 'Cookie' } : {},
+          { ...served, csp: cspFor(served), frameAncestors: [], cacheControl: gate?.enabled ? 'private, no-store' : served.cacheControl },
+          { ...(gate?.enabled ? { Vary: 'Cookie' } : {}), ...analyticsCookie },
         );
       }
       if (view?.[1] && ARTIFACT_ID_PATTERN.test(view[1])) {
@@ -168,9 +201,11 @@ export function createArtifactHandler(options: HandlerOptions): (request: Reques
             // conditional 304 (should this handler grow one) asks for nothing at all: counting either
             // would report one visit twice.
             recordView: method === 'GET',
+            ...(analytics ? { analytics } : {}),
           },
         );
-        return page(served.html, method, served);
+        const shimmed = withShim(served.html, served);
+        return page(options.comments ? withCommentPicker(shimmed) : shimmed, method, { ...served, csp: cspFor(served) }, analyticsCookie);
       }
       return notFound();
     } catch (error) {

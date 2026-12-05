@@ -35,7 +35,7 @@ Two scopes, never merged for the same key:
 | scope | who sees it | requires |
 |---|---|---|
 | `personal:<principal>` (default) | the person viewing | nothing |
-| `shared` | everyone who can see the artifact | the artifact has a share link |
+| `shared` | everyone who can see the artifact | the artifact has a share link; **writing or deleting needs the editor level (`admin`) or above**, reading and listing do not |
 
 ## Limits
 
@@ -76,7 +76,7 @@ pretending, because a silent last-write-wins is exactly the bug the caller was t
 
 ```ts
 // chrome side
-import { createStorageHost } from 'artifactkit/browser/host';
+import { createStorageHost } from '@artifactkitdev/core/browser/host';
 
 const host = createStorageHost({
   frame: () => iframe.contentWindow,
@@ -87,13 +87,19 @@ window.addEventListener('message', host.onMessage);
 
 ```ts
 // page side — usually inlined into the artifact by the publisher
-import { installStorageBridge } from 'artifactkit/browser/bridge';
+import { installStorageBridge } from '@artifactkitdev/core/browser/bridge';
 const { storage } = installStorageBridge();
 globalThis.artifactkit = { storage };
 ```
 
-## Not in this slice
+## Related capabilities
 
-- **Events.** `artifact.state.changed` is published to the `EventSink` (never with the value), but the
-  cursor endpoint and webhook delivery are ADR 0003 phases 2–3.
-- **Comments on state.** Threads still bind to rendered text, not to a key.
+- **The capability runtime.** `artifactkit.storage` is now an alias over the single capability channel
+  (`artifactkit.cap`, [ADR 0007](adr/0007-capability-runtime.md)); `window.storage` is installed beside it. Key-value
+  state is for a page's own bits; documents, queries, live snapshots and per-person private data are the `db`
+  capability. See [capabilities](capabilities.md).
+
+- **Events.** `artifact.state.changed` is published to the `EventSink` (never with the value).
+  The [activity cursor](activity.md) and [webhook delivery](webhooks.md) are implemented;
+  your host must wire the event log and delivery service and run the webhook drain.
+- **Comments on state are not implemented.** Threads still bind to rendered text, not to a key.

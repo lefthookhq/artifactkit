@@ -55,7 +55,7 @@ async function allKeys(kv: KVNamespaceLike, prefix: string): Promise<string[]> {
 export function createKvAdapter(kv: KVNamespaceLike): KvAdapter {
   const state = createKvStateStore(kv);
   const store: ArtifactStore = {
-    capabilities: { atomicConditionalWrite: false, consistentListings: false, transactionalBodies: false },
+    capabilities: { atomicConditionalWrite: false, consistentListings: false, transactionalBodies: false, keepsRuntimeDeclaration: true },
 
     async get(id) {
       const raw = await kv.get(metaKey(id));

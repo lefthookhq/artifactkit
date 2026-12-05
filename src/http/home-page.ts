@@ -77,15 +77,15 @@ export function renderHomePage(input: HomePageInput): string {
   }
   .skip:focus { left: 1rem; top: 1rem; }
   .bar { border-bottom: 1px solid var(--hairline); }
-  .bar .shell { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding-top: 1.35rem; padding-bottom: 1.35rem; }
-  .lockup { margin: 0; font-weight: 600; font-size: 1.05rem; letter-spacing: -0.01em; }
+  .bar .shell { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; padding-top: 1.35rem; padding-bottom: 1.35rem; }
+  .lockup { margin: 0; overflow-wrap: anywhere; min-width: 0; font-weight: 600; font-size: 1.05rem; letter-spacing: -0.01em; }
   .lockup .kind { color: var(--grey); font-weight: 500; }
   .cta {
-    flex: none; display: inline-block; background: var(--orange); color: var(--paper);
-    padding: .55rem .95rem; border-radius: 6px; font-size: .9rem; font-weight: 600;
+    flex: none; display: inline-block; background: var(--orange); color: var(--ink);
+    padding: .75rem .95rem; min-height: 44px; border-radius: 6px; font-size: .9rem; font-weight: 600;
     text-decoration: none; line-height: 1.2;
   }
-  .cta:hover { filter: brightness(.94); color: var(--paper); }
+  .cta:hover { filter: brightness(.94); color: var(--ink); }
   main { padding: 3.5rem 0 4rem; }
   h1 {
     margin: 0 0 1rem; max-width: 20ch; font-size: clamp(1.8rem, 5vw, 2.6rem);
@@ -126,8 +126,8 @@ export function renderHomePage(input: HomePageInput): string {
       <h2 id="shared">You were probably shared a link</h2>
       <p>A share link looks like <code>/s/</code> followed by 43 letters, digits, <code>-</code> and
       <code>_</code>.</p>
-      <p>It always opens the page's current version, so a link you saved still works after the page
-      is updated. If it no longer opens, whoever shared it has revoked it.</p>
+      <p>It opens the page's current version. If a link no longer opens, it may have expired, been
+      revoked, or require access from whoever shared it.</p>
     </section>
 
     <section aria-labelledby="own">
@@ -142,7 +142,8 @@ export function renderHomePage(input: HomePageInput): string {
       <p>A page can run its own inline scripts and draw anything it carries inside the file; a
       library may load from a small allowlist of CDNs. It cannot make its own network requests or
       read this host's cookies or storage: <code>connect-src 'none'</code> is enforced, and the page
-      runs in a sandbox on an opaque origin.</p>
+      runs in a sandbox on an opaque origin. When enabled by the host, approved capabilities
+      can provide controlled access to features such as saved state and comments.</p>
     </section>
   </div>
 </main>
