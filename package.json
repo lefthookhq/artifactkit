@@ -1,7 +1,7 @@
 {
   "name": "@artifactkitdev/core",
-  "version": "0.2.3",
-  "description": "Self-hosted HTML artifacts for agents: publish, version, share \u2014 with a hexagonal core you can extend.",
+  "version": "0.3.0",
+  "description": "Self-hosted HTML artifacts for agents: publish, version, share — with a hexagonal core you can extend.",
   "type": "module",
   "license": "MIT",
   "author": "Left Hook (https://lefthook.com)",
@@ -72,6 +72,10 @@
     "./adapters/postgres": {
       "types": "./dist/adapters/postgres/index.d.ts",
       "default": "./dist/adapters/postgres/index.js"
+    },
+    "./adapters/http": {
+      "types": "./dist/adapters/http/index.d.ts",
+      "default": "./dist/adapters/http/index.js"
     },
     "./mcp": {
       "types": "./dist/mcp/index.d.ts",
@@ -204,7 +208,7 @@
     "registry": "https://registry.npmjs.org"
   },
   "scripts": {
-    "build": "node scripts/build-compat-shim.mjs && tsc -p tsconfig.build.json",
+    "build": "node scripts/build-compat-shim.mjs && npm run build:mcp-app && tsc -p tsconfig.build.json",
     "prepare": "npm run build",
     "prepublishOnly": "npm run build && npm test",
     "release": "node scripts/release-policy.mjs --publish && changeset publish --no-git-tag --from-pack-dir release-pack",
@@ -212,7 +216,7 @@
     "openapi": "node --import tsx scripts/openapi.ts",
     "test": "node --import tsx --test tests/*.test.ts tests/release.test.mjs",
     "test:watch": "node --import tsx --test --watch tests/*.test.ts",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "npm run build:mcp-app && tsc --noEmit",
     "demo": "node --import tsx examples/memory-server.ts",
     "release:version": "changeset version && npm install --package-lock-only --ignore-scripts --no-audit --no-fund",
     "release:plan": "changeset publish-plan",
@@ -225,14 +229,17 @@
     "example:presentation": "node --import tsx examples/presentation/build.ts",
     "check:contract": "node --import tsx scripts/check-contract.ts",
     "demo:queue": "node --import tsx scripts/demo-queue-host.ts",
+    "build:mcp-app": "node scripts/build-mcp-review-app.mjs",
     "build:shim": "node scripts/build-compat-shim.mjs"
   },
   "devDependencies": {
     "@changesets/cli": "3.1.0",
     "@electric-sql/pglite": "^0.6.1",
+    "@modelcontextprotocol/ext-apps": "2.0.4",
     "@types/jsdom": "30.0.0",
     "@types/node": "^22.10.0",
     "@types/pg": "^8.23.1",
+    "esbuild": "0.28.2",
     "jsdom": "31.0.1",
     "pg": "^8.23.1",
     "tsx": "^4.19.0",

@@ -1,5 +1,24 @@
 # @artifactkitdev/core
 
+## 0.3.0
+
+### Minor Changes
+
+- 2e128ee: Compact comment chrome and keyboard shortcuts: the panel is a small floating card instead of a
+  full-height sidebar, `c` starts element selection, `m` comments on the whole page, and Esc cancels.
+  The shortcut hints sit in the panel footer. The picker already switched the cursor to a crosshair;
+  that behaviour is unchanged and now documented next to the shortcuts.
+- 2e128ee: Add `@artifactkitdev/core/adapters/http`: `createHttpCommentStore`, a `CommentStore` that keeps
+  comment threads in a deployment which owns Postgres, over the documented comment routes
+  (`GET/POST /api/artifacts/:id/comments`, `POST /api/comments/:threadId/replies`,
+  `PATCH /api/comments/:threadId`). `putThread` is expressed as create/reply/PATCH rather than an
+  upsert, so it is not atomic; see `docs/http-comment-store.md`.
+- bc01934: Inline comment composer: picking an element opens a thin, translucent box next to it, almost all
+  textarea, instead of putting the composer in the corner panel. The picker now reports the element's
+  viewport rectangle (optional field, older hosts unaffected), and `commentInline(anchor, rect)` lets a
+  host that draws its own picker open the same composer.
+- 218e47f: Add owner-scoped MCP tools for previewing artifact versions, reading anchored comments, posting replies and polling event history. Ship a mountable MCP App review panel and an agent skill for the same workflow.
+
 ## 0.2.3
 
 ### Patch Changes

@@ -1,9 +1,9 @@
-import { COMMENT_HOST_CHANNEL, isPickerMessage, type CommentAnchor } from './comment-protocol.ts';
+import { COMMENT_HOST_CHANNEL, isPickerMessage, type AnchorRect, type CommentAnchor } from './comment-protocol.ts';
 
 export interface CommentHostOptions {
   frame: () => Window | null;
   onAnchors?: (anchors: readonly CommentAnchor[]) => void;
-  onSelect?: (anchor: CommentAnchor) => void;
+  onSelect?: (anchor: CommentAnchor, rect?: AnchorRect) => void;
   onCancel?: () => void;
 }
 /** The mounted frame is the trust boundary; the session prevents messages from an older document. */
@@ -25,7 +25,7 @@ export function createCommentHost(options: CommentHostOptions) {
       if (message.type === 'ready') { send({ type: 'connect' }); return; }
       if (message.session !== session) return;
       if (message.type === 'anchors') options.onAnchors?.(message.anchors);
-      else if (message.type === 'selected') options.onSelect?.(message.anchor);
+      else if (message.type === 'selected') options.onSelect?.(message.anchor, message.rect);
       else options.onCancel?.();
     },
     destroy() { send({ type: 'mode', enabled: false }); alive = false; },
