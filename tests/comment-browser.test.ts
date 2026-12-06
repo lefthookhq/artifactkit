@@ -5,7 +5,7 @@ import { COMMENT_PICKER_SCRIPT, withCommentPicker } from '../src/browser/comment
 import { isPickerMessage } from '../src/browser/comment-protocol.ts';
 import { createCommentHost } from '../src/browser/comment-host.ts';
 import { mountCommentViewer } from '../src/browser/comment-viewer.ts';
-import type { CommentClient, NewComment } from '../src/browser/comment-client.ts';
+import { createCommentClient, type CommentClient, type NewComment } from '../src/browser/comment-client.ts';
 import type { CommentAnchor } from '../src/browser/comment-protocol.ts';
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 20));
@@ -83,4 +83,26 @@ test('failed posts preserve drafts across panel close and read-only viewers cann
   f.ui.close(); f.ui.open(); assert.equal(input.value, 'Keep this draft'); assert.equal(f.ui.hasDraft(), true); assert.match(f.shadow.textContent!, /Offline/);
   f.ui.setPermissions(false); f.shadow.querySelector('form')!.dispatchEvent(new f.dom.window.Event('submit', { cancelable: true })); assert.equal(f.shadow.querySelector('form')!.hidden, true);
   f.ui.destroy(); f.dom.window.close();
+});
+
+
+test('the standard comment client invalidates changed threads by default and supports manual-only hosts', async (t) => {
+  const calls: number[] = [];
+  const fetcher: typeof fetch = async (input) => {
+    const after = Number(new URL(String(input)).searchParams.get('after'));
+    calls.push(after);
+    const events = after === 0 ? [
+      { seq: 1, event: { type: 'comment.created' } },
+      { seq: 2, event: { type: 'comment.thread.resolved' } },
+    ] : [];
+    return Response.json({ events, cursor: 2 });
+  };
+  const options = { baseUrl: 'https://kit.test', artifactId: 'art_notes', fetch: fetcher };
+  const client = createCommentClient(options);
+  let refreshes = 0;
+  t.after(client.subscribe!(() => { refreshes++; }));
+  await tick();
+  assert.equal(refreshes, 1, 'refresh once for the whole batch');
+  assert.deepEqual(calls, [0, 2]);
+  assert.equal(createCommentClient({ ...options, live: false }).subscribe, undefined);
 });

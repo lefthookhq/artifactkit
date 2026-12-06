@@ -47,7 +47,7 @@ import {
 const viewer = mountCommentViewer({
   frame: document.querySelector<HTMLIFrameElement>('#artifact')!,
   version: displayedVersion,
-  client: createCommentClient({ artifactId, live: true }),
+  client: createCommentClient({ artifactId }),
   canComment: permissions.comment,
   canResolve: thread => permissions.resolve(thread),
   experience: 'document',
@@ -58,7 +58,7 @@ Supply the actual displayed version, not whichever version happens to be latest.
 
 The stock HTTP comment routes are owner-scoped. Hosts with delegated/team/share permissions implement those policies in their own driving adapters and provide a matching client. Setting `canComment: true` in a browser only changes controls; it never grants server access. HTTP requests for another owner's thread/artifact are refused. A thread cannot be attached through HTTP to a nonexistent version.
 
-`live: true` follows the existing artifact activity cursor with bounded long polling. Committed comment events invalidate the stream. Destroying the viewer aborts polling. If an event endpoint is absent or fails, the manual Refresh control continues to work. This is not a durable WebSocket/presence service; applications may provide their own `subscribe` callback and reconnect policy.
+The stock client follows the artifact activity cursor while the comment viewer is mounted. Comment events prompt it to fetch the current thread list. Destroying the viewer stops polling. On a host without a cursor, readers can use Refresh. Pass `live: false` to manage refresh yourself, or supply a custom client's `subscribe` method to use a push transport.
 
 ## Customize or replace the chrome
 

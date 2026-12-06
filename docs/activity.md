@@ -40,10 +40,12 @@ fetches the thing if it needs it.
 |---|---|---|
 | memory | exact | reference implementation, gap-free |
 | filesystem | exact, single process | append-only JSONL per artifact + a counter file |
-| Postgres | exact, concurrent-safe | `bigserial`, insert returns the seq, so two appends cannot share one |
+| Postgres | exact, concurrent-safe | a transaction-scoped lock orders batches before allocating sequence numbers |
+| Supabase (schema v3) | serialized appends | the mutation and its events commit in one RPC |
 
-The Postgres one is the only adapter that is safe with more than one process; the counter in the
-filesystem adapter is a read-modify-write, the same restriction the artifact store has.
+The stock REST and MCP handlers use the adapter's activity log by default. A custom host can import `createEventService` from `@artifactkitdev/core` to wire its own reader and telemetry sink. On Supabase, use the same `adapter.events` instance for the reader and the sink so the service recognizes events already committed with the write.
+
+The Supabase cursor works across serverless instances. Apply the updated adapter migration before releasing a host that depends on cross-viewer updates. Older schemas continue to serve existing artifacts and advertise that live updates are unavailable. The filesystem counter is intended for a single process.
 
 ## Telemetry is a side channel, not the record
 

@@ -19,6 +19,7 @@ import {
 } from '../application/artifacts.ts';
 import { createStateService } from '../application/state.ts';
 import { mintUploadTicket } from '../application/upload.ts';
+import { withDefaultActivity } from '../application/events.ts';
 import { createCapabilityService } from '../application/capabilities/service.ts';
 import { dbActorOf } from '../application/capabilities/db.ts';
 import { isLevel } from '../domain/level/level.ts';
@@ -363,7 +364,8 @@ const SPECS: readonly ToolSpec[] = [
   },
 ];
 
-export function createArtifactTools(deps: Deps, options: ToolOptions): ArtifactTools {
+export function createArtifactTools(input: Deps, options: ToolOptions): ArtifactTools {
+  const deps = withDefaultActivity(input);
   const base = (options.baseUrl ?? '').replace(/\/$/, '');
   const link = (path: string) => (base ? `${base}${path}` : path);
 
