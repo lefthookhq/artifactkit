@@ -23,6 +23,42 @@ import { clampLimit, parseCursor } from '../src/domain/events.ts';
 import { memoryHarness, PAGE } from './helpers.ts';
 import type { EventLog } from '../src/ports/index.ts';
 import type { ArtifactEvent } from '../src/domain/artifact/artifact.ts';
+import type { PgLike } from '../src/adapters/postgres/index.ts';
+
+for (const prepare of [false, true]) {
+  it(`Postgres event batches survive driver JSON encoding (prepare=${prepare})`, { skip: !process.env.ARTIFACTKIT_PG_URL }, async () => {
+    const { default: postgres } = await import('postgres');
+    const sql = postgres(process.env.ARTIFACTKIT_PG_URL!, { max: 1, prepare, onnotice: () => {} });
+    const schema = `ak_event_binding_${process.pid}_${Number(prepare)}`;
+    try {
+      await sql.unsafe('create schema ' + schema);
+      await sql.begin(async tx => {
+        await tx.unsafe('set local search_path to ' + schema);
+        await tx.unsafe(EVENTS_SCHEMA_SQL);
+        const pool: PgLike = {
+          async query(text, values = []) {
+            const rows = await tx.unsafe<Record<string, unknown>[]>(text, values as Parameters<typeof tx.unsafe>[1]);
+            return { rows: Array.from(rows) };
+          },
+        };
+        const log = createPostgresEventLog(pool);
+        const incoming = [
+          { artifactId: 'art_a', event: published('art_a'), at: clock.now().toISOString() },
+          { artifactId: 'art_b', event: { ...updated('art_b', 2), by: 'Sean — "builder"' }, at: clock.now().toISOString() },
+        ];
+        assert.deepEqual(await log.append(incoming), [1, 2]);
+        assert.deepEqual(await log.sinceAll(0, 10), incoming.map((record, i) => ({ ...record, seq: i + 1 })));
+        assert.deepEqual(await log.since('art_b', 1, 10), [{ ...incoming[1], seq: 2 }]);
+        assert.deepEqual(await log.sinceAll(2, 10), []);
+        assert.deepEqual(await log.append([]), []);
+        assert.equal((await log.sinceAll(0, 10)).length, 2);
+      });
+    } finally {
+      try { await sql.unsafe('drop schema if exists ' + schema + ' cascade'); }
+      finally { await sql.end(); }
+    }
+  });
+}
 
 const clock = { now: () => new Date('2026-11-27T12:00:00.000Z') };
 
