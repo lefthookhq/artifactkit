@@ -62,6 +62,18 @@ export function buildDocument(base: string): Record<string, unknown> {
       { name: 'data', description: 'A page\'s db documents, as the authenticated principal at its level' },
     ],
     paths: {
+      '/api/contract': {
+        get: {
+          tags: ['artifacts'], summary: 'Read effective publishing limits and upload-ticket support',
+          responses: { '200': { description: 'The configured page cap (bytes) and ticket support', content: { 'application/json': { schema: {
+            type: 'object', required: ['limits', 'uploadTickets'], properties: {
+              limits: { type: 'object', required: ['maxBytes'], properties: { maxBytes: { type: 'integer', minimum: 1 } } },
+              uploadTickets: { type: 'boolean' },
+            },
+          } } } }, ...replies() },
+        },
+        head: { tags: ['artifacts'], summary: 'Check publishing contract access', responses: { '200': { description: 'Same headers as GET, empty body' }, ...replies() } },
+      },
       '/api/artifacts': {
         post: {
           tags: ['artifacts'],

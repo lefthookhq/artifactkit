@@ -39,6 +39,138 @@
     }
   ],
   "paths": {
+    "/api/contract": {
+      "get": {
+        "tags": [
+          "artifacts"
+        ],
+        "summary": "Read effective publishing limits and upload-ticket support",
+        "responses": {
+          "200": {
+            "description": "The configured page cap (bytes) and ticket support",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "limits",
+                    "uploadTickets"
+                  ],
+                  "properties": {
+                    "limits": {
+                      "type": "object",
+                      "required": [
+                        "maxBytes"
+                      ],
+                      "properties": {
+                        "maxBytes": {
+                          "type": "integer",
+                          "minimum": 1
+                        }
+                      }
+                    },
+                    "uploadTickets": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not your artifact",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Version conflict — re-read and retry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "tags": [
+          "artifacts"
+        ],
+        "summary": "Check publishing contract access",
+        "responses": {
+          "200": {
+            "description": "Same headers as GET, empty body"
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not your artifact",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Version conflict — re-read and retry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/artifacts": {
       "post": {
         "tags": [

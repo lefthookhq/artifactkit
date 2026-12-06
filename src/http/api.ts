@@ -29,6 +29,7 @@ import {
 import { listThreads, openThread, replyToThread, setThreadStatus } from '../application/comments.ts';
 import { createStateService } from '../application/state.ts';
 import { asArtifactId } from '../domain/artifact/artifact.ts';
+import { DEFAULT_LIMITS } from '../domain/policy/contract.ts';
 import { DomainError } from '../domain/errors.ts';
 import type { AuthPolicy, AuthContext, Principal } from '../mcp/auth.ts';
 import { createCapabilityService, type CapabilityServiceOptions } from '../application/capabilities/service.ts';
@@ -55,6 +56,8 @@ export interface ApiHandler {
 }
 
 const ROUTES = [
+  { method: 'GET', path: '/api/contract', summary: 'Read the publishing limits and upload support' },
+  { method: 'HEAD', path: '/api/contract', summary: 'Check the publishing contract' },
   { method: 'POST', path: '/api/artifacts', summary: 'Publish an artifact' },
   { method: 'GET', path: '/api/artifacts', summary: 'List your artifacts' },
   { method: 'GET', path: '/api/artifacts/{id}', summary: 'Read an artifact' },
@@ -124,6 +127,11 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
     }
 
     try {
+      if (path === '/api/contract') {
+        if (method !== 'GET' && method !== 'HEAD') return fail(405, 'method_not_allowed', 'Use GET or HEAD');
+        const response = json({ limits: { maxBytes: (deps.limits ?? DEFAULT_LIMITS).maxBytes }, uploadTickets: Boolean(deps.caps?.tickets) });
+        return method === 'HEAD' ? new Response(null, { status: response.status, headers: response.headers }) : response;
+      }
       if (path === '/api/uploads' && method === 'POST') {
         const body = await readJson(request);
         const ticket = await mintUploadTicket(deps, {
