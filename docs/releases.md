@@ -33,7 +33,8 @@ dependencies with install scripts disabled and do not restore dependency caches.
 
 ## One-time GitHub setup
 
-Do this before activating publishing. An environment name in YAML is not protection by itself.
+The existing release workflow uses the protected `npm-release` environment. Follow these steps
+when provisioning a new release repository, or use them to audit the existing protection.
 
 - Create `npm-release` with **seanspeaks** as its only required reviewer. Allow self-review so Sean
   can approve his own dispatch. Disable administrator bypass of deployment protections in the UI.
@@ -49,8 +50,9 @@ Do this before activating publishing. An environment name in YAML is not protect
 - Set the repository's default workflow permission to read. Permit Actions to create PRs for the
   Changesets bot, but do not let agents use that capability to approve release reviews. GitHub's
   repository setting combines PR creation/review capability; the version bot itself never approves.
-- Keep `RELEASE_ENABLED` unset/false. A manual publish dispatch fails with a clear disabled message.
-  Enable it only after the package bootstrap, trusted-publisher setup and protection checks below.
+- During bootstrap or a release pause, keep `RELEASE_ENABLED` unset or false. A publish dispatch
+  fails while that flag is off. Enable the flag after the package bootstrap, trusted publisher and
+  protection checks are confirmed.
 
 The repository remains in `lefthookhq`; the npm scope is independent. Moving GitHub ownership is
 unnecessary and would require updating workflow/repository identity and npm trust.

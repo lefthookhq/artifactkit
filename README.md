@@ -329,9 +329,9 @@ npm test
 npm run test:package   # actual packed install, public exports/types and CLI
 ```
 
-Sean has secured `artifactkit.dev` and the `artifactkitdev` npm organization. Publishing remains
-disabled pending the approved first publication and trusted-publisher setup. See [the release runbook](docs/releases.md) and [agent instructions](AGENTS.md).
-No npm publishing token is stored in Actions, and merging a version PR does not publish.
+Stable and prerelease versions of `@artifactkitdev/core` use npm trusted publishing with GitHub
+Actions. A Changesets version PR prepares a release. Sean reviews the packed tarball and approves
+the protected publishing job. See the [release runbook](docs/releases.md) and [agent instructions](AGENTS.md).
 
 ## Status
 
