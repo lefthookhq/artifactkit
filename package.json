@@ -237,7 +237,7 @@
     "@electric-sql/pglite": "^0.6.1",
     "@modelcontextprotocol/ext-apps": "2.0.4",
     "@types/jsdom": "30.0.0",
-    "@types/node": "^22.10.0",
+    "@types/node": "^26.6.11",
     "@types/pg": "^8.23.1",
     "esbuild": "0.28.2",
     "jsdom": "31.0.1",
