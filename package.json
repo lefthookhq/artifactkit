@@ -244,7 +244,7 @@
     "pg": "^8.23.1",
     "postgres": "4.2.0",
     "tsx": "^4.19.0",
-    "typescript": "^5.7.0",
+    "typescript": "^7.0.2",
     "wrangler": "4.170.0"
   },
   "packageManager": "npm@12.2.3",
