@@ -3,7 +3,7 @@
  * port, publish events. No storage technology, no HTTP, no framework is knowable from here.
  */
 
-import { Artifact, asArtifactId, bodyKey, type ArtifactMeta } from '../domain/artifact/artifact.ts';
+import { Artifact, asArtifactId, bodyKey, type ArtifactEvent, type ArtifactMeta } from '../domain/artifact/artifact.ts';
 import { decodeBase64Url, encodeBase64Url } from '../domain/base64url.ts';
 import { DomainError, conflict, forbidden, notFound, invalid, type DomainErrorCode } from '../domain/errors.ts';
 import { DEFAULT_LIMITS, type Limits } from '../domain/policy/contract.ts';
@@ -12,6 +12,7 @@ import { artifactCsp } from '../domain/policy/csp.ts';
 import { normalizeFragment } from '../domain/policy/fragment.ts';
 import { unsupported } from '../domain/errors.ts';
 import type { AccessStore, AnalyticsStore, ArtifactStore, AssetStore, BodyStore, CommentStore, DocStore, FileSourceRegistry, GrantStore, LeadStore, PrincipalDirectory, RoomHub, Runtime, Sampler, StateStore, ToolGateway, UploadTicketLedger } from '../ports/index.ts';
+import { commitMutation, type ActivityReader } from './events.ts';
 import { assertDeclarationServable } from './capabilities/declaration.ts';
 
 export interface Deps {
@@ -33,7 +34,7 @@ export interface Deps {
     drain(options?: { subscriptionId?: string; ownerId?: string; limit?: number }): Promise<unknown>;
   };
   /** Optional: reading the event cursor. Publishing goes through `runtime.events`. */
-  readonly events?: { since(input: { artifactId: string; after: unknown; limit?: unknown }): Promise<{ events: unknown[]; cursor: number }> };
+  readonly events?: ActivityReader;
   readonly runtime: Runtime;
   readonly limits?: Limits;
   /**
@@ -101,8 +102,7 @@ export async function publishArtifact(
   assertStoreKeepsDeclaration(deps, artifact.snapshot());
   await assertDeclarationServable(deps, artifact.snapshot().capabilities, input.owner);
 
-  await persistWithBodies(deps, artifact.snapshot(), artifact.bodies(), { expectVersion: null });
-  await deps.runtime.events.publish(artifact.pullEvents());
+  await persistWithBodies(deps, artifact.snapshot(), artifact.bodies(), { expectVersion: null }, artifact.pullEvents());
   return { meta: artifact.snapshot() };
 }
 
@@ -175,6 +175,13 @@ function assertStoreKeepsDeclaration(deps: Deps, meta: ArtifactMeta): void {
   }
 }
 
+/** Read identity, access and version metadata without fetching any HTML bodies. */
+export async function getArtifactMeta(deps: Pick<Deps, 'store'>, id: string): Promise<ArtifactMeta> {
+  const meta = await deps.store.get(asArtifactId(id));
+  if (!meta) throw notFound('No such artifact', { id });
+  return meta;
+}
+
 export async function getArtifact(deps: Deps, id: string, version?: number): Promise<{ meta: ArtifactMeta; html: string }> {
   const artifact = await load(deps, id);
   return { meta: artifact.snapshot(), html: artifact.htmlAt(version) };
@@ -188,10 +195,11 @@ export async function shareArtifact(deps: Deps, input: { id: string; by: string;
   return mutate(deps, input.id, async (artifact) => {
     artifact.assertOwner(input.by);
     if (artifact.meta.shareToken && !input.rotate) return { token: artifact.meta.shareToken, meta: artifact.snapshot() };
-    if (artifact.meta.shareToken && input.rotate) await deps.store.removeShare(artifact.meta.shareToken);
+    const atomicShare = await deps.store.managesShareIndex?.();
+    if (!atomicShare && artifact.meta.shareToken && input.rotate) await deps.store.removeShare(artifact.meta.shareToken);
     const token = deps.runtime.ids.shareToken();
     artifact.share({ token, by: input.by });
-    await deps.store.putShare(token, artifact.id);
+    if (!atomicShare) await deps.store.putShare(token, artifact.id);
     return { token, meta: artifact.snapshot() };
   });
 }
@@ -201,7 +209,7 @@ export async function unshareArtifact(deps: Deps, input: { id: string; by: strin
     artifact.assertOwner(input.by);
     const previous = artifact.meta.shareToken;
     artifact.unshare({ by: input.by });
-    if (previous) await deps.store.removeShare(previous);
+    if (previous && !(await deps.store.managesShareIndex?.())) await deps.store.removeShare(previous);
     // Signal a metadata-only commit to mutate, while keeping this use case's public return shape.
     return { meta: artifact.snapshot() };
   });
@@ -365,8 +373,7 @@ export async function verifyViewToken(deps: Deps, token: string | null): Promise
 
 async function load(deps: Deps, id: string): Promise<Artifact> {
   const parsed = asArtifactId(id);
-  const meta = await deps.store.get(parsed);
-  if (!meta) throw notFound('No such artifact', { id });
+  const meta = await getArtifactMeta(deps, parsed);
   const bodies: Record<number, string> = {};
   for (const entry of meta.versions) {
     const html = await deps.bodies.get(bodyKey(parsed, entry.version));
@@ -384,15 +391,19 @@ async function persistWithBodies(
   deps: Deps,
   meta: ArtifactMeta,
   bodies: readonly { readonly key: string; readonly html: string }[],
-  options: { readonly expectVersion: number | null },
+  options: { readonly expectVersion: number | null; readonly expectShareToken?: string | null },
+  events: readonly ArtifactEvent[],
 ): Promise<void> {
-  if (deps.store.putWithBodies) {
-    await deps.store.putWithBodies(meta, bodies, options);
-    return;
-  }
-  // Bodies first: an orphan can be cleaned up, while metadata pointing at no body is unreadable.
-  for (const body of bodies) await deps.bodies.put(body.key, body.html);
-  await deps.store.put(meta, options);
+  await commitMutation(deps.store, deps.runtime.events, events, async (batch) => {
+    const writeOptions = { ...options, ...batch };
+    if (deps.store.putWithBodies) {
+      await deps.store.putWithBodies(meta, bodies, writeOptions);
+      return;
+    }
+    // Bodies first: an orphan can be cleaned up, while metadata pointing at no body is unreadable.
+    for (const body of bodies) await deps.bodies.put(body.key, body.html);
+    await deps.store.put(meta, writeOptions);
+  });
 }
 
 /**
@@ -407,15 +418,18 @@ async function mutate<T>(
   const run = async (): Promise<T> => {
     const artifact = await load(deps, id);
     const before = artifact.version;
+    const expectShareToken = artifact.meta.shareToken;
     const result = await fn(artifact);
+    const events = artifact.pullEvents();
     if (artifact.version !== before) {
       // Keep this operation's body attached to its metadata until the conditional commit.
       const bodies = artifact.bodies().filter((body) => body.key === bodyKey(artifact.id, artifact.version));
-      await persistWithBodies(deps, artifact.snapshot(), bodies, { expectVersion: before });
-    } else if (result && typeof result === 'object' && 'meta' in (result as Record<string, unknown>)) {
-      await persistWithBodies(deps, artifact.snapshot(), [], { expectVersion: before });
+      await persistWithBodies(deps, artifact.snapshot(), bodies, { expectVersion: before, expectShareToken }, events);
+    } else if (events.length && result && typeof result === 'object' && 'meta' in (result as Record<string, unknown>)) {
+      await persistWithBodies(deps, artifact.snapshot(), [], { expectVersion: before, expectShareToken }, events);
+    } else {
+      await deps.runtime.events.publish(events);
     }
-    await deps.runtime.events.publish(artifact.pullEvents());
     return result;
   };
 

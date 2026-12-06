@@ -1,5 +1,12 @@
 # @artifactkitdev/core
 
+## 0.4.0
+
+### Minor Changes
+
+- Add an opt-in artifact-host homepage with deployment branding, sign-in and dashboard links.
+- 6a1751e: Add a durable activity cursor to Supabase-backed hosts. Viewers receive document and comment updates across server instances, and pages can check `db.live` to offer manual refresh on hosts without a cursor. Apply the updated Supabase adapter schema before enabling live updates.
+
 ## 0.3.0
 
 ### Minor Changes

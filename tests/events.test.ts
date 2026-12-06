@@ -9,10 +9,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createMemoryEventLog } from '../src/adapters/memory/events.ts';
+import { createPostgresEventLog, EVENTS_SCHEMA_SQL } from '../src/adapters/postgres/events.ts';
 import { createFsEventLog } from '../src/adapters/fs/events.ts';
 import { createEventService } from '../src/application/events.ts';
 import { mintViewToken, publishArtifact, serveArtifact, shareArtifact, updateArtifact, type Deps } from '../src/application/artifacts.ts';
@@ -78,6 +79,75 @@ for (const store of stores) {
     });
   });
 }
+
+it('filesystem instances sharing a root expose concurrent batches in cursor order', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'artifactkit-event-race-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const alias = join(root, 'alias');
+  await symlink(root, alias);
+  const logs = [createFsEventLog(root), createFsEventLog(alias)];
+  const reader = logs[0]!;
+  const writes = Array.from({ length: 16 }, (_, i) => logs[i % 2]!.append(['art_a', 'art_b', 'art_a'].map(id => ({
+    artifactId: id, event: updated(id, i + 1), at: clock.now().toISOString(),
+  }))));
+  let after = 0;
+  const observed: number[] = [];
+  const read = async () => {
+    const page = await reader.sinceAll!(after, 5);
+    observed.push(...page.map(r => r.seq));
+    after = page.at(-1)?.seq ?? after;
+    return page.length;
+  };
+  await Promise.all([Promise.all(writes), read()]);
+  while (await read()) { /* drain the remaining pages */ }
+  assert.deepEqual(observed, Array.from({ length: 48 }, (_, i) => i + 1));
+  const forA = (await reader.since('art_a', 0, 50)).map(row => row.seq);
+  assert.equal(forA.length, 32);
+  assert.deepEqual(forA, forA.toSorted((a, b) => a - b));
+
+  // A corrupt counter must fail closed rather than reissue seq 1.
+  await writeFile(join(root, 'events', '.seq'), '', 'utf8');
+  await assert.rejects(reader.append([{ artifactId: 'art_a', event: updated('art_a', 17), at: clock.now().toISOString() }]), /counter/);
+});
+
+it('Postgres readers cannot advance past an uncommitted lower sequence', { skip: !process.env.ARTIFACTKIT_PG_URL }, async () => {
+  const { Pool } = await import('pg');
+  const pool = new Pool({ connectionString: process.env.ARTIFACTKIT_PG_URL, max: 3 });
+  const [writer, later, observer] = await Promise.all([pool.connect(), pool.connect(), pool.connect()]);
+  const schema = 'ak_event_order_' + process.pid;
+  try {
+    await observer.query('create schema ' + schema);
+    await Promise.all([writer, later, observer].map(c => c.query('set search_path to ' + schema)));
+    await observer.query(EVENTS_SCHEMA_SQL);
+    const record = (version: number) => ({ artifactId: 'art_a', event: updated('art_a', version), at: clock.now().toISOString() });
+    const first = createPostgresEventLog(writer);
+    const next = createPostgresEventLog(later);
+    const reader = createPostgresEventLog(observer);
+    const pid = (await later.query('select pg_backend_pid() as pid')).rows[0].pid;
+    await writer.query('begin');
+    assert.deepEqual(await first.append([record(1)]), [1]);
+    const second = next.append([record(2), record(3)]);
+    try {
+      for (let n = 0; ; n++) {
+        if ((await observer.query('select cardinality(pg_blocking_pids($1)) as n', [pid])).rows[0].n) break;
+        assert.ok(n < 100, 'Later writer must wait for the earlier commit');
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      assert.deepEqual(await reader.since('art_a', 0, 10), []);
+    } finally {
+      await writer.query('commit');
+      await second;
+    }
+    assert.deepEqual((await reader.since('art_a', 0, 10)).map(r => r.seq), [1, 2, 3]);
+  } finally {
+    await writer.query('rollback');
+    try { await observer.query('drop schema ' + schema + ' cascade'); }
+    finally {
+      for (const c of [writer, later, observer]) c.release(true);
+      await pool.end();
+    }
+  }
+});
 
 describe('event service', () => {
   it('records through the sink and downstream telemetry sees the same event', async () => {

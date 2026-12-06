@@ -19,6 +19,8 @@
 
 import { RUNTIME_ENTRY_NAMES, SUPABASE_DIALECT, runtimeSchemaSql } from '../sql/runtime-schema.ts';
 
+import { SUPABASE_EVENT_RPC_NAMES, SUPABASE_EVENT_SCHEMA_SQL } from './events.ts';
+
 const BASE_SQL = `
 -- artifactkit: Supabase adapter schema (idempotent)
 
@@ -345,6 +347,7 @@ grant execute on function public.artifactkit_put_thread(jsonb)                to
  */
 export const SUPABASE_SCHEMA_SQL = `${BASE_SQL}
 ${runtimeSchemaSql(SUPABASE_DIALECT)}
+${SUPABASE_EVENT_SCHEMA_SQL}
 
 -- PostgREST caches the function list; ask it to reload so the RPCs are callable immediately.
 notify pgrst, 'reload schema';
@@ -368,6 +371,7 @@ export const SUPABASE_CORE_RPC_NAMES = [
   'artifactkit_list_threads',
   'artifactkit_put_thread',
   ...RUNTIME_ENTRY_NAMES,
+  ...SUPABASE_EVENT_RPC_NAMES,
 ] as const;
 
 /**

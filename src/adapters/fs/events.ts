@@ -1,92 +1,110 @@
 /**
- * The event log on the filesystem: one append-only JSONL file per artifact, plus a counter file for
- * the global sequence.
- *
- * The counter is a read-modify-write, so this is single-process — the same restriction the artifact
- * store has, and the reason a deployment that needs real ordering uses Postgres. Appends themselves
- * are `appendFile`, which the OS serialises per file.
+ * One append-only JSONL file per artifact and one sequence counter per event directory.
+ * Readers and writers in this process share the same lock even across adapter instances.
+ * This backend supports one process per root.
  */
-
-import { appendFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { appendFile, mkdir, readdir, readFile, realpath, rename, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import type { EventRecord, NewEventRecord } from '../../domain/events.ts';
 import type { EventLog } from '../../ports/index.ts';
 
-export function createFsEventLog(root: string): EventLog {
-  const dir = join(root, 'events');
-  const counterPath = join(dir, '.seq');
-  const fileFor = (artifactId: string) => join(dir, `${encodeURIComponent(artifactId)}.jsonl`);
+const pending = new Map<string, Promise<void>>();
+const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
 
-  const nextSeq = async (count: number): Promise<number[]> => {
-    let current = 0;
-    try {
-      current = Number((await readFile(counterPath, 'utf8')).trim()) || 0;
-    } catch {
-      current = 0;
-    }
-    const assigned = Array.from({ length: count }, (_, index) => current + index + 1);
-    await mkdir(dirname(counterPath), { recursive: true });
-    await writeFile(counterPath, String(current + count), 'utf8');
-    return assigned;
-  };
+async function withDirectory<T>(dir: string, operation: (dir: string) => Promise<T>): Promise<T> {
+  const key = await realpath(dir);
+  const previous = pending.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const finished = new Promise<void>(resolve => { release = resolve; });
+  pending.set(key, finished);
+  await previous;
+  try {
+    return await operation(key);
+  } finally {
+    release();
+    if (pending.get(key) === finished) pending.delete(key);
+  }
+}
+
+async function readRecords(file: string, after: number, limit: number): Promise<EventRecord[]> {
+  const raw = await readFile(file, 'utf8');
+  const rows: EventRecord[] = [];
+  for (const line of raw.split('\n')) {
+    if (!line.trim()) continue;
+    const record = JSON.parse(line) as EventRecord;
+    if (record.seq > after) rows.push(record);
+    if (rows.length >= limit) break;
+  }
+  return rows;
+}
+
+async function nextSeq(dir: string, count: number): Promise<number[]> {
+  const path = join(dir, '.seq');
+  let current = 0;
+  try {
+    const counter = (await readFile(path, 'utf8')).trim();
+    if (!/^\d+$/.test(counter)) throw new Error('Invalid artifact event sequence counter');
+    current = Number(counter);
+  } catch (error) {
+    if (!missing(error)) throw error;
+    if ((await readdir(dir)).some(name => name.endsWith('.jsonl'))) throw new Error('Missing artifact event sequence counter');
+  }
+  if (!Number.isSafeInteger(current + count)) throw new Error('Artifact event sequence is out of range');
+  // Reserve before appending. A failed writer can leave a gap but cannot reuse an observed seq.
+  const tmp = path + '.tmp';
+  await writeFile(tmp, String(current + count), 'utf8');
+  await rename(tmp, path);
+  return Array.from({ length: count }, (_, index) => current + index + 1);
+}
+
+export function createFsEventLog(root: string): EventLog {
+  const dir = resolve(root, 'events');
+  const filename = (id: string) => encodeURIComponent(id) + '.jsonl';
 
   return {
     async append(incoming: readonly NewEventRecord[]) {
       if (incoming.length === 0) return [];
-      const seqs = await nextSeq(incoming.length);
-      const byArtifact = new Map<string, string>();
-      incoming.forEach((record, index) => {
-        const line = `${JSON.stringify({ ...record, seq: seqs[index] })}\n`;
-        byArtifact.set(record.artifactId, (byArtifact.get(record.artifactId) ?? '') + line);
-      });
       await mkdir(dir, { recursive: true });
-      for (const [artifactId, lines] of byArtifact) {
-        await appendFile(fileFor(artifactId), lines, 'utf8');
-      }
-      return seqs;
+      return withDirectory(dir, async path => {
+        const seqs = await nextSeq(path, incoming.length);
+        const files = new Map<string, string[]>();
+        incoming.forEach((record, index) => {
+          const lines = files.get(record.artifactId) ?? [];
+          lines.push(JSON.stringify({ ...record, seq: seqs[index] }));
+          files.set(record.artifactId, lines);
+        });
+        for (const [id, lines] of files) await appendFile(join(path, filename(id)), lines.join('\n') + '\n', 'utf8');
+        return seqs;
+      });
     },
 
     async sinceAll(after, limit) {
-      // The global read has to open every artifact's file: there is no index on disk. Fine at the
-      // scale a filesystem deployment runs at, and the reason Postgres exists for the rest.
-      let names: string[] = [];
+      if (limit <= 0) return [];
       try {
-        names = (await readdir(dir)).filter((name) => name.endsWith('.jsonl'));
-      } catch {
-        return [];
-      }
-      const all: EventRecord[] = [];
-      for (const name of names) {
-        try {
-          const raw = await readFile(join(dir, name), 'utf8');
-          for (const line of raw.split('\n')) {
-            if (line.trim() === '') continue;
-            const record = JSON.parse(line) as EventRecord;
-            if (record.seq > after) all.push(record);
+        return await withDirectory(dir, async path => {
+          const rows: EventRecord[] = [];
+          for (const name of await readdir(path)) {
+            if (!name.endsWith('.jsonl')) continue;
+            // Pre-lock journals can contain out-of-order appends. Sort the complete global
+            // snapshot before paging, including those legacy files.
+            for (const row of await readRecords(join(path, name), after, Infinity)) rows.push(row);
           }
-        } catch {
-          continue;
-        }
+          return rows.sort((a, b) => a.seq - b.seq).slice(0, limit);
+        });
+      } catch (error) {
+        if (missing(error)) return [];
+        throw error;
       }
-      return all.sort((a, b) => a.seq - b.seq).slice(0, limit);
     },
 
     async since(artifactId, after, limit) {
-      let raw: string;
+      if (limit <= 0) return [];
       try {
-        raw = await readFile(fileFor(artifactId), 'utf8');
-      } catch {
-        return [];
+        return await withDirectory(dir, path => readRecords(join(path, filename(artifactId)), after, limit));
+      } catch (error) {
+        if (missing(error)) return [];
+        throw error;
       }
-      const out: EventRecord[] = [];
-      for (const line of raw.split('\n')) {
-        if (line.trim() === '') continue;
-        const record = JSON.parse(line) as EventRecord;
-        if (record.seq <= after) continue;
-        out.push(record);
-        if (out.length >= limit) break;
-      }
-      return out;
     },
   };
 }

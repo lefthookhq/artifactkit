@@ -68,6 +68,7 @@ export function createMemoryAdapter(): MemoryAdapter {
   };
 
   const store: ArtifactStore = {
+    defaultEventLog: events,
     capabilities: { atomicConditionalWrite: true, consistentListings: true, transactionalBodies: false, keepsRuntimeDeclaration: true },
 
     async get(id) {

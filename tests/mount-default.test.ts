@@ -5,12 +5,20 @@
  * handler over the memory store; only `postMessage` between the two windows is simulated.
  */
 
-import { describe, it } from 'node:test';
+import { describe, it, type TestContext } from 'node:test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { createMemoryAdapter } from '../src/adapters/memory/index.ts';
+import { createFsAdapter } from '../src/adapters/fs/index.ts';
+import { createPostgresAdapter } from '../src/adapters/postgres/index.ts';
+import { createSupabaseAdapter } from '../src/adapters/supabase/index.ts';
+import { pgliteDb, supabaseDb } from './helpers.ts';
+import type { EventLog } from '../src/ports/index.ts';
 import { createMemoryDirectory } from '../src/adapters/memory/directory.ts';
 import { collectingEvents, nodeRuntime } from '../src/adapters/runtime/node.ts';
-import { deleteArtifact, publishArtifact, shareArtifact, updateArtifact, type Deps } from '../src/application/artifacts.ts';
+import { deleteArtifact, publishArtifact, shareArtifact, unshareArtifact, updateArtifact, type Deps } from '../src/application/artifacts.ts';
 import { createAssetsModule } from '../src/application/capabilities/assets.ts';
 import { createEventService } from '../src/application/events.ts';
 import { installClaudeCompat } from '../src/browser/compat.ts';
@@ -48,7 +56,7 @@ async function publish(env: Env, capabilities: Record<string, unknown>) {
   return meta;
 }
 
-async function mount(env: Env, artifactId: string, options: { token?: () => string | undefined; shareToken?: string } & Partial<MountOptions> = {}) {
+async function mount(env: Pick<Env, 'api'>, artifactId: string, options: { token?: () => string | undefined; shareToken?: string } & Partial<MountOptions> = {}) {
   const chromeListeners: Listener[] = [];
   const pageListeners: Listener[] = [];
   const target = {
@@ -241,4 +249,164 @@ describe('the default mount wires only what it can serve', () => {
     assert.ok(!supplied.chrome.manifest.some((e) => e.name === 'dictation'), 'still not advertised: nobody supplied it');
     supplied.close();
   });
+});
+
+type LiveStores = Pick<ReturnType<typeof createMemoryAdapter>, 'store' | 'bodies' | 'comments' | 'docs' | 'grants'> & { events: EventLog };
+const liveFixtures: Record<string, (t: TestContext) => Promise<() => LiveStores>> = {
+  async memory() {
+    const stores = createMemoryAdapter();
+    return () => stores;
+  },
+  async filesystem(t) {
+    const root = await mkdtemp(join(tmpdir(), 'artifactkit-live-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    return () => createFsAdapter(root);
+  },
+  async Postgres(t) {
+    const { pool, db } = await pgliteDb();
+    t.after(() => db.close());
+    return () => createPostgresAdapter(pool);
+  },
+  async Supabase(t) {
+    const { client, db } = await supabaseDb();
+    t.after(() => db.close());
+    return () => createSupabaseAdapter(client);
+  },
+};
+
+function liveHost(stores: LiveStores) {
+  const deps: Deps = {
+    store: stores.store, bodies: stores.bodies, comments: stores.comments,
+    caps: { docs: stores.docs, grants: stores.grants, directory: createMemoryDirectory({ people: PEOPLE, tokens: TOKENS }) },
+    runtime: nodeRuntime({ secret: 'test-secret-value-0123456789' }),
+  };
+  return { deps, api: createApiHandler({ deps, auth: bearerAuth(TOKENS), baseUrl: 'https://kit.test' }) };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+describe('two independently mounted viewers', () => {
+  for (const [name, setup] of Object.entries(liveFixtures)) {
+    it(name + ' delivers db and comment changes and detects withdrawn access on the next poll', { timeout: 20_000 }, async (t) => {
+      const stores = await setup(t);
+      const writerStores = stores();
+      const writer = liveHost(writerStores);
+      const reader = liveHost(stores());
+      const { meta } = await publishArtifact(writer.deps, { owner: 'u_sean', title: 'Shared workspace', html: PAGE_HTML, capabilities: { db: {}, comments: {} } });
+      const subject = { kind: 'principal', id: 'u_view' } as const;
+      await writerStores.grants.put({ artifactId: meta.id, subject, level: 'view', createdBy: 'u_sean', createdAt: new Date().toISOString() });
+      const a = await mount(writer, meta.id, { token: () => 'tok_sean' });
+      t.after(() => a.close());
+      const b = await mount(reader, meta.id, { token: () => 'tok_view', pollMs: 30 });
+      t.after(() => b.close());
+
+      const db = await b.claude.use('db');
+      assert.equal(db.live, true);
+      const snapshots: string[][] = [];
+      const ready = deferred<void>();
+      const delivered = deferred<void>();
+      const stopped = deferred<string>();
+      const stop = db.collection('notes').onSnapshot((snap: { docs: { id: string }[] }) => {
+        const ids = snap.docs.map(doc => doc.id);
+        snapshots.push(ids);
+        if (ids.includes('draft')) delivered.resolve();
+        else ready.resolve();
+      }, (error: { code: string }) => stopped.resolve(error.code));
+      t.after(stop);
+      await ready.promise;
+      await (await a.claude.use('db')).doc('notes/draft').set({ title: 'Draft' });
+      await delivered.promise;
+
+      const comment = deferred<void>();
+      const off = b.chrome.activity.on(({ event }) => {
+        if (event.type === 'comment.thread.created') {
+          assert.deepEqual(event, { type: 'comment.thread.created' });
+          comment.resolve();
+        }
+      });
+      t.after(off);
+      await (await a.claude.use('comments')).create({ anchor: { path: 'p', x: 1, y: 1 }, text: 'Review this' });
+      await comment.promise;
+      const base = 'https://kit.test/api/artifacts/' + meta.id;
+      const headers = { authorization: 'Bearer tok_view', 'content-type': 'application/json' };
+      const threads = await reader.api(new Request(base + '/cap/comments', { method: 'POST', headers, body: JSON.stringify({ op: 'list' }) }));
+      assert.match(await threads.text(), /Review this/);
+      assert.equal((await reader.api(new Request(base + '/events', { headers }))).status, 403);
+
+      await writerStores.grants.remove(meta.id, subject);
+      assert.equal(await stopped.promise, 'revoked');
+      assert.deepEqual(snapshots.at(-1), ['draft']);
+      assert.equal((await reader.api(new Request(base + '/cap/events', { headers }))).status, 403);
+    });
+  }
+
+  it('a host without a cursor reports db.live false and still serves the initial snapshot', async (t) => {
+    const stores = createMemoryAdapter();
+    const offline = { ...stores, store: { ...stores.store } };
+    delete offline.store.mutationLog;
+    delete offline.store.defaultEventLog;
+    const host = liveHost(offline);
+    const { meta } = await publishArtifact(host.deps, { owner: 'u_sean', title: 'Offline', html: PAGE_HTML, capabilities: { db: {} } });
+    const m = await mount(host, meta.id, { token: () => 'tok_sean' });
+    t.after(() => m.close());
+    const db = await m.claude.use('db');
+    assert.equal(db.live, false);
+    const snapshot = deferred<boolean>();
+    const stop = db.doc('notes/missing').onSnapshot((doc: { exists: boolean }) => snapshot.resolve(doc.exists));
+    t.after(stop);
+    assert.equal(await snapshot.promise, false);
+    await m.chrome.activity.tick();
+    assert.equal(m.chrome.activity.state().status, 'error');
+  });
+});
+
+it('a legacy manifest leaves live unconfirmed and preserves working snapshots', async (t) => {
+  const env = makeEnv();
+  const meta = await publish(env, { db: {} });
+  const m = await mount(env, meta.id, { token: () => 'tok_view', fetch: async (url, init) => {
+    const request = new Request(url, init);
+    const response = await env.api(request);
+    if (!new URL(request.url).pathname.endsWith('/cap')) return response;
+    const body = await response.json() as { manifest: { live?: boolean }[] };
+    for (const entry of body.manifest) delete entry.live;
+    return Response.json(body);
+  } });
+  t.after(() => m.close());
+  const db = await m.claude.use('db');
+  assert.equal(db.live, false);
+  const changed = deferred<string>();
+  const initial = deferred<void>();
+  t.after(db.doc('notes/draft').onSnapshot((doc: { exists: boolean; data(): { text: string } }) => {
+    if (doc.exists) changed.resolve(doc.data().text);
+    else initial.resolve();
+  }));
+  await initial.promise;
+  await call(env, 'PUT', `/api/artifacts/${meta.id}/data/notes/draft`, 'tok_sean', { data: { text: 'updated' } });
+  await m.chrome.activity.tick();
+  assert.equal(await changed.promise, 'updated');
+});
+
+it('rechecks share access when a long poll completes', async () => {
+  const env = makeEnv();
+  const meta = await publish(env, { db: {}, comments: {} });
+  const shared = await shareArtifact(env.deps, { id: meta.id, by: 'u_sean' });
+  const waiting = deferred<void>();
+  const finish = deferred<void>();
+  const api = createApiHandler({ deps: { ...env.deps, events: {
+    since: async () => ({ events: [], cursor: 0 }),
+    waitFor: async () => {
+      waiting.resolve();
+      await finish.promise;
+      return { events: [], cursor: 1 };
+    },
+  } }, auth: bearerAuth({ tok_api_only: 'u_sean' }), baseUrl: 'https://kit.test' });
+  const request = api(new Request(`https://kit.test/api/artifacts/${meta.id}/cap/events?wait=2`, { headers: { 'x-artifactkit-share': shared.token } }));
+  await waiting.promise;
+  await unshareArtifact(env.deps, { id: meta.id, by: 'u_sean' });
+  finish.resolve();
+  assert.equal((await request).status, 403);
 });

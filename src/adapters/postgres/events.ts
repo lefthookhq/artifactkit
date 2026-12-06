@@ -1,6 +1,6 @@
 /**
- * The event log in Postgres. A `bigserial` gives the global ordering for free, and the insert returns
- * it, so two concurrent publishes cannot be assigned the same cursor.
+ * The event log in Postgres. Hold a transaction-scoped lock before reserving sequence numbers
+ * so a reader never advances past a lower, still-uncommitted event.
  */
 
 import type { EventRecord, NewEventRecord } from '../../domain/events.ts';
@@ -30,16 +30,20 @@ const toRecord = (row: Row): EventRecord => ({
 export function createPostgresEventLog(pool: PgLike): EventLog {
   return {
     async append(incoming: readonly NewEventRecord[]) {
-      const assigned: number[] = [];
-      for (const record of incoming) {
-        const result = await pool.query(
-          `insert into artifact_events (artifact_id, type, payload, at)
-           values ($1, $2, $3::jsonb, $4) returning seq`,
-          [record.artifactId, (record.event as { type: string }).type, JSON.stringify(record.event), record.at],
-        );
-        assigned.push(Number((result.rows[0] as { seq: string | number }).seq));
-      }
-      return assigned;
+      if (!incoming.length) return [];
+      const result = await pool.query(
+        `with locked as materialized (
+           select pg_advisory_xact_lock(1095914565, 'artifact_events'::regclass::integer)
+         ), inserted as (
+           insert into artifact_events (artifact_id, type, payload, at)
+           select record->>'artifactId', record->'event'->>'type', record->'event', (record->>'at')::timestamptz
+           from locked cross join jsonb_array_elements($1::jsonb) with ordinality as batch(record, position)
+           order by position
+           returning seq
+         ) select seq from inserted order by seq`,
+        [JSON.stringify(incoming)],
+      );
+      return result.rows.map(row => Number(row.seq));
     },
 
     async sinceAll(after, limit) {
