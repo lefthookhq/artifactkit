@@ -262,6 +262,11 @@ Auth is optional and is a policy: `anonymous` (local), `bearer` (token → owner
 host server already authenticated). Ownership is always the authenticated principal, never a
 model-supplied argument. Details in `docs/hosting.md`.
 
+The Cursor plugin connects to ArtifactKit Cloud over Streamable HTTP and includes the
+[artifact review skill](assets/skills/artifactkit-review/SKILL.md). Sign in to ArtifactKit when
+Cursor prompts you to authorize the connection. You can also add the endpoint directly or
+connect a self-hosted server. See the [MCP connection guide](https://artifactkit.dev/docs/cloud/).
+
 ## Tracking
 
 Events are already a port (`EventSink`), so analytics is an adapter, not an instrumentation pass:
