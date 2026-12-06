@@ -20,6 +20,6 @@ Read `CONTRIBUTING.md` and `docs/releases.md` before changing package/release be
   provenance. Report registry success separately from GitHub release-record failures.
 - Never add dependencies on Left Hook/Frigg infrastructure to the public package or release path.
 
-Sean confirmed ownership of artifactkit.dev and the artifactkitdev npm organization on 2026-12-02.
-The approved package is @artifactkitdev/core. First publication and trusted-publisher setup still
-require specific approval; securing the domain and scope does not authorize publishing.
+The approved and bootstrapped npm package is `@artifactkitdev/core`. Its existing trusted publisher
+uses `publish.yml` and the protected `npm-release` environment. This setup does not authorize any
+new publication, bootstrap, or npm trust change.
