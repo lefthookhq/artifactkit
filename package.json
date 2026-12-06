@@ -1,6 +1,6 @@
 {
   "name": "@artifactkitdev/core",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Self-hosted HTML artifacts for agents: publish, version, share — with a hexagonal core you can extend.",
   "type": "module",
   "license": "MIT",
@@ -242,6 +242,7 @@
     "esbuild": "0.28.2",
     "jsdom": "31.0.1",
     "pg": "^8.23.1",
+    "postgres": "4.2.0",
     "tsx": "^4.19.0",
     "typescript": "^5.7.0",
     "wrangler": "4.170.0"

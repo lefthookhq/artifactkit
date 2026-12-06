@@ -47,8 +47,8 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run typecheck
       - run: npm test
-      - name: Verify concurrent activity on PostgreSQL 16
+      - name: Verify PostgreSQL activity ordering and driver binding
         env:
           ARTIFACTKIT_PG_URL: postgres://postgres:artifactkit-ci@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
-        run: node --import tsx --test --test-name-pattern="Postgres readers cannot advance" tests/events.test.ts
+        run: node --import tsx --test --test-name-pattern="Postgres (readers cannot advance|event batches)" tests/events.test.ts
       - run: npm run test:package
