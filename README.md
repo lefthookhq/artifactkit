@@ -239,7 +239,8 @@ failures. Delivery is a port: `createInProcessSender()` by default,
   `/openapi.json` and rendered with Scalar at `/docs`. `npm run openapi` writes `docs/openapi.json`.
 - **CLI** — `npx --package=@artifactkitdev/core artifactkit publish ./q1.html --title "Q1 plan"`, plus `update`, `list`, `get`,
   `edit`, `share`, `unshare`, `rm`. `--normalize` wraps an HTML fragment into a complete document, `--capabilities '{"db":{}}'`
-  declares the runtime a page uses, `--upload` sends the page through a one-time upload ticket. Point it anywhere with
+  declares the runtime a page uses. `publish file.html --id art_…` reads the current version and updates it.
+  The CLI checks effective host limits and uses raw upload tickets when available; `--inline` retains JSON transport. Point it anywhere with
   `ARTIFACTKIT_URL` + `ARTIFACTKIT_TOKEN`.
 - **Upload tickets** — for a page too large to pass through an agent's context: the `artifact_upload_url` MCP tool (or
   `POST /api/uploads`) returns a single-use, short-lived URL scoped to one artifact and one operation; `curl -T page.html`
