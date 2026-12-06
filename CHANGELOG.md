@@ -1,5 +1,11 @@
 # @artifactkitdev/core
 
+## 0.5.1
+
+### Patch Changes
+
+- 7d44048: Fix Postgres event writes when the driver automatically serializes JSON-typed parameters.
+
 ## 0.5.0
 
 ### Minor Changes
