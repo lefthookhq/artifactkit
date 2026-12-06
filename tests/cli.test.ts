@@ -137,3 +137,95 @@ test('unknown commands and missing arguments fail with a usage message', async (
   await assert.rejects(() => run('update', 'art_x'), /needs an id and a file/);
   assert.match(await run('help'), /--normalize/);
 });
+
+test('publish --id updates without a manual version lookup and preserves title/capabilities', async () => {
+  const { run, deps, calls, files } = await cli();
+  const id = /^(art_\w+)/.exec(await run('publish', 'page.html', '--title', 'Keep title', '--capabilities', '{"db":{}}'))![1]!;
+  files.set('changed.html', PAGE.replace('Hello', 'Changed'));
+  assert.match(await run('publish', 'changed.html', '--id', id), /v2/);
+  const result = await getArtifact(deps, id);
+  assert.equal(result.meta.title, 'Keep title');
+  assert.deepEqual(result.meta.capabilities, { db: {} });
+  assert.match(result.html, /Changed/);
+  assert.ok(calls.includes(`GET /api/artifacts/${id}`));
+});
+
+test('publishing uses raw tickets when advertised, and refuses an oversized file before upload', async () => {
+  const { run, files, calls } = await cli();
+  await run('publish', 'page.html');
+  assert.ok(calls.some(call => call.startsWith('PUT /api/artifacts/new/upload/')));
+  const before = calls.length;
+  files.set('oversized.html', '<html>' + 'x'.repeat(512 * 1024) + '</html>');
+  await assert.rejects(() => run('publish', 'oversized.html'), /limit.*524288|524288.*limit/i);
+  assert.deepEqual(calls.slice(before), ['GET /api/contract']);
+});
+
+test('publish --id requires a value, and transport modes cannot contradict each other', async () => {
+  const { run } = await cli();
+  await assert.rejects(() => run('publish', 'page.html', '--id='), /--id.*value|--id.*artifact/i);
+  await assert.rejects(() => run('publish', 'page.html', '--id', 'art_fixture', '--expected-version'), /positive integer/);
+  await assert.rejects(() => run('publish', 'page.html', '--id'), /--id.*value|--id.*artifact/i);
+  await assert.rejects(() => run('publish', 'page.html', '--upload', '--inline'), /--upload.*--inline|--inline.*--upload/i);
+});
+
+async function mockCli(fetch: typeof globalThis.fetch, argv: string[] = ['publish', 'page.html']) {
+  return runCli(argv, { fetch, env: { ARTIFACTKIT_URL: 'https://kit.test', ARTIFACTKIT_TOKEN: 'private-bearer' }, readFile: async () => PAGE, writeFile: async () => {}, log: () => {} });
+}
+const reply = (payload: unknown, status = 200) => new Response(JSON.stringify(payload), { status });
+
+test('older hosts without discovery retain inline publishing; --inline overrides advertised tickets', async () => {
+  for (const inline of [false, true]) {
+    const calls: string[] = [];
+    await mockCli((async (input: string, init: RequestInit) => {
+      const path = new URL(input).pathname; calls.push(`${init.method} ${path}`);
+      if (path === '/api/contract') return inline ? reply({ limits: { maxBytes: 524288 }, uploadTickets: true }) : reply({}, 404);
+      assert.equal(init.method, 'POST'); assert.equal(path, '/api/artifacts');
+      assert.equal(JSON.parse(String(init.body)).html, PAGE);
+      return reply({ id: 'art_fixture', version: 1, url: 'https://kit.test/v/art_fixture' });
+    }) as unknown as typeof fetch, ['publish', 'page.html', ...(inline ? ['--inline'] : [])]);
+    assert.deepEqual(calls, ['GET /api/contract', 'POST /api/artifacts']);
+  }
+});
+
+test('discovery auth failures, malformed contracts and unsafe tickets never send the page', async () => {
+  for (const mode of ['auth', 'malformed', 'ticket']) {
+    let writes = 0;
+    await assert.rejects(() => mockCli((async (input: string, init: RequestInit) => {
+      const path = new URL(input).pathname;
+      if (path === '/api/contract') return mode === 'auth' ? reply({ message: 'Unauthorized' }, 401) : reply(mode === 'malformed' ? {} : { limits: { maxBytes: 524288 }, uploadTickets: true });
+      assert.equal(path, '/api/uploads'); writes++;
+      return reply({ url: 'https://elsewhere.invalid/api/artifacts/new/upload/credential', maxBytes: 524288 });
+    }) as unknown as typeof fetch), /401|invalid publishing contract|unexpected upload destination/);
+    assert.equal(writes, mode === 'ticket' ? 1 : 0);
+  }
+});
+
+test('automatic version lookup remains compare-and-set: a race is refused with no upload retry', async () => {
+  const calls: string[] = [];
+  await assert.rejects(() => mockCli((async (input: string, init: RequestInit) => {
+    const path = new URL(input).pathname; calls.push(`${init.method} ${path}`);
+    assert.equal(init.redirect, 'error');
+    if (path === '/api/artifacts/art_fixture') return reply({ version: 3 });
+    if (path === '/api/contract') return reply({ limits: { maxBytes: 524288 }, uploadTickets: true });
+    if (path === '/api/uploads') {
+      assert.equal(JSON.parse(String(init.body)).expectedVersion, 3);
+      return reply({ url: 'https://kit.test/api/artifacts/art_fixture/upload/credential', maxBytes: 524288 });
+    }
+    assert.equal(init.method, 'PUT'); assert.equal(new Headers(init.headers).has('authorization'), false);
+    return reply({ message: 'The artifact changed' }, 409);
+  }) as unknown as typeof fetch, ['publish', 'page.html', '--id', 'art_fixture']), /409.*changed[\s\S]*Re-read/);
+  assert.deepEqual(calls, ['GET /api/artifacts/art_fixture', 'GET /api/contract', 'POST /api/uploads', 'PUT /api/artifacts/art_fixture/upload/credential']);
+});
+
+test('the executable rejects invalid UTF-8 before contacting a host', async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join, resolve } = await import('node:path');
+  const { spawnSync } = await import('node:child_process');
+  const dir = mkdtempSync(join(tmpdir(), 'artifactkit-cli-encoding-'));
+  try {
+    const file = join(dir, 'invalid.html'); writeFileSync(file, Buffer.from([0xc3, 0x28]));
+    const result = spawnSync(process.execPath, ['--import', 'tsx', resolve('src/cli/index.ts'), 'publish', file, '--url', 'http://127.0.0.1:1'], { encoding: 'utf8', timeout: 5000 });
+    assert.equal(result.status, 1); assert.match(result.stderr, /not valid UTF-8/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

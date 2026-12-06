@@ -576,14 +576,19 @@ The ticket is in the URL, so keep it out of logs you share; it is spent after on
 
 ```bash
 artifactkit publish ./queue.html --title "Queue" --normalize --capabilities '{"db":{}}' [--contract claude-0.2.75] [--upload]
+artifactkit publish ./queue.html --id art_… [--normalize]
 artifactkit update art_… ./queue.html --expected-version 3 [--capabilities '{}'] [--normalize] [--upload]
 artifactkit get art_… [--version n] [--out file]
 artifactkit list [--limit n]
 ```
 
 `--capabilities-file f` reads the declaration from a file. On `update`, omitting `--capabilities` keeps the stored set,
-`'{}'` clears it, anything else is the full new set. `--upload` sends the page through a ticket instead of the request
-body. The CLI is `runCli(argv, io)` in `src/cli/run.ts`, so it is tested against the in-process handler.
+`'{}'` clears it, anything else is the full new set. The same carry-forward behavior applies to `publish --id`.
+The CLI reads authenticated `GET /api/contract` for `limits.maxBytes` and `uploadTickets`. It uses raw upload tickets
+when offered and checks the normalized UTF-8 page size before minting/uploading. Older hosts without the discovery
+route retain inline JSON transport. `--upload` requires the ticket flow; `--inline` forces JSON.
+`publish --id` reads the current version once and still sends a compare-and-set: a concurrent update is refused,
+never retried automatically. The CLI is `runCli(argv, io)` in `src/cli/run.ts`, so it is tested against the in-process handler.
 Chrome side (a page-embedding app), roughly forty lines: `fetchManifest`, `createHttpProvider(name, …)`,
 `createDbProvider(inner, createActivityWatcher(…))`, `createCapabilityHost({ frame, providers, manifest })` (the manifest is also what it enforces), then
 `window.addEventListener('message', host.onMessage)`. `scripts/demo-chrome.ts` is a working example. The Tier 3
@@ -640,3 +645,19 @@ application's evaluator instead of SQL.
   process (a shared hub or run store is an adapter nobody has written), and Postgres/Supabase `AssetStore` does not exist.
 - **Assets over a size-limited body.** A full 20 MiB upload is one ~27 MiB JSON request; there is no chunked protocol yet.
 - **Bare `/_blob/<id>`.** Claude resolves it from every page; here it needs a token (see `assets`).
+
+### File limits and agent harnesses
+
+`deps.limits.maxBytes` sets the final HTML page cap (default 512 KiB). Both the authenticated publishing
+contract and minted ticket's `maxBytes` report this effective cap. The asset-store byte/file limits are
+separate. A serverless deployment can impose a smaller HTTP request-body ceiling; set the page cap
+accordingly, including normalization and any host-injected content. Raw uploads avoid JSON escaping overhead.
+
+Use the CLI when the file is on the agent's machine: it reads locally, checks the limit, mints a ticket
+and uploads in one invocation without placing the file in model context. Hosted MCP servers cannot read
+the agent's disk. When only connector tools are available, mint `artifact_upload_url`, then PUT the file
+to that exact returned destination. Permit that upload path on your chosen host in the agent harness,
+keep bearer tokens in environment variables, and treat the returned ticket URL as a short-lived credential.
+Never broadly allow arbitrary destinations or write ticket URLs to shared logs. New MCP tools may require
+a refreshed connection or new agent session before the harness exposes them. A local-stdio `file_path`
+extension would need a filesystem allowlist and is not enabled by this remote workflow.

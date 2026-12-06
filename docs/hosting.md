@@ -167,3 +167,10 @@ Postgres** (Hyperdrive on Workers, or any managed Postgres) if you want them. Th
 is single-process for the same reason it always was, and its event cursor comes from a counter file.
 
 Everything is a port, so the missing cells are an adapter away rather than a redesign.
+
+### Discovering publish limits
+
+Authenticated `GET /api/contract` reports `{ limits: { maxBytes }, uploadTickets }` from this host's
+actual `deps.limits` and ticket ledger. `HEAD` checks access with an empty body. Configure the final
+page cap with `deps.limits.maxBytes`; the upload ticket reports the same cap. Consider your platform's
+request-body ceiling separately from artifact asset-store limits. See [file publishing](capabilities.md#file-limits-and-agent-harnesses).

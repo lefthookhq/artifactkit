@@ -9,14 +9,15 @@
  */
 
 import { basename } from 'node:path';
+import { normalizeFragment } from '../domain/policy/fragment.ts';
 
 export const HELP = `artifactkit — publish, version and share HTML artifacts
 
 Usage:
-  artifactkit publish <file> --title <title> [--description <text>] [--capabilities '<json>' | --capabilities-file <f>]
-                             [--contract claude-0.2.75] [--normalize] [--upload]
+  artifactkit publish <file> [--id <id>] [--title <title>] [--description <text>] [--capabilities '<json>' | --capabilities-file <f>]
+                             [--contract claude-0.2.75] [--normalize] [--upload | --inline]
   artifactkit update <id> <file> --expected-version <n> [--title <t>] [--description <text>]
-                             [--capabilities '<json>' | --capabilities-file <f>] [--contract <pin>] [--normalize] [--upload]
+                             [--capabilities '<json>' | --capabilities-file <f>] [--contract <pin>] [--normalize] [--upload | --inline]
   artifactkit get <id> [--version n] [--out file]
   artifactkit list [--limit n]
   artifactkit edit <id> --expected <n> (--file <file> | --replace "old=new" ...)
@@ -32,11 +33,14 @@ Options:
                         wrap it into a complete document with the standard skeleton
   --capabilities        Declare runtime capabilities, e.g. '{"db":{},"user":{"scopes":["profile"]}}'.
                         On update, omit to keep them, '{}' to clear, anything else is the FULL new set.
-  --upload              Send the page through a one-time upload ticket instead of the request body
+  --id <id>             Update this artifact with its current version (publish command only)
+  --upload              Require a one-time raw upload ticket (the default when the host advertises it)
+  --inline              Send the page in JSON, including on hosts that offer upload tickets
 
 Examples:
   ARTIFACTKIT_URL=https://artifactkit.dev ARTIFACTKIT_TOKEN=… artifactkit publish ./q1.html --title "Q1 plan"
   artifactkit publish ./queue.html --title Queue --normalize --capabilities '{"db":{}}'
+  artifactkit publish ./queue.html --id art_… --normalize
   artifactkit update art_… ./queue.html --expected-version 3 --normalize`;
 
 export interface CliIo {
@@ -57,7 +61,7 @@ interface Args {
 }
 
 /** Flags that never take a value, so `--normalize ./page.html` cannot swallow the file name. */
-const SWITCHES = new Set(['json', 'rotate', 'normalize', 'upload']);
+const SWITCHES = new Set(['json', 'rotate', 'normalize', 'upload', 'inline']);
 
 export function parse(argv: string[]): Args {
   const positionals: string[] = [];
@@ -107,10 +111,13 @@ export async function runCli(argv: string[], io: CliIo): Promise<void> {
   const args = parse(argv);
   const base = (args.flags.get('url') ?? io.env.ARTIFACTKIT_URL ?? 'http://localhost:8788').replace(/\/$/, '');
   const token = args.flags.get('token') ?? io.env.ARTIFACTKIT_TOKEN;
+  if (args.switches.has('upload') && args.switches.has('inline')) throw new CliError('Pass --upload or --inline, not both');
+  if (args.switches.has('id') || (args.flags.has('id') && !args.flags.get('id')?.trim())) throw new CliError('--id needs an artifact id value');
 
   const send = async (method: string, path: string, body?: unknown, auth = true): Promise<unknown> => {
     const response = await io.fetch(path.startsWith('http') ? path : `${base}${path}`, {
       method,
+      redirect: 'error',
       headers: {
         ...(auth && token ? { authorization: `Bearer ${token}` } : {}),
         ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
@@ -151,13 +158,40 @@ export async function runCli(argv: string[], io: CliIo): Promise<void> {
     id?: string,
   ): Promise<{ id: string; url: string; version: number; shareUrl?: string | null }> => {
     const normalize = args.switches.has('normalize') ? { normalize: true } : {};
-    if (!args.switches.has('upload')) {
+    const contractResponse = await io.fetch(`${base}/api/contract`, {
+      method: 'GET', headers: token ? { authorization: `Bearer ${token}` } : {}, redirect: 'error',
+    });
+    let contract: { limits: { maxBytes: number }; uploadTickets: boolean } | undefined;
+    // Older hosts have no discovery route. A refusal or transient error is never an excuse to retry a write.
+    if (![404, 405, 501].includes(contractResponse.status)) {
+      const value = await settle(contractResponse) as typeof contract;
+      if (!value || !Number.isSafeInteger(value.limits?.maxBytes) || value.limits.maxBytes < 1 || typeof value.uploadTickets !== 'boolean') {
+        throw new CliError('The server returned an invalid publishing contract');
+      }
+      contract = value;
+    }
+    const bytes = Buffer.byteLength(normalize.normalize ? normalizeFragment(html) : html, 'utf8');
+    const assertSize = (maxBytes: number) => {
+      if (bytes > maxBytes) throw new CliError(`The page is ${bytes} bytes; the server page limit is ${maxBytes} bytes. Reduce the file size.`);
+    };
+    if (contract) assertSize(contract.limits.maxBytes);
+    const upload = args.switches.has('upload') || (!args.switches.has('inline') && contract?.uploadTickets);
+    if (!upload) {
       return (operation === 'publish'
         ? await send('POST', '/api/artifacts', { ...fields, html, ...normalize })
-        : await send('PATCH', `/api/artifacts/${id}`, { ...fields, html, ...normalize })) as never;
+        : await send('PATCH', `/api/artifacts/${encodeURIComponent(id!)}`, { ...fields, html, ...normalize })) as never;
     }
-    const ticket = (await send('POST', '/api/uploads', { operation, ...(id ? { id } : {}), ...fields, ...normalize })) as { url: string };
-    const response = await io.fetch(ticket.url, { method: 'PUT', headers: { 'content-type': 'text/html' }, body: html });
+    const ticket = (await send('POST', '/api/uploads', { operation, ...(id ? { id } : {}), ...fields, ...normalize })) as { url: string; maxBytes: number };
+    if (!Number.isSafeInteger(ticket.maxBytes) || ticket.maxBytes < 1) throw new CliError('The server returned an invalid page limit');
+    assertSize(ticket.maxBytes);
+    const destination = new URL(ticket.url, `${base}/`);
+    const origin = new URL(base).origin;
+    const prefix = `${new URL(base).pathname.replace(/\/$/, '')}/api/artifacts/${encodeURIComponent(id ?? 'new')}/upload/`;
+    const ticketSegment = destination.pathname.slice(prefix.length);
+    if (destination.origin !== origin || destination.username || destination.password || destination.hash || !destination.pathname.startsWith(prefix) || !ticketSegment || ticketSegment.includes('/')) {
+      throw new CliError('The server returned an unexpected upload destination');
+    }
+    const response = await io.fetch(destination.href, { method: 'PUT', headers: { 'content-type': 'text/html; charset=utf-8' }, body: html, redirect: 'error' });
     return (await settle(response)) as never;
   };
 
@@ -171,11 +205,20 @@ export async function runCli(argv: string[], io: CliIo): Promise<void> {
       const file = args.positionals[0];
       if (!file) throw new CliError('publish needs a file: artifactkit publish ./report.html --title "…"');
       const html = await io.readFile(file);
-      const payload = await deliver('publish', html, {
-        title: args.flags.get('title') ?? basename(file).replace(/\.html?$/, ''),
+      const id = args.flags.get('id');
+      let expectedVersion: number | undefined;
+      if (id) {
+        if (args.switches.has('expected-version') || args.switches.has('expected')) throw new CliError('--expected-version needs a positive integer value');
+        const explicit = args.flags.get('expected-version') ?? args.flags.get('expected');
+        const current = explicit === undefined ? await send('GET', `/api/artifacts/${encodeURIComponent(id)}`) as { version: number } : undefined;
+        expectedVersion = explicit === undefined ? current?.version : Number(explicit);
+        if (typeof expectedVersion !== 'number' || !Number.isSafeInteger(expectedVersion) || expectedVersion < 1) throw new CliError('Could not read a valid current artifact version');
+      }
+      const payload = await deliver(id ? 'update' : 'publish', html, {
+        ...(id ? { expectedVersion, ...(args.flags.has('title') ? { title: args.flags.get('title') } : {}) } : { title: args.flags.get('title') ?? basename(file).replace(/\.html?$/, '') }),
         ...(args.flags.has('description') ? { description: args.flags.get('description') } : {}),
         ...(await declaration()),
-      });
+      }, id);
       return out(payload, `${payload.id}  v${payload.version}\n${payload.url}${payload.shareUrl ? `\nshare: ${payload.shareUrl}` : ''}`);
     }
 
