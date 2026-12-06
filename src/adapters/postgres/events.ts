@@ -31,13 +31,14 @@ export function createPostgresEventLog(pool: PgLike): EventLog {
   return {
     async append(incoming: readonly NewEventRecord[]) {
       if (!incoming.length) return [];
+      // Bind the encoded batch as text so drivers do not JSON-encode it a second time.
       const result = await pool.query(
         `with locked as materialized (
            select pg_advisory_xact_lock(1095914565, 'artifact_events'::regclass::integer)
          ), inserted as (
            insert into artifact_events (artifact_id, type, payload, at)
            select record->>'artifactId', record->'event'->>'type', record->'event', (record->>'at')::timestamptz
-           from locked cross join jsonb_array_elements($1::jsonb) with ordinality as batch(record, position)
+           from locked cross join jsonb_array_elements($1::text::jsonb) with ordinality as batch(record, position)
            order by position
            returning seq
          ) select seq from inserted order by seq`,
