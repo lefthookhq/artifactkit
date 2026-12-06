@@ -249,6 +249,35 @@ failures. Delivery is a port: `createInProcessSender()` by default,
 
 ## MCP
 
+### ArtifactKit Cloud
+
+Connect your agent to `https://mcp.artifactkit.dev/mcp` over Streamable HTTP. When your client
+opens the OAuth prompt, sign in to ArtifactKit Cloud, accept the Cloud terms, and review the
+permissions requested.
+
+**Claude Code**
+
+```sh
+claude mcp add --transport http artifactkit https://mcp.artifactkit.dev/mcp
+claude mcp login artifactkit
+```
+
+**Codex CLI**
+
+```sh
+codex mcp add artifactkit --url https://mcp.artifactkit.dev/mcp
+```
+
+If Codex needs to sign in again, run `codex mcp login artifactkit`. From a remote terminal,
+add `--no-browser` to either client's login command and follow its callback prompt.
+
+A connection with `artifacts:read` can list and open artifacts your account can access.
+Approve `artifacts:write` to publish or update them and `artifacts:share` to create share links.
+You can revoke a connection under **Connected agents** in your Cloud workspace. See the
+[Cloud connection guide](https://artifactkit.dev/docs/cloud/) for other clients and setup options.
+
+### Self-hosting
+
 Publish, list, version, and share artifacts from an MCP client. Open a private inline preview with
 comments and replies in an MCP Apps client, or use the review tools in a text client. Mount the tools
 on the official SDK or include them in an MCP server you already run.
