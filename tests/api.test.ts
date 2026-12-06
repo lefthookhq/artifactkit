@@ -285,3 +285,16 @@ test('comment routes enforce owner isolation and real displayed versions', async
   assert.equal((await call('PATCH', `/api/comments/${thread.id}`, { status: 'resolved' }, bob)).status, 403);
   assert.equal((await call('POST', `/api/comments/${thread.id}/replies`, { body: 'Owner reply' }, alice)).status, 201);
 });
+
+test('publishing contract reports effective page limits and ticket availability behind authentication', async () => {
+  const { deps } = await api();
+  const handler = createApiHandler({ deps: { ...deps, limits: { ...((await import('../src/domain/policy/contract.ts')).DEFAULT_LIMITS), maxBytes: 12345 } }, auth: bearerAuth({ tok: 'sean' }) });
+  const request = (method = 'GET', token?: string) => handler(new Request('https://kit.test/api/contract', { method, headers: token ? { authorization: `Bearer ${token}` } : {} }));
+  assert.equal((await request()).status, 401);
+  const response = await request('GET', 'tok');
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { limits: { maxBytes: 12345 }, uploadTickets: false });
+  const head = await request('HEAD', 'tok');
+  assert.equal(head.status, 200); assert.equal(await head.text(), '');
+  assert.equal((await request('POST', 'tok')).status, 405);
+});

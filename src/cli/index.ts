@@ -14,7 +14,11 @@ import { runCli } from './run.ts';
 runCli(process.argv.slice(2), {
   fetch: globalThis.fetch,
   env: process.env,
-  readFile: (path) => readFile(path, 'utf8'),
+  readFile: async (path) => {
+    const bytes = await readFile(path);
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+    catch { throw new Error(`The file ${path} is not valid UTF-8`); }
+  },
   writeFile: (path, text) => writeFile(path, text, 'utf8'),
   log: (text) => console.log(text),
 }).catch((error: unknown) => {
