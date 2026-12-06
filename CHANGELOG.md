@@ -1,5 +1,11 @@
 # @artifactkitdev/core
 
+## 0.5.0
+
+### Minor Changes
+
+- ee72380: Publish local files in one command with automatic current-version lookup via --id, effective host limits, automatic raw upload on capable hosts and safe older-host fallback.
+
 ## 0.4.0
 
 ### Minor Changes
