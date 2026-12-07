@@ -18,8 +18,8 @@ red typecheck.
 Use Node from `.nvmrc` and npm 12.2.3. `package-lock.json` is the only lockfile.
 Add a Changeset for public changes with `npm run changeset`, selecting `@artifactkitdev/core`.
 Read [the release runbook](docs/releases.md) for first publication, version PRs, approvals,
-latest/next channels, agent responsibilities and recovery. Publishing remains disabled until setup
-is verified; merging a version PR does not publish.
+latest/next channels, agent responsibilities and recovery. A version PR prepares the release.
+The separate publishing workflow releases it after human approval.
 
 New modules usually belong in the existing package. Propose a separate package only when its
 dependencies, owners or release cadence justify an independent boundary. Include exports/types,
