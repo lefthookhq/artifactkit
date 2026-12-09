@@ -20,8 +20,9 @@ hexagonal core you can extend: swap the store, the signer, the event sink, or th
 without touching the domain.
 
 ```
+nvm use           # Node from .nvmrc (^22.22.2 || ^24.15.0 || >=26); Node 23 crashes jsdom before tests run
 npm install
-npm test          # 65 tests: domain, policies, MCP surface, http, and a conformance suite
+npm test          # 1000+ tests: domain, policies, MCP surface, http, and a conformance suite
 npm run demo      # http://localhost:8788 — publish, share, serve, no cloud account
 ```
 
