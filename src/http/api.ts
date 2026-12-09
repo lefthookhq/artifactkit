@@ -9,6 +9,8 @@
  *   DELETE /api/artifacts/:id                 delete
  *   POST   /api/artifacts/:id/share           share (rotate: true to replace)
  *   DELETE /api/artifacts/:id/share           unshare
+ *   GET    /api/artifacts/:id/access          who may read it, and at what role
+ *   PUT    /api/artifacts/:id/access          set roles per email, and the link role
  *   GET    /api/artifacts/:id/comments        threads, bound against supplied anchors
  *   POST   /api/artifacts/:id/comments        open a thread
  *   POST   /api/comments/:threadId/replies    reply
@@ -26,6 +28,8 @@ import {
   updateArtifact,
   type Deps,
 } from '../application/artifacts.ts';
+import { getAccessSettings, setAccessSettings } from '../application/access.ts';
+import { requestCode, checkCode } from '../application/verification.ts';
 import { listThreads, openThread, replyToThread, setThreadStatus } from '../application/comments.ts';
 import { createStateService } from '../application/state.ts';
 import { asArtifactId } from '../domain/artifact/artifact.ts';
@@ -65,6 +69,9 @@ const ROUTES = [
   { method: 'DELETE', path: '/api/artifacts/{id}', summary: 'Delete an artifact' },
   { method: 'POST', path: '/api/artifacts/{id}/share', summary: 'Create or rotate a share link' },
   { method: 'DELETE', path: '/api/artifacts/{id}/share', summary: 'Revoke the share link' },
+  { method: 'GET', path: '/api/artifacts/{id}/access', summary: 'Read the access settings (roles per email, link role)' },
+  { method: 'PUT', path: '/api/artifacts/{id}/access', summary: 'Set the access settings (roles per email, link role)' },
+  { method: 'POST', path: '/api/artifacts/{id}/access/codes', summary: 'Send a single-use access code to an invited address' },
   { method: 'GET', path: '/api/artifacts/{id}/comments', summary: 'Threads for an artifact' },
   { method: 'POST', path: '/api/artifacts/{id}/comments', summary: 'Open a comment thread' },
   { method: 'POST', path: '/api/comments/{threadId}/replies', summary: 'Reply to a thread' },
@@ -286,7 +293,42 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
         return fail(405, 'method_not_allowed', 'GET, PUT or DELETE');
       }
 
-      const artifact = /^\/api\/artifacts\/([^/]+)(?:\/(share|comments))?$/.exec(path);
+      /**
+       * Access codes. Issuing is an owner action; checking is called by the host's gate with the
+       * visitor's own digits, so it takes no bearer and lives on the artifacts host, not here —
+       * but the use case is shared, which is why it is exported from the application layer.
+       */
+      const codesRoute = /^\/api\/artifacts\/([^/]+)\/access\/codes(?:\/verify)?$/.exec(path);
+      if (codesRoute?.[1]) {
+        const id = codesRoute[1];
+        const verifying = path.endsWith('/verify');
+        if (method !== 'POST') return fail(405, 'method_not_allowed', 'POST only');
+        const body = await readJson(request);
+        if (verifying) {
+          const result = await checkCode(deps, {
+            id,
+            email: text(body, 'email'),
+            code: text(body, 'code'),
+          });
+          return json(result);
+        }
+        const result = await requestCode(
+          deps,
+          {
+            id,
+            owner: principal.id,
+            email: text(body, 'email'),
+            transaction: text(body, 'transaction'),
+            ...(typeof body.artifactTitle === 'string' ? { artifactTitle: body.artifactTitle } : {}),
+            ...(typeof body.artifactUrl === 'string' ? { artifactUrl: body.artifactUrl } : {}),
+            ...(typeof body.ttlSeconds === 'number' ? { ttlSeconds: body.ttlSeconds } : {}),
+          },
+          deps.sender,
+        );
+        return json(result, 202);
+      }
+
+      const artifact = /^\/api\/artifacts\/([^/]+)(?:\/(share|comments|access))?$/.exec(path);
 
       if (artifact?.[1]) {
         const id = artifact[1];
@@ -302,6 +344,21 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
             const meta = await unshareArtifact(deps, { id, by: principal.id });
             return json(view(meta, base));
           }
+        }
+
+        if (sub === 'access') {
+          if (method === 'GET') return json(await getAccessSettings(deps, id, principal.id));
+          if (method === 'PUT') {
+            const body = await readJson(request);
+            const updated = await setAccessSettings(deps, {
+              id,
+              owner: principal.id,
+              settings: body.settings,
+              expectRev: body.expectRev === null || body.expectRev === undefined ? null : Number(body.expectRev),
+            });
+            return json(updated ?? { settings: null });
+          }
+          return fail(405, 'method_not_allowed', 'GET or PUT');
         }
 
         if (sub === 'comments') {

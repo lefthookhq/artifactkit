@@ -203,6 +203,90 @@ export function buildDocument(base: string): Record<string, unknown> {
           responses: { '200': { description: 'Revoked', content: { 'application/json': { schema: { $ref: '#/components/schemas/Artifact' } } } }, ...replies() },
         },
       },
+      '/api/artifacts/{id}/access': {
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        get: {
+          tags: ['artifacts'],
+          summary: 'Read the access settings',
+          description:
+            'Who may read this artifact and at what role: a link role (or null to close the link to named people only), and up to 100 per-email roles. `canIdentifyVisitors` says whether a link role above viewer can be honoured here.',
+          responses: {
+            '200': {
+              description: 'Settings and revision',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      settings: { type: 'object', additionalProperties: true },
+                      rev: { type: 'integer', nullable: true },
+                      canIdentifyVisitors: { type: 'boolean' },
+                    },
+                  },
+                },
+              },
+            },
+            ...replies(),
+          },
+        },
+        put: {
+          tags: ['artifacts'],
+          summary: 'Set the access settings',
+          description:
+            'Replaces the whole settings document. `expectRev` is the revision you read; a stale one answers 409. A link role above viewer is refused unless the deployment can identify visitors.',
+          requestBody: {
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    expectRev: { type: 'integer', nullable: true },
+                    settings: { type: 'object', additionalProperties: true },
+                  },
+                  required: ['settings'],
+                },
+              },
+            },
+          },
+          responses: {
+            '200': { description: 'Saved', content: { 'application/json': { schema: { type: 'object', additionalProperties: true } } } },
+            ...replies(),
+          },
+        },
+      },
+      '/api/artifacts/{id}/access/codes': {
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        post: {
+          tags: ['artifacts'],
+          summary: 'Send a single-use access code',
+          description:
+            'Mints a code for an address that already has a grant (or an open link) and fires the provider flow named by `transaction`. The code is never returned in the response.',
+          requestBody: {
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    email: { type: 'string' },
+                    transaction: { type: 'string', description: 'Provider template or automation trigger id' },
+                    artifactTitle: { type: 'string' },
+                    artifactUrl: { type: 'string' },
+                    ttlSeconds: { type: 'integer', minimum: 60, maximum: 3600 },
+                  },
+                  required: ['email', 'transaction'],
+                },
+              },
+            },
+          },
+          responses: {
+            '202': {
+              description: 'Issued; `delivery` says whether the provider accepted it',
+              content: { 'application/json': { schema: { type: 'object', additionalProperties: true } } },
+            },
+            ...replies(),
+          },
+        },
+      },
       '/api/artifacts/{id}/comments': {
         parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
         get: {

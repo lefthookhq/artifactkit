@@ -53,6 +53,7 @@ export async function memoryHarness(): Promise<Harness> {
     bodies: adapter.bodies,
     comments: adapter.comments,
     state: adapter.state,
+    access: adapter.access,
     events: log,
     webhooks,
     caps: { grants: adapter.grants, docs: adapter.docs },

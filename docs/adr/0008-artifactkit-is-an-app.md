@@ -131,5 +131,9 @@ two makes a send depend on who connected an agent and on their brand access surv
 1. **Principals** — own them, or always delegate to a directory adapter? Short-term: delegate, own only
    artifact-scoped grants.
 2. **Request access** — what the flow does (notify owner, record a pending request, both) and whether a
-   pending request appears on `/dash`. It is the one new capability the cookie model needs.
+   pending request appears on `/dash`. It is the one new capability the cookie model needs. The pieces
+   that exist: `PUT /api/artifacts/{id}/access` sets roles per email, and `POST
+   /api/artifacts/{id}/access/codes` mints a single-use code for an address that already has one
+   (`VerificationCodeStore`, memory adapter shipped). What is missing is the pending-request record and
+   the owner notification.
 3. **Blobs → Postgres** for an existing install without a re-publish.

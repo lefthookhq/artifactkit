@@ -151,3 +151,4 @@ export function createMemoryAdapter(): MemoryAdapter {
 }
 
 export { createMemoryTicketLedger } from './tickets.ts';
+export { createMemoryVerificationCodeStore } from './verification.ts';

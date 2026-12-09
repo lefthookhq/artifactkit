@@ -279,6 +279,7 @@ export * from './room-hub.ts';
 export * from './sampler.ts';
 export * from './tool-gateway.ts';
 export * from './message-sender.ts';
+export * from './verification-store.ts';
 
 export const NO_EVENTS: EventSink = { publish: async () => {} };
 

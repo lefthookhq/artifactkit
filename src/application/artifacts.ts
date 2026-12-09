@@ -11,7 +11,7 @@ import { accessFor, DEFAULT_ACCESS } from '../domain/access.ts';
 import { artifactCsp } from '../domain/policy/csp.ts';
 import { normalizeFragment } from '../domain/policy/fragment.ts';
 import { unsupported } from '../domain/errors.ts';
-import type { AccessStore, AnalyticsStore, ArtifactStore, AssetStore, BodyStore, CommentStore, DocStore, FileSourceRegistry, GrantStore, LeadStore, PrincipalDirectory, RoomHub, Runtime, Sampler, StateStore, ToolGateway, UploadTicketLedger } from '../ports/index.ts';
+import type { AccessStore, AnalyticsStore, ArtifactStore, AssetStore, BodyStore, CommentStore, DocStore, FileSourceRegistry, GrantStore, LeadStore, MessageSender, PrincipalDirectory, RoomHub, Runtime, Sampler, StateStore, ToolGateway, UploadTicketLedger, VerificationCodeStore } from '../ports/index.ts';
 import { commitMutation, type ActivityReader } from './events.ts';
 import { assertDeclarationServable } from './capabilities/declaration.ts';
 
@@ -21,6 +21,10 @@ export interface Deps {
   readonly comments: CommentStore;
   /** Optional: a deployment without a state store simply has no artifact state routes. */
   readonly state?: StateStore;
+  /** Optional: single-use access codes for verified email. Absent means no code can be issued. */
+  readonly codes?: VerificationCodeStore;
+  /** Optional: how an invite or a code leaves the building. Absent means a code is minted but unsent. */
+  readonly sender?: MessageSender;
   readonly access?: AccessStore;
   readonly leads?: LeadStore;
   readonly analytics?: AnalyticsStore;
