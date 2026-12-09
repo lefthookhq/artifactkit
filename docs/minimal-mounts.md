@@ -17,7 +17,7 @@ cat > node-service.mjs <<'JS'
 // A complete ArtifactKit host in one file: publish a page, then serve it.
 import { createServer } from 'node:http';
 import { createApp } from '@artifactkitdev/core/http/app';
-import { createMemoryAdapter, nodeRuntime, publishArtifact, shareArtifact } from '@artifactkitdev/core';
+import { createMemoryAdapter, mintViewToken, nodeRuntime, publishArtifact, shareArtifact } from '@artifactkitdev/core';
 import { anonymousAuth } from '@artifactkitdev/core/mcp';
 
 const port = Number(process.env.PORT ?? 8788);
@@ -35,6 +35,10 @@ const published = await publishArtifact(deps, {
   owner: 'demo',
 });
 const { token } = await shareArtifact(deps, { id: published.meta.id, by: 'demo' });
+const viewToken = await mintViewToken(deps, {
+  id: published.meta.id,
+  exp: Math.floor(Date.now() / 1000) + 3600,
+});
 const app = createApp({ deps, auth: anonymousAuth('demo'), artifactsHost: '', frameAncestors: [], baseUrl: base });
 
 createServer(async (req, res) => {
@@ -50,18 +54,22 @@ createServer(async (req, res) => {
   res.end(Buffer.from(await response.arrayBuffer()));
 }).listen(port, () => {
   console.log(`artifact ${base}/s/${token}`);
-  console.log(`view     ${base}/v/${published.meta.id}`);
+  console.log(`view     ${base}/v/${published.meta.id}?t=${encodeURIComponent(viewToken)}`);
 });
 JS
 node node-service.mjs
 ```
 
-It prints the share link and the view URL, then keeps serving:
+It prints the share link and a signed view URL, then keeps serving:
 
 ```
 artifact http://localhost:8788/s/<43-character-token>
-view     http://localhost:8788/v/<artifact-id>
+view     http://localhost:8788/v/<artifact-id>?t=<signed-view-token>
 ```
+
+`/s/<token>` is the link you hand to a reader. `/v/<id>` is the authenticated viewer: it only
+opens with a token the host mints with `mintViewToken(deps, { id, exp })`, so the example mints
+one good for an hour. Without `?t=`, `/v/` answers `403` by design.
 
 Check it from a second terminal — the page is served under the page contract (sandboxed, no
 network):
