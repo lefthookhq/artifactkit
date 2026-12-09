@@ -147,12 +147,13 @@ Run the conformance suite locally before opening a PR. After `npm ci`, the whole
 node --import tsx --test tests/conformance.test.ts
 ```
 
-That runs every parameterised scenario against every adapter, including the in-memory, filesystem,
-and PGlite-backed Postgres/Supabase stores. `npm test` runs it alongside the rest of the suite, and
-CI's `test` job enforces the same command on both Node versions for every push to `main`.
+That runs every parameterised scenario against five adapters on a plain checkout — in-memory,
+filesystem, Cloudflare KV, Supabase, and PGlite-backed Postgres (73 tests). A sixth, real Postgres,
+joins when `ARTIFACTKIT_PG_URL` is set. `npm test` runs the same suite alongside the rest, and CI's
+`test` job runs `npm test` on 22.22.2 and 24.22.2 for every push to `main`.
 
-An adapter is ~100 lines. The Postgres one is the next thing on the list; the schema is in
-`docs/architecture.md`.
+An adapter is ~100 lines; the existing five are the reference implementations, and the schema for the
+Postgres one is in `docs/architecture.md`.
 
 ## Try it
 
