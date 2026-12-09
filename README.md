@@ -140,8 +140,20 @@ suite; both are honest about what changes. See `docs/adr/0002-store-capabilities
 3. If your backend cannot do compare-and-set, either provide `Lock` (single instance) or document
    the last-writer-wins window in your adapter's docstring. Silence here is how data gets lost.
 
-An adapter is ~100 lines. The Postgres one is the next thing on the list; the schema is in
-`docs/architecture.md`.
+Run the conformance suite locally before opening a PR. After `npm ci`, the whole suite runs on Node 22+
+(CI pins 22.22.2 and 24.22.2) with:
+
+```bash
+node --import tsx --test tests/conformance.test.ts
+```
+
+That runs every parameterised scenario against five adapters on a plain checkout — in-memory,
+filesystem, Cloudflare KV, Supabase, and PGlite-backed Postgres (73 tests). A sixth, real Postgres,
+joins when `ARTIFACTKIT_PG_URL` is set. `npm test` runs the same suite alongside the rest, and CI's
+`test` job runs `npm test` on 22.22.2 and 24.22.2 for every push to `main`.
+
+An adapter is ~100 lines; the existing five are the reference implementations, and the schema for the
+Postgres one is in `docs/architecture.md`.
 
 ## Try it
 
