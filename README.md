@@ -155,6 +155,12 @@ curl -X POST https://demo.artifactkit.dev/api/demo/publish \
 
 `docs/demo.md` is the abuse model behind those numbers, and how to attach MCP to the same worker.
 
+## Minimal mounts
+
+Two complete hosts, each under 40 lines, that run from an empty directory against the published
+package — no checkout, no build step: a Node service and a Python sidecar that drives the HTTP API.
+Copy-paste commands and both transcripts are in [`docs/minimal-mounts.md`](docs/minimal-mounts.md).
+
 ## Deploy
 
 Canonical host: **artifactkit.dev**; artifactkit.io 301s to it. The reference deployment is a
