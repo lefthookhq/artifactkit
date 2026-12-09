@@ -77,6 +77,10 @@
       "types": "./dist/adapters/http/index.d.ts",
       "default": "./dist/adapters/http/index.js"
     },
+    "./adapters/message": {
+      "types": "./dist/adapters/message/index.d.ts",
+      "default": "./dist/adapters/message/index.js"
+    },
     "./mcp": {
       "types": "./dist/mcp/index.d.ts",
       "default": "./dist/mcp/index.js"

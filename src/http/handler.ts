@@ -7,6 +7,7 @@
  */
 
 import { serveArtifact, toCode, type Deps } from '../application/artifacts.ts';
+import { createAccessRoutes, renderAccessPage, type AccessPageOptions } from './access-page.ts';
 import { GATE_COOKIE, PASS_TTL_SECONDS, captureLead, inspectEmail, mintPass, readPass, resolveGateTarget, type GateTarget } from '../application/gate.ts';
 import { ERROR_PAGE_CSP } from '../domain/policy/csp.ts';
 import { withCommentPicker } from '../browser/comment-picker.ts';
@@ -67,6 +68,11 @@ export interface HandlerOptions {
   readonly nowSeconds?: () => number;
   /** Opt-in email capture in front of share links. Omitted = the old behaviour, exactly. */
   readonly gate?: GateOptions;
+  /**
+   * Opt-in visitor surface for private artifacts: a page at `/a/{id}` with "enter your code" and "ask
+   * for access". Omitted means the old behaviour exactly — a private artifact simply 404s.
+   */
+  readonly access?: AccessPageOptions;
   /** Opt-in lost-and-found page at `/`. Omitted = the old 404, exactly. */
   readonly home?: HomeOptions;
   /**
@@ -89,6 +95,7 @@ const MAX_FORM_BYTES = 4096;
 export function createArtifactHandler(options: HandlerOptions): (request: Request) => Promise<Response> {
   const nowSeconds = options.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
   const gate = options.gate;
+  const accessRoutes = options.access ? createAccessRoutes(options.deps, options.access) : undefined;
   // `home: {}` enables the page; `home: { enabled: false }` (or no `home`) is the old 404.
   const home = options.home && options.home.enabled !== false ? options.home : undefined;
   // `/_blob/<id>` exists only where the deployment wired an asset store (ADR 0007, `assets`).
@@ -131,13 +138,22 @@ export function createArtifactHandler(options: HandlerOptions): (request: Reques
     const share = /^\/s\/([^/]+)\/?$/.exec(url.pathname);
     const gated = gate?.enabled === true && Boolean(share?.[1] && SHARE_TOKEN.test(share[1])) && readerLimit !== undefined;
 
-    // POST exists only where the gate does. Everywhere else this handler is still read-only.
-    const allow = gated ? 'GET, HEAD, POST' : 'GET, HEAD';
-    if (method !== 'GET' && method !== 'HEAD' && !(gated && method === 'POST')) {
+    // POST exists only where a form does: the email gate, or the access page's two forms.
+    const accessPost = Boolean(accessRoutes) && /^\/a\/[^/]+\/(code|request)$/.test(url.pathname);
+    const writable = gated || accessPost;
+    const allow = writable ? 'GET, HEAD, POST' : 'GET, HEAD';
+    if (method !== 'GET' && method !== 'HEAD' && !(writable && method === 'POST')) {
       return plain(405, 'Method not allowed', { Allow: allow });
     }
 
     try {
+      if (accessRoutes) {
+        const path = url.pathname.replace(/\/$/, '') || '/';
+        if (path.startsWith('/a/')) {
+          const routed = await accessRoutes(request, url, path, nowSeconds);
+          if (routed) return routed;
+        }
+      }
       if (home && url.pathname === '/') {
         return homePage(
           renderHomePage({

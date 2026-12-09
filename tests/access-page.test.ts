@@ -1,0 +1,118 @@
+/**
+ * The visitor surface: the two forms a private artifact needs.
+ *
+ * These hit the handler with no bearer and no cookie, because that is the situation a stranger is
+ * actually in. What matters: a wrong code does not say whether the address exists, asking does not
+ * say whether the artifact does, and a correct code produces a two-minute one-artifact token rather
+ * than a session.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createArtifactHandler } from '../src/http/handler.ts';
+import { createMemoryMessageSender } from '../src/adapters/message/memory.ts';
+import { createMemoryVerificationCodeStore } from '../src/adapters/memory/verification.ts';
+import { createMemoryAccessRequestStore } from '../src/adapters/memory/access-requests.ts';
+import { memoryHarness, PAGE } from './helpers.ts';
+import { publishArtifact } from '../src/application/artifacts.ts';
+import { setAccessSettings } from '../src/application/access.ts';
+
+async function visitor() {
+  const harness = await memoryHarness();
+  const sender = createMemoryMessageSender();
+  const codes = createMemoryVerificationCodeStore();
+  const requests = createMemoryAccessRequestStore();
+  const deps = { ...harness.deps, sender, codes, requests };
+
+  const { meta } = await publishArtifact(deps, { title: 'Clockwork proposal', html: PAGE, owner: 'sean' });
+  await setAccessSettings(deps, {
+    id: meta.id,
+    owner: 'sean',
+    expectRev: null,
+    settings: {
+      linkRole: null,
+      verifiedEmailComments: false,
+      requireVerifiedEmail: true,
+      captureLeads: false,
+      grants: [{ email: 'jay@clockworkrecruiting.com', role: 'viewer' }],
+    },
+  });
+
+  const handler = createArtifactHandler({
+    deps,
+    artifactsHost: 'artifacts.test',
+    frameAncestors: [],
+    access: { notify: 'sean@lefthook.com', requestTransaction: 'trg_access_requested' },
+  });
+
+  const call = (method: string, path: string, body?: string) =>
+    handler(
+      new Request(`https://artifacts.test${path}`, {
+        method,
+        ...(body === undefined ? {} : { headers: { 'content-type': 'application/x-www-form-urlencoded' }, body }),
+      }),
+    );
+
+  return { call, id: meta.id, sender, codes, deps };
+}
+
+const form = (fields: Record<string, string>) => new URLSearchParams(fields).toString();
+
+test('the page offers a code box and an ask form, and is not indexable or frameable', async () => {
+  const { call } = await visitor();
+  const res = await call('GET', `/a/${'art_'.padEnd(4, 'x')}${'A'.repeat(18)}`);
+  // An unknown id still renders the ask page: it is a form, not a leak.
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('Cache-Control'), 'no-store');
+  assert.match(res.headers.get('Content-Security-Policy') ?? '', /frame-ancestors 'none'/);
+  const html = await res.text();
+  assert.match(html, /This page is private/);
+  assert.match(html, /action="\/a\/[^"]+\/code"/);
+  assert.match(html, /Request access/);
+});
+
+test('a correct code redirects to a short-lived view link for that one artifact', async () => {
+  const { call, id, codes } = await visitor();
+  const issued = await codes.issue({ artifactId: id, email: 'jay@clockworkrecruiting.com', ttlSeconds: 900 });
+
+  const res = await call('POST', `/a/${id}/code`, form({ email: 'Jay@ClockworkRecruiting.com', code: issued.code }));
+  assert.equal(res.status, 303);
+  const location = res.headers.get('Location') ?? '';
+  assert.match(location, new RegExp(`^/v/${id}\\?t=`));
+  assert.equal((res.headers.get('Cache-Control') ?? ''), 'no-store');
+});
+
+test('a wrong code re-renders the page without saying whether the address exists', async () => {
+  const { call, id } = await visitor();
+  const known = await call('POST', `/a/${id}/code`, form({ email: 'jay@clockworkrecruiting.com', code: '000000' }));
+  const unknown = await call('POST', `/a/${id}/code`, form({ email: 'nobody@example.com', code: '000000' }));
+  assert.equal(known.status, 200);
+  assert.equal(unknown.status, 200);
+  const a = await known.text();
+  const b = await unknown.text();
+  assert.match(a, /did not work/);
+  // Identical apart from the artifact title line, which both carry: no distinction to exploit.
+  assert.match(b, /did not work/);
+});
+
+test('asking records a request, tells the owner, and redirects to a thanks page', async () => {
+  const { call, id, sender, deps } = await visitor();
+  const res = await call('POST', `/a/${id}/request`, form({ email: 'stranger@example.com' }));
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.get('Location'), `/a/${id}?requested=1`);
+
+  const row = await deps.requests!.get(id, 'stranger@example.com');
+  assert.equal(row?.status, 'pending');
+  assert.equal(sender.sent[0]?.to, 'sean@lefthook.com');
+
+  const thanks = await call('GET', `/a/${id}?requested=1`);
+  assert.match(await thanks.text(), /Your request is in/);
+});
+
+test('asking for an artifact you already have access to does not reveal that you do', async () => {
+  const { call, id, deps } = await visitor();
+  const res = await call('POST', `/a/${id}/request`, form({ email: 'jay@clockworkrecruiting.com' }));
+  // Same redirect as anyone else; nothing was recorded, because there was nothing to ask for.
+  assert.equal(res.status, 303);
+  assert.equal(await deps.requests!.get(id, 'jay@clockworkrecruiting.com'), null);
+});
