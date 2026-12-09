@@ -280,6 +280,7 @@ export * from './sampler.ts';
 export * from './tool-gateway.ts';
 export * from './message-sender.ts';
 export * from './verification-store.ts';
+export * from './access-request-store.ts';
 
 export const NO_EVENTS: EventSink = { publish: async () => {} };
 

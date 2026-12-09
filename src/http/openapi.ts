@@ -287,6 +287,62 @@ export function buildDocument(base: string): Record<string, unknown> {
           },
         },
       },
+      '/api/artifacts/{id}/access/requests': {
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        get: {
+          tags: ['artifacts'],
+          summary: 'Access requests for an artifact',
+          description: 'Newest first. `?status=pending|approved|denied` narrows it. Owner only — the list names who asked.',
+          parameters: [{ name: 'status', in: 'query', schema: { type: 'string', enum: ['pending', 'approved', 'denied'] } }],
+          responses: {
+            '200': { description: 'Requests', content: { 'application/json': { schema: { type: 'object', additionalProperties: true } } } },
+            ...replies(),
+          },
+        },
+      },
+      '/api/artifacts/{id}/access/requests/approve': {
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        post: {
+          tags: ['artifacts'],
+          summary: 'Approve a request',
+          description:
+            'Adds the grant through the same AccessSettings document the API writes, marks the request approved, and tells the requester when a `transaction` is supplied.',
+          requestBody: {
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    email: { type: 'string' },
+                    role: { type: 'string', enum: ['viewer', 'commenter', 'contributor', 'editor'] },
+                    transaction: { type: 'string' },
+                    artifactTitle: { type: 'string' },
+                    artifactUrl: { type: 'string' },
+                  },
+                  required: ['email'],
+                },
+              },
+            },
+          },
+          responses: {
+            '200': { description: 'Approved', content: { 'application/json': { schema: { type: 'object', additionalProperties: true } } } },
+            ...replies(),
+          },
+        },
+      },
+      '/api/artifacts/{id}/access/requests/deny': {
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        post: {
+          tags: ['artifacts'],
+          summary: 'Decline a request',
+          description: 'Records the decision. Grants nothing, and tells nobody: a silent denial is the safer default.',
+          requestBody: { content: { 'application/json': { schema: { type: 'object', properties: { email: { type: 'string' } }, required: ['email'] } } } },
+          responses: {
+            '200': { description: 'Denied', content: { 'application/json': { schema: { type: 'object', additionalProperties: true } } } },
+            ...replies(),
+          },
+        },
+      },
       '/api/artifacts/{id}/comments': {
         parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
         get: {

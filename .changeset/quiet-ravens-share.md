@@ -21,5 +21,11 @@ attempts, TTL owned by the store, one live code per (artifact, address), and the
 appears in an idempotency key. A code is only issued for an address that already has a grant, so the
 route cannot be used to email strangers or to probe which artifacts exist.
 
+**Access requests** — `AccessRequestStore` (`adapters/memory/access-requests` ships) plus
+`GET /api/artifacts/{id}/access/requests`, `POST …/requests/approve` and `POST …/requests/deny`. Asking
+records a row and notifies the owner; it never grants anything. Approval writes the grant through the
+same `AccessSettings` document the API reads, so an approval cannot create a permission a later read
+would not find. One live request per (artifact, address): a re-ask replaces the row.
+
 Also lands ADR 0008: artifactkit as an app you install and an API you mount — four packages, one
 process, the API merged into the host's unified API, privacy expressed as routing.
