@@ -81,12 +81,15 @@ begin
       end if;
       result := public.artifactkit_put(p_args->'p_meta', p_args->>'p_mode', (p_args->>'p_expect_version')::integer, p_args->'p_versions');
       if result->'ok' = 'true'::jsonb and exists (
-        select 1 from jsonb_array_elements(p_events) where value->>'type' in ('artifact.shared', 'artifact.unshared')
+        select 1 from jsonb_array_elements(p_events) where value->>'type' in ('artifact.shared', 'artifact.unshared', 'artifact.share.protected')
       ) then
         new_share := p_args->'p_meta'->>'share_token';
         delete from artifactkit.artifact_share where artifact_id = artifact_id_arg and token is distinct from new_share;
         if new_share is not null then
-          insert into artifactkit.artifact_share(token,artifact_id) values(new_share,artifact_id_arg);
+          -- Idempotent on purpose: a passphrase change emits a share-scoped event while keeping the
+          -- same token, and a plain insert would collide with the row it is meant to guarantee.
+          insert into artifactkit.artifact_share(token,artifact_id) values(new_share,artifact_id_arg)
+          on conflict (token) do update set artifact_id = excluded.artifact_id;
         end if;
       end if;
     when 'artifactkit_put_thread' then

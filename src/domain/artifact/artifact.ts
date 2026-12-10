@@ -51,6 +51,13 @@ export interface ArtifactMeta {
   readonly version: number;
   readonly versions: readonly VersionSummary[];
   readonly shareToken: string | null;
+  /**
+   * The passphrase on that share link, as a one-way hash. Absent means the link is a bare capability.
+   * It lives beside the token and is dropped with it, so a later re-share can never inherit it; the
+   * hashing and the proof that a visitor earned are `application/share-password.ts`, which is the
+   * only writer.
+   */
+  readonly sharePasswordHash?: string | undefined;
   readonly createdAt: string;
   readonly updatedAt: string;
   /**
@@ -68,6 +75,11 @@ export type ArtifactEvent =
   | { readonly type: 'artifact.updated'; readonly id: ArtifactId; readonly version: number; readonly by: string }
   | { readonly type: 'artifact.shared'; readonly id: ArtifactId; readonly by: string }
   | { readonly type: 'artifact.unshared'; readonly id: ArtifactId; readonly by: string }
+  /**
+   * The passphrase on a live share link was set, replaced or removed. Names no secret: the hash is
+   * metadata and a subscriber reads the artifact if it needs to know that the link is protected.
+   */
+  | { readonly type: 'artifact.share.protected'; readonly id: ArtifactId; readonly by: string; readonly passwordProtected: boolean }
   /**
    * A page was served. Deliberately has no `by`: a reader is not an actor, and there is nowhere on
    * this event to put an IP, a user agent or a referrer — which is the point. `channel` says whether
@@ -312,8 +324,33 @@ export class Artifact {
 
   unshare(input: { by: string }): { changed: boolean } {
     if (this.#state.shareToken === null) return { changed: false };
-    this.#state = { ...this.#state, shareToken: null };
+    // The passphrase protects the link, so it goes with the link: leaving it behind would silently
+    // attach an old secret to the next one.
+    this.#state = { ...this.#state, shareToken: null, sharePasswordHash: undefined };
     this.#events.push({ type: 'artifact.unshared', id: this.#state.id, by: input.by });
+    return { changed: true };
+  }
+
+  /**
+   * Put a passphrase on the current link, or clear it with `hash: null`. Refused when there is no
+   * link: a hash with no token is state nothing can serve.
+   *
+   * It emits its own event rather than `artifact.shared`: the link does not change (same URL, same
+   * permissions), and a `share.created` would tell subscribers — and any email built on it — that a
+   * new link had been minted.
+   */
+  protectShare(input: { hash: string | null; by: string }): { changed: boolean } {
+    if (this.#state.shareToken === null) {
+      throw invalid('This artifact has no share link to protect: share it first.', { id: this.#state.id });
+    }
+    if ((this.#state.sharePasswordHash ?? null) === input.hash) return { changed: false };
+    this.#state = { ...this.#state, sharePasswordHash: input.hash ?? undefined };
+    this.#events.push({
+      type: 'artifact.share.protected',
+      id: this.#state.id,
+      by: input.by,
+      passwordProtected: input.hash !== null,
+    });
     return { changed: true };
   }
 

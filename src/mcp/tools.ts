@@ -227,11 +227,23 @@ const SPECS: readonly ToolSpec[] = [
     title: 'Share an artifact',
     description:
       'Return a public link that shows the current version to anyone, no login. Sharing twice returns the ' +
-      'same link; rotate=true replaces it and kills the old one.',
+      'same link; rotate=true replaces it and kills the old one. Set password (4-128 characters) to require a ' +
+      'passphrase as well: the link then shows a password page until it is entered, and the password is never ' +
+      'returned by any tool. On an already-shared artifact, rotating keeps the passphrase, sending a new one ' +
+      'replaces it, and password: "" removes it.',
     inputSchema: {
       type: 'object',
       required: ['id'],
-      properties: { id: ARTIFACT_ID, rotate: { type: 'boolean' } },
+      properties: {
+        id: ARTIFACT_ID,
+        rotate: { type: 'boolean' },
+        password: {
+          type: 'string',
+          minLength: 4,
+          maxLength: 128,
+          description: 'Passphrase required before the link serves the page. Omit to leave the current one alone; "" removes it.',
+        },
+      },
       additionalProperties: false,
     },
   },
@@ -376,6 +388,7 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
     version: meta.version,
     versions: meta.versions.map((v) => ({ version: v.version, bytes: v.bytes, createdAt: v.createdAt })),
     shareUrl: meta.shareToken ? link(`/s/${meta.shareToken}`) : null,
+    passwordProtected: Boolean(meta.sharePasswordHash),
     url: link(`/v/${meta.id}`),
     capabilities: meta.capabilities ?? {},
     contract: meta.contract ?? null,
@@ -456,12 +469,13 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
         return pollReviewEvents(deps, str(args, 'id'), principal.id,
           integer(args, 'after', 0) ?? 0, integer(args, 'limit', 1, 100) ?? 25);
       case 'artifact_share': {
-        const { token } = await shareArtifact(deps, {
+        const { token, passwordProtected } = await shareArtifact(deps, {
           id: str(args, 'id'),
           by: principal.id,
           ...(args.rotate === true ? { rotate: true } : {}),
+          ...(args.password === undefined ? {} : { password: args.password as string | null }),
         });
-        return { id: str(args, 'id'), shareUrl: link(`/s/${token}`) };
+        return { id: str(args, 'id'), shareUrl: link(`/s/${token}`), passwordProtected };
       }
       case 'artifact_unshare': {
         const meta = await unshareArtifact(deps, { id: str(args, 'id'), by: principal.id });

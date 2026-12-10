@@ -123,6 +123,18 @@ export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStore
       { installed: version, required: RUNTIME_SCHEMA_VERSION },
     );
   }
+
+  /**
+   * An older schema's write function has no `share_password_hash` column to fill, and would store the
+   * share without the passphrase — a link that looks protected and is not. Refuse instead.
+   */
+  async function requireSharePasswordSchema() {
+    const version = await installedVersion();
+    if (version < RUNTIME_SCHEMA_VERSION) throw unsupported(
+      "This project's artifactkit schema would drop the share passphrase and leave the link open. Run SUPABASE_SCHEMA_SQL, then retry.",
+      { installed: version, required: RUNTIME_SCHEMA_VERSION },
+    );
+  }
   const available = async () => (await installedVersion()) >= SUPABASE_EVENT_SCHEMA_VERSION;
   const events = projectLogs.get(client) ?? createSupabaseEventLog(rpc, available);
   projectLogs.set(client, events);
@@ -139,6 +151,7 @@ export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStore
   ): Promise<void> {
     const expect = options?.expectVersion;
     if (meta.capabilities !== undefined) await requireDeclarationSchema();
+    if (meta.sharePasswordHash !== undefined) await requireSharePasswordSchema();
     const mode = expect === null ? 'create' : typeof expect === 'number' ? 'cas' : 'replace';
 
     // Only versions that came with a buffered body are written; older versions are already stored.
@@ -170,6 +183,7 @@ export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStore
           owner: meta.owner,
           version: meta.version,
           share_token: meta.shareToken,
+          share_password_hash: meta.sharePasswordHash ?? null,
           created_at: meta.createdAt,
           updated_at: meta.updatedAt,
           // Always sent, null when nothing is declared, so a write clears what the aggregate cleared.
@@ -353,6 +367,7 @@ type Row = {
   owner: string;
   version: number | string;
   share_token?: string | null;
+  share_password_hash?: string | null;
   created_at: string;
   updated_at: string;
   capabilities?: DeclaredCapabilities | null;
@@ -386,6 +401,7 @@ function toMeta(row: Row): ArtifactMeta {
       createdBy: v.created_by,
     })),
     shareToken: row.share_token ?? null,
+    ...(row.share_password_hash ? { sharePasswordHash: row.share_password_hash } : {}),
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
     // No declaration stays as it was before ADR 0007 (no keys), matching what memory returns.

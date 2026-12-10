@@ -38,6 +38,13 @@ npm run demo      # http://localhost:8788 — publish, share, serve, no cloud ac
   was based on. A stale write is refused with the current version — never a silent overwrite.
 - **A share link is a capability, not a login.** 43 random characters, revocable, rotatable, and it
   serves the current version without cookies.
+- **A share link can also take a passphrase.** `artifact_share { password }` / `POST /share { password }` /
+  `artifactkit share <id> --password …`: 4-128 characters, stored only as a PBKDF2-SHA256 hash and
+  dropped when the link is revoked. The form is throttled (10 tries / 10 min per reader, 60 / hour per
+  link) before any hashing runs. The visitor gets a password page, then a `?k=` proof signed by that
+  hash (12 h, re-keyed whenever the password changes) — still no cookie, still nothing to revoke one
+  person at a time. `password: ""` removes it; a rotation keeps it. It is a speed bump for someone who
+  has the link, not an account credential — see [`docs/share-password.md`](docs/share-password.md).
 - **Staff views are short-lived.** An HMAC view token scoped to one artifact id, valid for minutes.
 - **`GET /` can be a lost-and-found page.** Opt in with `home: { signInUrl }`: it tells a reader
   what this host is, how a share link works, and where to sign in. Off by default — see

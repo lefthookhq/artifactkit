@@ -701,7 +701,9 @@ test('supabase: the migration constant mirrors the generated schema (no drift be
   assert.equal(new Set(all).size, all.length, 'the four migrations define disjoint functions');
   const used = new Set([...readFileSync(new URL('../src/adapters/sql/rpc-stores.ts', import.meta.url), 'utf8').matchAll(/'(artifactkit_\w+)'/g)].map((m) => m[1]));
   for (const fn of used) assert.ok(RUNTIME_ENTRY_NAMES.includes(fn as never), `${fn} is called by the stores and defined by the schema`);
-  assert.equal(RUNTIME_SCHEMA_VERSION, 2);
+  // Bumped to 3 with `artifact_meta.share_password_hash`: an older write function would drop the
+  // passphrase and leave a shared link silently open.
+  assert.equal(RUNTIME_SCHEMA_VERSION, 3);
 });
 
 test('the postgres schema and the supabase migration define the same runtime functions', async () => {
