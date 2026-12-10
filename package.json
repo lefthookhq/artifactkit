@@ -249,7 +249,7 @@
     "postgres": "4.2.0",
     "tsx": "^4.19.0",
     "typescript": "^5.7.0",
-    "wrangler": "4.170.0"
+    "wrangler": "4.171.1"
   },
   "packageManager": "npm@12.2.3",
   "overrides": {
