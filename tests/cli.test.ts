@@ -119,6 +119,9 @@ test('edit, share, unshare and rm still work, and a missing token is a clear 403
   assert.match(await run('edit', id, '--expected', '1', '--replace', 'Hello=Howdy'), /v2/);
   assert.match(await run('share', id), /\/s\//);
   assert.match(await run('share', id, '--rotate'), /\/s\//);
+  // A passphrase goes through the same API field the MCP tool uses, and says so in the output.
+  assert.match(await run('share', id, '--password', 'clockwork'), /password required/);
+  assert.doesNotMatch(await run('share', id, '--no-password'), /password required/);
   assert.match(await run('unshare', id), /revoked/);
   assert.match(await run('rm', id), /deleted/);
 

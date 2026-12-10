@@ -14,6 +14,7 @@ import { unsupported } from '../domain/errors.ts';
 import type { AccessRequestStore, AccessStore, AnalyticsStore, ArtifactStore, AssetStore, BodyStore, CommentStore, DocStore, FileSourceRegistry, GrantStore, LeadStore, MessageSender, PrincipalDirectory, RoomHub, Runtime, Sampler, StateStore, ToolGateway, UploadTicketLedger, VerificationCodeStore } from '../ports/index.ts';
 import { commitMutation, type ActivityReader } from './events.ts';
 import { assertDeclarationServable } from './capabilities/declaration.ts';
+import { checkSharePassword, hashSharePassword } from './share-password.ts';
 
 export interface Deps {
   readonly store: ArtifactStore;
@@ -197,16 +198,46 @@ export async function listArtifacts(deps: Deps, owner: string, limit = 50): Prom
   return deps.store.list(owner, { limit });
 }
 
-export async function shareArtifact(deps: Deps, input: { id: string; by: string; rotate?: boolean }): Promise<{ token: string }> {
+/**
+ * Read the `password` argument of a share request: `undefined` leaves the link as it is, `null` or `""`
+ * removes the passphrase, a string sets it — after the length check, so a refused passphrase never
+ * mints a token (a half-configured share must not exist even briefly).
+ */
+async function readSharePassword(input: unknown): Promise<{ changed: boolean; hash: string | null }> {
+  if (input === undefined) return { changed: false, hash: null };
+  if (input === null || input === '') return { changed: true, hash: null };
+  const verdict = checkSharePassword(input);
+  if (verdict.ok === false) throw invalid(`Cannot set that password: ${verdict.message}.`);
+  return { changed: true, hash: await hashSharePassword(verdict.value) };
+}
+
+/**
+ * Share, rotate, and (with `password`) put a passphrase on the link or take it off.
+ *
+ * One use case for all four acts on purpose: they all change the same metadata row, and splitting
+ * them into four would let a caller hold a token without knowing whether it is protected. A rotation
+ * carries the passphrase it already had — rotating is how you kill a leaked link, not how you
+ * unlock one; only an explicit `password` (or `""`) moves the passphrase.
+ */
+export async function shareArtifact(
+  deps: Deps,
+  input: { id: string; by: string; rotate?: boolean; password?: string | null },
+): Promise<{ token: string; passwordProtected: boolean }> {
+  const asked = await readSharePassword(input.password);
   return mutate(deps, input.id, async (artifact) => {
     artifact.assertOwner(input.by);
-    if (artifact.meta.shareToken && !input.rotate) return { token: artifact.meta.shareToken, meta: artifact.snapshot() };
-    const atomicShare = await deps.store.managesShareIndex?.();
-    if (!atomicShare && artifact.meta.shareToken && input.rotate) await deps.store.removeShare(artifact.meta.shareToken);
-    const token = deps.runtime.ids.shareToken();
-    artifact.share({ token, by: input.by });
-    if (!atomicShare) await deps.store.putShare(token, artifact.id);
-    return { token, meta: artifact.snapshot() };
+    let token: string;
+    if (artifact.meta.shareToken && !input.rotate) {
+      token = artifact.meta.shareToken;
+    } else {
+      const atomicShare = await deps.store.managesShareIndex?.();
+      if (!atomicShare && artifact.meta.shareToken && input.rotate) await deps.store.removeShare(artifact.meta.shareToken);
+      token = deps.runtime.ids.shareToken();
+      artifact.share({ token, by: input.by });
+      if (!atomicShare) await deps.store.putShare(token, artifact.id);
+    }
+    if (asked.changed) artifact.protectShare({ hash: asked.hash, by: input.by });
+    return { token, passwordProtected: Boolean(artifact.meta.sharePasswordHash), meta: artifact.snapshot() };
   });
 }
 

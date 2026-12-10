@@ -103,6 +103,11 @@ create index if not exists comment_thread_id on comment (thread_id, created_at);
 -- and an older adapter that never names these columns neither fails nor erases them.
 alter table artifact_meta add column if not exists capabilities jsonb;
 alter table artifact_meta add column if not exists contract text;
+
+-- The passphrase on the share link, as a one-way hash (application/share-password.ts). Nullable for the
+-- same reason as the declaration columns: rows written before it are valid, and an older adapter that
+-- never names the column neither fails nor erases it.
+alter table artifact_meta add column if not exists share_password_hash text;
 `;
 
 /** Grants and documents (ADR 0007 step 5): tables, helper functions and the entry points the adapter calls. */
@@ -174,7 +179,7 @@ export function createPostgresAdapter(rawPool: PgLike, options: RpcDocStoreOptio
 
     async get(id) {
       const meta = await pool.query(
-        `select id, title, description, owner, version, share_token, created_at, updated_at, capabilities, contract
+        `select id, title, description, owner, version, share_token, created_at, updated_at, capabilities, contract, share_password_hash
            from artifact_meta where id = $1`,
         [id],
       );
@@ -192,8 +197,8 @@ export function createPostgresAdapter(rawPool: PgLike, options: RpcDocStoreOptio
       const expect = options?.expectVersion;
       if (expect === null) {
         const inserted = await pool.query(
-          `insert into artifact_meta (id, title, description, owner, version, share_token, created_at, updated_at, capabilities, contract)
-           values ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10)
+          `insert into artifact_meta (id, title, description, owner, version, share_token, created_at, updated_at, capabilities, contract, share_password_hash)
+           values ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11)
            on conflict (id) do nothing
            returning id`,
           [meta.id, meta.title, meta.description, meta.owner, meta.version, meta.shareToken, meta.createdAt, meta.updatedAt, ...declaration(meta)],
@@ -207,7 +212,7 @@ export function createPostgresAdapter(rawPool: PgLike, options: RpcDocStoreOptio
         const updated = await pool.query(
           `update artifact_meta
               set title = $2, description = $3, version = $4, share_token = $5, updated_at = $6,
-                  capabilities = $8::jsonb, contract = $9
+                  capabilities = $8::jsonb, contract = $9, share_password_hash = $10
             where id = $1 and version = $7
             returning id`,
           [meta.id, meta.title, meta.description, meta.version, meta.shareToken, meta.updatedAt, expect, ...declaration(meta)],
@@ -228,7 +233,7 @@ export function createPostgresAdapter(rawPool: PgLike, options: RpcDocStoreOptio
       // No expectation: a plain replace (used by share/unshare, which do not change the version).
       const updated = await pool.query(
         `update artifact_meta set title = $2, description = $3, version = $4, share_token = $5, updated_at = $6,
-                capabilities = $7::jsonb, contract = $8
+                capabilities = $7::jsonb, contract = $8, share_password_hash = $9
           where id = $1 returning id`,
         [meta.id, meta.title, meta.description, meta.version, meta.shareToken, meta.updatedAt, ...declaration(meta)],
       );
@@ -241,7 +246,7 @@ export function createPostgresAdapter(rawPool: PgLike, options: RpcDocStoreOptio
 
     async list(owner, options) {
       const rows = await pool.query(
-        `select id, title, description, owner, version, share_token, created_at, updated_at, capabilities, contract
+        `select id, title, description, owner, version, share_token, created_at, updated_at, capabilities, contract, share_password_hash
            from artifact_meta where owner = $1 order by updated_at desc limit $2`,
         [owner, options?.limit ?? 50],
       );
@@ -365,6 +370,9 @@ function toMeta(row: Record<string, unknown>, versions: Record<string, unknown>[
       createdBy: v.created_by as string,
     })),
     shareToken: (row.share_token as string | null) ?? null,
+    // Absent rather than null when there is no passphrase: metadata read here must equal what the
+    // in-memory adapter returns for the same write.
+    ...(row.share_password_hash == null ? {} : { sharePasswordHash: row.share_password_hash as string }),
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
     // A row with no declaration stays exactly as it was before ADR 0007 (no keys), so metadata read
@@ -376,8 +384,13 @@ function toMeta(row: Record<string, unknown>, versions: Record<string, unknown>[
 }
 
 /** The `capabilities`/`contract` columns for a write: both null when the artifact declares nothing. */
-function declaration(meta: ArtifactMeta): [string | null, string | null] {
-  return [meta.capabilities === undefined ? null : JSON.stringify(meta.capabilities), meta.contract ?? null];
+/** The `capabilities`/`contract`/`share_password_hash` columns for a write: null when unset. */
+function declaration(meta: ArtifactMeta): [string | null, string | null, string | null] {
+  return [
+    meta.capabilities === undefined ? null : JSON.stringify(meta.capabilities),
+    meta.contract ?? null,
+    meta.sharePasswordHash ?? null,
+  ];
 }
 
 async function hydrateThread(pool: PgLike, row: Record<string, unknown>): Promise<ThreadState> {

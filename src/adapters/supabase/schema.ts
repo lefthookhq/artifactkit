@@ -41,6 +41,8 @@ create table if not exists artifactkit.artifact_meta (
 -- ADR 0007: the runtime declaration a page published (nullable: older rows have none).
 alter table artifactkit.artifact_meta add column if not exists capabilities jsonb;
 alter table artifactkit.artifact_meta add column if not exists contract text;
+-- The passphrase on the share link, as a one-way hash (application/share-password.ts).
+alter table artifactkit.artifact_meta add column if not exists share_password_hash text;
 create unique index if not exists artifact_meta_share_token
   on artifactkit.artifact_meta (share_token) where share_token is not null;
 create index if not exists artifact_meta_owner
@@ -108,7 +110,7 @@ as $fn$
     'id', m.id, 'title', m.title, 'description', m.description, 'owner', m.owner,
     'version', m.version, 'share_token', m.share_token,
     'created_at', m.created_at, 'updated_at', m.updated_at,
-    'capabilities', m.capabilities, 'contract', m.contract,
+    'capabilities', m.capabilities, 'contract', m.contract, 'share_password_hash', m.share_password_hash,
     'versions', coalesce((
       select jsonb_agg(jsonb_build_object(
         'version', v.version, 'bytes', v.bytes, 'created_by', v.created_by, 'created_at', v.created_at
@@ -158,11 +160,11 @@ declare
   v_entry jsonb;
 begin
   if p_mode = 'create' then
-    insert into artifactkit.artifact_meta (id, title, description, owner, version, share_token, created_at, updated_at, capabilities, contract)
+    insert into artifactkit.artifact_meta (id, title, description, owner, version, share_token, created_at, updated_at, capabilities, contract, share_password_hash)
     values (v_id, p_meta->>'title', coalesce(p_meta->>'description', ''), p_meta->>'owner',
             (p_meta->>'version')::integer, p_meta->>'share_token',
             (p_meta->>'created_at')::timestamptz, (p_meta->>'updated_at')::timestamptz,
-            nullif(p_meta->'capabilities', 'null'::jsonb), p_meta->>'contract')
+            nullif(p_meta->'capabilities', 'null'::jsonb), p_meta->>'contract', p_meta->>'share_password_hash')
     on conflict (id) do nothing;
     get diagnostics v_rows = row_count;
     if v_rows = 0 then return jsonb_build_object('ok', false, 'code', 'exists'); end if;
@@ -174,7 +176,8 @@ begin
            -- A caller that does not send the key (an adapter from before ADR 0007) leaves the
            -- stored declaration alone; one that sends null clears it.
            capabilities = case when p_meta ? 'capabilities' then nullif(p_meta->'capabilities', 'null'::jsonb) else capabilities end,
-           contract = case when p_meta ? 'contract' then p_meta->>'contract' else contract end
+           contract = case when p_meta ? 'contract' then p_meta->>'contract' else contract end,
+           share_password_hash = case when p_meta ? 'share_password_hash' then nullif(p_meta->>'share_password_hash', '') else share_password_hash end
      where id = v_id and (p_mode = 'replace' or version = p_expect_version);
     get diagnostics v_rows = row_count;
     if v_rows = 0 then

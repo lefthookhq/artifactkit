@@ -384,8 +384,13 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
         if (sub === 'share') {
           if (method === 'POST') {
             const body = await readJson(request).catch(() => ({}) as Record<string, unknown>);
-            const { token } = await shareArtifact(deps, { id, by: principal.id, ...(body.rotate === true ? { rotate: true } : {}) });
-            return json({ id, shareUrl: `${base}/s/${token}` });
+            const { token, passwordProtected } = await shareArtifact(deps, {
+              id,
+              by: principal.id,
+              ...(body.rotate === true ? { rotate: true } : {}),
+              ...(body.password === undefined ? {} : { password: body.password as string | null }),
+            });
+            return json({ id, shareUrl: `${base}/s/${token}`, passwordProtected });
           }
           if (method === 'DELETE') {
             const meta = await unshareArtifact(deps, { id, by: principal.id });
@@ -518,7 +523,7 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
   return Object.assign(handler, { routes: ROUTES });
 }
 
-export function view(meta: { id: string; title: string; description: string; version: number; versions: readonly { version: number; bytes: number; createdAt: string }[]; shareToken: string | null; capabilities?: Record<string, unknown> | undefined; contract?: string | null | undefined }, base: string) {
+export function view(meta: { id: string; title: string; description: string; version: number; versions: readonly { version: number; bytes: number; createdAt: string }[]; shareToken: string | null; sharePasswordHash?: string | undefined; capabilities?: Record<string, unknown> | undefined; contract?: string | null | undefined }, base: string) {
   return {
     id: meta.id,
     title: meta.title,
@@ -527,6 +532,7 @@ export function view(meta: { id: string; title: string; description: string; ver
     versions: meta.versions.map((v) => ({ version: v.version, bytes: v.bytes, createdAt: v.createdAt })),
     url: `${base}/v/${meta.id}`,
     shareUrl: meta.shareToken ? `${base}/s/${meta.shareToken}` : null,
+    passwordProtected: Boolean(meta.sharePasswordHash),
     capabilities: meta.capabilities ?? {},
     contract: meta.contract ?? null,
   };
