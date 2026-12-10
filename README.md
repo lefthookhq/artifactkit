@@ -40,7 +40,8 @@ npm run demo      # http://localhost:8788 — publish, share, serve, no cloud ac
   serves the current version without cookies.
 - **A share link can also take a passphrase.** `artifact_share { password }` / `POST /share { password }` /
   `artifactkit share <id> --password …`: 4-128 characters, stored only as a PBKDF2-SHA256 hash and
-  dropped when the link is revoked. The visitor gets a password page, then a `?k=` proof signed by that
+  dropped when the link is revoked. The form is throttled (10 tries / 10 min per reader, 60 / hour per
+  link) before any hashing runs. The visitor gets a password page, then a `?k=` proof signed by that
   hash (12 h, re-keyed whenever the password changes) — still no cookie, still nothing to revoke one
   person at a time. `password: ""` removes it; a rotation keeps it. It is a speed bump for someone who
   has the link, not an account credential — see [`docs/share-password.md`](docs/share-password.md).

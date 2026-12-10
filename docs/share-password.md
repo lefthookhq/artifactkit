@@ -35,6 +35,14 @@ assumes. A deployment that needs more can wrap the use case and refuse shorter s
    every outstanding proof dies the moment the passphrase changes — the HMAC key *is* the stored
    hash, so there is nothing to look up and nothing to expire.
 
+## Guessing
+
+The form is throttled **before any hashing runs**: 10 attempts per 10 minutes for one
+(artifact, address) and 60 an hour for the artifact, then **429** with `Retry-After`. Both windows are
+in-process by default; pass `HandlerOptions.passphraseLimiter` to share one across instances. This is
+what makes a four-character minimum defensible — without it, a 4-character secret is a few hours of
+guessing from one connection, and the passphrase would only stop someone who never tried.
+
 ## What is deliberately not done
 
 - **No cookie.** A cookie here would be a session on the artifacts origin, which the two-origin split

@@ -161,6 +161,19 @@ test('a wrong passphrase re-renders with 401 and serves nothing; the right one 3
   assert.equal(served.headers.get('Cache-Control'), 'private, no-store', 'a proof in the URL must never be shared-cached');
 });
 
+test('repeat guesses are throttled before the KDF runs, not free attempts', async () => {
+  const { call, token } = await visitor();
+  for (let i = 0; i < 10; i += 1) {
+    assert.equal((await call('POST', `/s/${token}`, form({ password: `guess-${i}` }))).status, 401);
+  }
+  // The eleventh attempt is refused even with the RIGHT passphrase: the budget is spent, and a
+  // correct guess from the same address would otherwise be indistinguishable from success.
+  const blocked = await call('POST', `/s/${token}`, form({ password: PASSWORD }));
+  assert.equal(blocked.status, 429);
+  assert.ok(Number(blocked.headers.get('Retry-After')) > 0);
+  assert.ok(!(await blocked.text()).includes('Hello'));
+});
+
 test('a proof expires, and a revoked link 404s before any page is rendered', async () => {
   let clock = NOW;
   const { call, deps, id, token, stored } = await visitor({ nowSeconds: () => clock });

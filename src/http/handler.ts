@@ -82,6 +82,13 @@ export interface HandlerOptions {
    * for access". Omitted means the old behaviour exactly — a private artifact simply 404s.
    */
   readonly access?: AccessPageOptions;
+  /**
+   * Optional throttle for passphrase attempts on a protected share. Defaults to an in-process
+   * 10 attempts / 10 minutes per (artifact, address) plus 60 an hour for the artifact, because a
+   * four-character secret with no throttle is a few hours of guessing. A multi-instance deployment
+   * should pass a shared limiter.
+   */
+  readonly passphraseLimiter?: RateLimiter;
   /** Opt-in lost-and-found page at `/`. Omitted = the old 404, exactly. */
   readonly home?: HomeOptions;
   /**
@@ -114,6 +121,11 @@ export function createArtifactHandler(options: HandlerOptions): (request: Reques
   // the one that stops a script working through a list, and the artifact's, which is the blunt cap.
   const readerLimit = gate?.enabled ? (gate.limiter ?? createInProcessRateLimit({ limit: 5, windowMs: 10 * 60 * 1000 })) : undefined;
   const artifactLimit = gate?.enabled ? createInProcessRateLimit({ limit: 50, windowMs: 60 * 60 * 1000 }) : undefined;
+
+  // A passphrase is the one place a reader can guess repeatedly at something secret, and a
+  // four-character minimum makes the rate the whole defence. Same two-budget shape as the gate.
+  const secretReaderLimit = options.passphraseLimiter ?? createInProcessRateLimit({ limit: 10, windowMs: 10 * 60 * 1000 });
+  const secretArtifactLimit = createInProcessRateLimit({ limit: 60, windowMs: 60 * 60 * 1000 });
 
   const shimWanted = (served: { declaresCapabilities: boolean }) => options.injectShim !== false && served.declaresCapabilities;
   const withShim = (html: string, served: { declaresCapabilities: boolean }) => (shimWanted(served) ? injectCompatShim(html) : html);
@@ -280,7 +292,7 @@ export function createArtifactHandler(options: HandlerOptions): (request: Reques
       if (await verifyUnlockProof(target.passphrase, token, url.searchParams.get('k'), at)) return null;
 
       const query = url.searchParams.get('_ak_embed') === '1' ? '?_ak_embed=1' : '';
-      const rerender = (status: number, error?: string) =>
+      const rerender = (status: number, error?: string, extra: Record<string, string> = {}) =>
         passphrasePage(
           renderPassphrasePage({
             token,
@@ -290,9 +302,24 @@ export function createArtifactHandler(options: HandlerOptions): (request: Reques
           }),
           status,
           method,
+          extra,
         );
 
       if (method !== 'POST') return rerender(200);
+
+      // Throttle before doing any hashing: the limits are the rate, the KDF cost is the second fence.
+      const reader = secretReaderLimit.check(`${target.artifactId}|${addressOf(request)}`, at * 1000);
+      if (!reader.allowed) {
+        return rerender(429, 'Too many attempts from here. Try again in a minute.', {
+          'Retry-After': String(reader.retryAfterSeconds),
+        });
+      }
+      const perArtifact = secretArtifactLimit.check(target.artifactId, at * 1000);
+      if (!perArtifact.allowed) {
+        return rerender(429, 'Too many attempts on this page. Try again shortly.', {
+          'Retry-After': String(perArtifact.retryAfterSeconds),
+        });
+      }
 
       const form = await readForm(request);
       if (!form) return rerender(400, 'That submission could not be read; try once more.');
@@ -438,7 +465,7 @@ function homePage(html: string, method: string): Response {
 }
 
 /** The passphrase page: same rules as the gate's — ours, on our origin, never cached, never framed. */
-function passphrasePage(html: string, status: number, method: string): Response {
+function passphrasePage(html: string, status: number, method: string, extra: Record<string, string> = {}): Response {
   return new Response(method === 'HEAD' ? null : html, {
     status,
     headers: {
@@ -447,6 +474,7 @@ function passphrasePage(html: string, status: number, method: string): Response 
       'Content-Security-Policy': PASSPHRASE_CSP,
       'Cache-Control': 'private, no-store',
       'X-Frame-Options': 'DENY',
+      ...extra,
     },
   });
 }
