@@ -30,6 +30,7 @@ import {
 } from '../application/artifacts.ts';
 import { getAccessSettings, setAccessSettings } from '../application/access.ts';
 import { requestCode, checkCode } from '../application/verification.ts';
+import { applyEngagement, listInvites, sendInvite } from '../application/invites.ts';
 import { approveAccessRequest, denyAccessRequest } from '../application/access-requests.ts';
 import { listThreads, openThread, replyToThread, setThreadStatus } from '../application/comments.ts';
 import { createStateService } from '../application/state.ts';
@@ -45,6 +46,7 @@ import { errorResponse, fail, json } from './json.ts';
 import { buildDocument } from './openapi.ts';
 import { UPLOAD_PATH, handleUpload } from './upload.ts';
 import { mintUploadTicket } from '../application/upload.ts';
+import type { EngagementSource } from '../ports/engagement-source.ts';
 
 export interface ApiOptions {
   readonly deps: Deps;
@@ -52,6 +54,11 @@ export interface ApiOptions {
   readonly baseUrl?: string;
   /** Capability runtime options (ADR 0007): extra modules, or capabilities that read `prompt` until consented. */
   readonly capabilities?: CapabilityServiceOptions;
+  /**
+   * Inbound engagement sources by provider name (ADR 0009). Absent means no provider can report opens or
+   * clicks to this deployment; the invite is still recorded, it just never hears back.
+   */
+  readonly engagement?: Readonly<Record<string, EngagementSource>>;
 }
 
 export interface ApiHandler {
@@ -73,6 +80,9 @@ const ROUTES = [
   { method: 'GET', path: '/api/artifacts/{id}/access', summary: 'Read the access settings (roles per email, link role)' },
   { method: 'PUT', path: '/api/artifacts/{id}/access', summary: 'Set the access settings (roles per email, link role)' },
   { method: 'POST', path: '/api/artifacts/{id}/access/codes', summary: 'Send a single-use access code to an invited address' },
+  { method: 'GET', path: '/api/artifacts/{id}/invites', summary: 'Who was invited, and whether they opened and read it' },
+  { method: 'POST', path: '/api/artifacts/{id}/invites', summary: 'Invite one person by email, with an optional note' },
+  { method: 'POST', path: '/api/inbound/engagement/{provider}', summary: 'Provider callback: an invite was opened or clicked' },
   { method: 'GET', path: '/api/artifacts/{id}/access/requests', summary: 'Pending and decided access requests' },
   { method: 'POST', path: '/api/artifacts/{id}/access/requests/approve', summary: 'Grant access to a requester and tell them' },
   { method: 'POST', path: '/api/artifacts/{id}/access/requests/deny', summary: 'Decline a request' },
@@ -126,6 +136,28 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
     // The ticket in the URL is the credential here, so this route runs before authentication.
     const upload = UPLOAD_PATH.exec(path);
     if (upload) return handleUpload(deps, request, upload, (meta) => view(meta, base));
+
+    /**
+     * A provider's callback, for the same reason: the caller is Brew, not a person, and the credential
+     * is a signature over the body rather than a token we issued. The source verifies before parsing, so
+     * an unsigned delivery never reaches a use case. Answering 200 to a delivery we do not recognise is
+     * deliberate: providers retry anything else, and an event about a mail we did not send is not an
+     * error on our side.
+     */
+    const inbound = /^\/api\/inbound\/engagement\/([A-Za-z0-9_-]+)$/.exec(path);
+    if (inbound?.[1]) {
+      if (method !== 'POST') return fail(405, 'method_not_allowed', 'POST only');
+      const source = options.engagement?.[inbound[1]];
+      if (!source) return fail(404, 'not_found', 'No engagement source for that provider');
+      try {
+        const rawBody = await request.text();
+        const event = await source.read({ url, headers: request.headers, rawBody });
+        if (!event) return json({ ok: true, ignored: true });
+        return json({ ok: true, matched: await applyEngagement(deps, event) });
+      } catch (error) {
+        return errorResponse(error);
+      }
+    }
 
     const authorization = request.headers.get('authorization');
     const context: AuthContext = authorization ? { authorization } : {};
@@ -373,6 +405,41 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
           deps.sender,
         );
         return json(result, 202);
+      }
+
+      /**
+       * Who was invited, and what happened afterwards (ADR 0009). A person's own row is the whole point:
+       * an owner asking "did Jay open it" gets one answer, not a mail dashboard.
+       */
+      const invitesRoute = /^\/api\/artifacts\/([^/]+)\/invites$/.exec(path);
+      if (invitesRoute?.[1]) {
+        if (method === 'POST') {
+          const body = await readJson(request);
+          const result = await sendInvite(deps, {
+            id: invitesRoute[1],
+            owner: principal.id,
+            email: body.email,
+            transaction: text(body, 'transaction'),
+            ...('role' in body ? { role: body.role } : {}),
+            ...(typeof body.message === 'string' ? { message: body.message } : {}),
+            ...(typeof body.sharerName === 'string' ? { sharerName: body.sharerName } : {}),
+            ...(typeof body.artifactTitle === 'string' ? { artifactTitle: body.artifactTitle } : {}),
+            ...(typeof body.artifactUrl === 'string' ? { artifactUrl: body.artifactUrl } : {}),
+            ...(typeof body.ttlSeconds === 'number' ? { ttlSeconds: body.ttlSeconds } : {}),
+          });
+          return json(result, result.delivery === 'sent' ? 202 : 200);
+        }
+        if (method !== 'GET') return fail(405, 'method_not_allowed', 'GET or POST');
+        const email = url.searchParams.get('email') ?? undefined;
+        const limitParam = Number(url.searchParams.get('limit'));
+        return json({
+          invites: await listInvites(deps, {
+            id: invitesRoute[1],
+            owner: principal.id,
+            ...(email ? { email } : {}),
+            ...(Number.isFinite(limitParam) && limitParam > 0 ? { limit: limitParam } : {}),
+          }),
+        });
       }
 
       const artifact = /^\/api\/artifacts\/([^/]+)(?:\/(share|comments|access))?$/.exec(path);
