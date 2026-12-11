@@ -9,6 +9,8 @@
  *   DELETE /api/artifacts/:id                 delete
  *   POST   /api/artifacts/:id/share           share (rotate: true to replace)
  *   DELETE /api/artifacts/:id/share           unshare
+ *   GET    /api/artifacts/:id/access          who may read it, and at what role
+ *   PUT    /api/artifacts/:id/access          set roles per email, and the link role
  *   GET    /api/artifacts/:id/embeds          list embed grants without their URLs
  *   POST   /api/artifacts/:id/embeds          create an embed grant and return its URL path
  *   DELETE /api/artifacts/:id/embeds/:grantId revoke an embed grant
@@ -29,6 +31,9 @@ import {
   updateArtifact,
   type Deps,
 } from '../application/artifacts.ts';
+import { getAccessSettings, setAccessSettings } from '../application/access.ts';
+import { requestCode, checkCode } from '../application/verification.ts';
+import { approveAccessRequest, denyAccessRequest } from '../application/access-requests.ts';
 import { listThreads, openThread, replyToThread, setThreadStatus } from '../application/comments.ts';
 import { createEmbedGrant, listEmbedGrants, revokeEmbedGrant } from '../application/embeds.ts';
 import { createStateService } from '../application/state.ts';
@@ -71,6 +76,12 @@ const ROUTES = [
   { method: 'DELETE', path: '/api/artifacts/{id}', summary: 'Delete an artifact' },
   { method: 'POST', path: '/api/artifacts/{id}/share', summary: 'Create or rotate a share link' },
   { method: 'DELETE', path: '/api/artifacts/{id}/share', summary: 'Revoke the share link' },
+  { method: 'GET', path: '/api/artifacts/{id}/access', summary: 'Read the access settings (roles per email, link role)' },
+  { method: 'PUT', path: '/api/artifacts/{id}/access', summary: 'Set the access settings (roles per email, link role)' },
+  { method: 'POST', path: '/api/artifacts/{id}/access/codes', summary: 'Send a single-use access code to an invited address' },
+  { method: 'GET', path: '/api/artifacts/{id}/access/requests', summary: 'Pending and decided access requests' },
+  { method: 'POST', path: '/api/artifacts/{id}/access/requests/approve', summary: 'Grant access to a requester and tell them' },
+  { method: 'POST', path: '/api/artifacts/{id}/access/requests/deny', summary: 'Decline a request' },
   { method: 'GET', path: '/api/artifacts/{id}/comments', summary: 'Threads for an artifact' },
   { method: 'POST', path: '/api/artifacts/{id}/comments', summary: 'Open a comment thread' },
   { method: 'POST', path: '/api/comments/{threadId}/replies', summary: 'Reply to a thread' },
@@ -300,6 +311,86 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
         return fail(405, 'method_not_allowed', 'GET, PUT or DELETE');
       }
 
+      /**
+       * Access codes. Issuing is an owner action; checking is called by the host's gate with the
+       * visitor's own digits, so it takes no bearer and lives on the artifacts host, not here —
+       * but the use case is shared, which is why it is exported from the application layer.
+       */
+      /**
+       * Access requests. The list and the decisions are owner actions; a visitor records one on the
+       * artifacts host (which has no bearer), and it shows up here.
+       */
+      const requestsRoute = /^\/api\/artifacts\/([^/]+)\/access\/requests(?:\/(approve|deny))?$/.exec(path);
+      if (requestsRoute?.[1]) {
+        const id = requestsRoute[1];
+        if (!deps.requests) return fail(501, 'unsupported', 'This deployment does not take access requests');
+        if (!requestsRoute[2] && method === 'GET') {
+          const status = url.searchParams.get('status');
+          const rows = await deps.requests.list(id, {
+            ...(status === 'pending' || status === 'approved' || status === 'denied' ? { status } : {}),
+          });
+          // Owner-scoped: the caller must own the artifact to see who asked.
+          const meta = await getArtifactMeta(deps, asArtifactId(id));
+          if (meta.owner !== principal.id) return fail(403, 'forbidden', 'That artifact belongs to someone else');
+          return json({ requests: rows });
+        }
+        if (method !== 'POST') return fail(405, 'method_not_allowed', 'GET or POST');
+        const body = await readJson(request);
+        if (requestsRoute[2] === 'approve') {
+          const result = await approveAccessRequest(
+            deps,
+            {
+              id,
+              owner: principal.id,
+              email: text(body, 'email'),
+              role: (typeof body.role === 'string' ? body.role : 'viewer') as never,
+              ...(typeof body.transaction === 'string' ? { transaction: body.transaction } : {}),
+              ...(typeof body.grantedBy === 'string' ? { grantedBy: body.grantedBy } : {}),
+              ...(typeof body.artifactTitle === 'string' ? { artifactTitle: body.artifactTitle } : {}),
+              ...(typeof body.artifactUrl === 'string' ? { artifactUrl: body.artifactUrl } : {}),
+            },
+            deps.sender,
+          );
+          return json(result);
+        }
+        if (requestsRoute[2] === 'deny') {
+          return json(await denyAccessRequest(deps, { id, owner: principal.id, email: text(body, 'email') }));
+        }
+        return fail(404, 'not_found', 'No such route');
+      }
+
+      const codesRoute = /^\/api\/artifacts\/([^/]+)\/access\/codes(?:\/verify)?$/.exec(path);
+      if (codesRoute?.[1]) {
+        const id = codesRoute[1];
+        const verifying = path.endsWith('/verify');
+        if (method !== 'POST') return fail(405, 'method_not_allowed', 'POST only');
+        const body = await readJson(request);
+        if (verifying) {
+          const result = await checkCode(deps, {
+            id,
+            email: text(body, 'email'),
+            code: text(body, 'code'),
+          });
+          return json(result);
+        }
+        const result = await requestCode(
+          deps,
+          {
+            id,
+            owner: principal.id,
+            email: text(body, 'email'),
+            transaction: text(body, 'transaction'),
+            ...(typeof body.artifactTitle === 'string' ? { artifactTitle: body.artifactTitle } : {}),
+            ...(typeof body.artifactUrl === 'string' ? { artifactUrl: body.artifactUrl } : {}),
+            ...(typeof body.ttlSeconds === 'number' ? { ttlSeconds: body.ttlSeconds } : {}),
+          },
+          deps.sender,
+        );
+        return json(result, 202);
+      }
+
+      const artifact = /^\/api\/artifacts\/([^/]+)(?:\/(share|comments|access))?$/.exec(path);
+
       const embed = embeds && /^\/api\/artifacts\/([^/]+)\/embeds(?:\/([^/]+))?$/.exec(path);
       if (embed && embed[1]) {
         const id = embed[1];
@@ -323,8 +414,6 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
         return fail(405, 'method_not_allowed', 'Use GET or POST to list or create embed grants');
       }
 
-      const artifact = /^\/api\/artifacts\/([^/]+)(?:\/(share|comments))?$/.exec(path);
-
       if (artifact?.[1]) {
         const id = artifact[1];
         const sub = artifact[2];
@@ -332,13 +421,33 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
         if (sub === 'share') {
           if (method === 'POST') {
             const body = await readJson(request).catch(() => ({}) as Record<string, unknown>);
-            const { token } = await shareArtifact(deps, { id, by: principal.id, ...(body.rotate === true ? { rotate: true } : {}) });
-            return json({ id, shareUrl: `${base}/s/${token}` });
+            const { token, passwordProtected } = await shareArtifact(deps, {
+              id,
+              by: principal.id,
+              ...(body.rotate === true ? { rotate: true } : {}),
+              ...(body.password === undefined ? {} : { password: body.password as string | null }),
+            });
+            return json({ id, shareUrl: `${base}/s/${token}`, passwordProtected });
           }
           if (method === 'DELETE') {
             const meta = await unshareArtifact(deps, { id, by: principal.id });
             return json(view(meta, base));
           }
+        }
+
+        if (sub === 'access') {
+          if (method === 'GET') return json(await getAccessSettings(deps, id, principal.id));
+          if (method === 'PUT') {
+            const body = await readJson(request);
+            const updated = await setAccessSettings(deps, {
+              id,
+              owner: principal.id,
+              settings: body.settings,
+              expectRev: body.expectRev === null || body.expectRev === undefined ? null : Number(body.expectRev),
+            });
+            return json(updated ?? { settings: null });
+          }
+          return fail(405, 'method_not_allowed', 'GET or PUT');
         }
 
         if (sub === 'comments') {
@@ -451,7 +560,7 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
   return Object.assign(handler, { routes });
 }
 
-export function view(meta: { id: string; title: string; description: string; version: number; versions: readonly { version: number; bytes: number; createdAt: string }[]; shareToken: string | null; capabilities?: Record<string, unknown> | undefined; contract?: string | null | undefined }, base: string) {
+export function view(meta: { id: string; title: string; description: string; version: number; versions: readonly { version: number; bytes: number; createdAt: string }[]; shareToken: string | null; sharePasswordHash?: string | undefined; capabilities?: Record<string, unknown> | undefined; contract?: string | null | undefined }, base: string) {
   return {
     id: meta.id,
     title: meta.title,
@@ -460,6 +569,7 @@ export function view(meta: { id: string; title: string; description: string; ver
     versions: meta.versions.map((v) => ({ version: v.version, bytes: v.bytes, createdAt: v.createdAt })),
     url: `${base}/v/${meta.id}`,
     shareUrl: meta.shareToken ? `${base}/s/${meta.shareToken}` : null,
+    passwordProtected: Boolean(meta.sharePasswordHash),
     capabilities: meta.capabilities ?? {},
     contract: meta.contract ?? null,
   };

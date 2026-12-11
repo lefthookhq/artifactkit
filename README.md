@@ -20,8 +20,9 @@ hexagonal core you can extend: swap the store, the signer, the event sink, or th
 without touching the domain.
 
 ```
+nvm use           # Node from .nvmrc (^22.22.2 || ^24.15.0 || >=26); Node 23 crashes jsdom before tests run
 npm install
-npm test          # 65 tests: domain, policies, MCP surface, http, and a conformance suite
+npm test          # 1000+ tests: domain, policies, MCP surface, http, and a conformance suite
 npm run demo      # http://localhost:8788 — publish, share, serve, no cloud account
 ```
 
@@ -37,6 +38,13 @@ npm run demo      # http://localhost:8788 — publish, share, serve, no cloud ac
   was based on. A stale write is refused with the current version — never a silent overwrite.
 - **A share link is a capability, not a login.** 43 random characters, revocable, rotatable, and it
   serves the current version without cookies.
+- **A share link can also take a passphrase.** `artifact_share { password }` / `POST /share { password }` /
+  `artifactkit share <id> --password …`: 4-128 characters, stored only as a PBKDF2-SHA256 hash and
+  dropped when the link is revoked. The form is throttled (10 tries / 10 min per reader, 60 / hour per
+  link) before any hashing runs. The visitor gets a password page, then a `?k=` proof signed by that
+  hash (12 h, re-keyed whenever the password changes) — still no cookie, still nothing to revoke one
+  person at a time. `password: ""` removes it; a rotation keeps it. It is a speed bump for someone who
+  has the link, not an account credential — see [`docs/share-password.md`](docs/share-password.md).
 - **Staff views are short-lived.** An HMAC view token scoped to one artifact id, valid for minutes.
 - **`GET /` can be a lost-and-found page.** Opt in with `home: { signInUrl }`: it tells a reader
   what this host is, how a share link works, and where to sign in. Off by default — see
@@ -139,8 +147,20 @@ suite; both are honest about what changes. See `docs/adr/0002-store-capabilities
 3. If your backend cannot do compare-and-set, either provide `Lock` (single instance) or document
    the last-writer-wins window in your adapter's docstring. Silence here is how data gets lost.
 
-An adapter is ~100 lines. The Postgres one is the next thing on the list; the schema is in
-`docs/architecture.md`.
+Run the conformance suite locally before opening a PR. After `npm ci`, the whole suite runs on Node 22+
+(CI pins 22.22.2 and 24.22.2) with:
+
+```bash
+node --import tsx --test tests/conformance.test.ts
+```
+
+That runs every parameterised scenario against five adapters on a plain checkout — in-memory,
+filesystem, Cloudflare KV, Supabase, and PGlite-backed Postgres (73 tests). A sixth, real Postgres,
+joins when `ARTIFACTKIT_PG_URL` is set. `npm test` runs the same suite alongside the rest, and CI's
+`test` job runs `npm test` on 22.22.2 and 24.22.2 for every push to `main`.
+
+An adapter is ~100 lines; the existing five are the reference implementations, and the schema for the
+Postgres one is in `docs/architecture.md`.
 
 ## Try it
 
@@ -154,6 +174,12 @@ curl -X POST https://demo.artifactkit.dev/api/demo/publish \
 ```
 
 `docs/demo.md` is the abuse model behind those numbers, and how to attach MCP to the same worker.
+
+## Minimal mounts
+
+Two complete hosts, each under 40 lines, that run from an empty directory against the published
+package — no checkout, no build step: a Node service and a Python sidecar that drives the HTTP API.
+Copy-paste commands and both transcripts are in [`docs/minimal-mounts.md`](docs/minimal-mounts.md).
 
 ## Deploy
 

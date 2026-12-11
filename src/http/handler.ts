@@ -7,8 +7,18 @@
  */
 
 import { serveArtifact, toCode, type Deps } from '../application/artifacts.ts';
+import { createAccessRoutes, renderAccessPage, type AccessPageOptions } from './access-page.ts';
 import { serveEmbed } from '../application/embeds.ts';
 import { GATE_COOKIE, PASS_TTL_SECONDS, captureLead, inspectEmail, mintPass, readPass, resolveGateTarget, type GateTarget } from '../application/gate.ts';
+import {
+  UNLOCK_TTL_SECONDS,
+  mintUnlockProof,
+  resolveShareGate,
+  verifySharePassword,
+  verifyUnlockProof,
+  type ShareGateTarget,
+} from '../application/share-password.ts';
+import { PASSPHRASE_CSP, renderPassphrasePage } from './passphrase-page.ts';
 import { ERROR_PAGE_CSP } from '../domain/policy/csp.ts';
 import { withCommentPicker } from '../browser/comment-picker.ts';
 import { allowShimInCsp, injectCompatShim } from '../browser/shim.ts';
@@ -69,6 +79,18 @@ export interface HandlerOptions {
   readonly nowSeconds?: () => number;
   /** Opt-in email capture in front of share links. Omitted = the old behaviour, exactly. */
   readonly gate?: GateOptions;
+  /**
+   * Opt-in visitor surface for private artifacts: a page at `/a/{id}` with "enter your code" and "ask
+   * for access". Omitted means the old behaviour exactly — a private artifact simply 404s.
+   */
+  readonly access?: AccessPageOptions;
+  /**
+   * Optional throttle for passphrase attempts on a protected share. Defaults to an in-process
+   * 10 attempts / 10 minutes per (artifact, address) plus 60 an hour for the artifact, because a
+   * four-character secret with no throttle is a few hours of guessing. A multi-instance deployment
+   * should pass a shared limiter.
+   */
+  readonly passphraseLimiter?: RateLimiter;
   /** Opt-in lost-and-found page at `/`. Omitted = the old 404, exactly. */
   readonly home?: HomeOptions;
   /**
@@ -91,6 +113,7 @@ const MAX_FORM_BYTES = 4096;
 export function createArtifactHandler(options: HandlerOptions): (request: Request) => Promise<Response> {
   const nowSeconds = options.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
   const gate = options.gate;
+  const accessRoutes = options.access ? createAccessRoutes(options.deps, options.access) : undefined;
   // `home: {}` enables the page; `home: { enabled: false }` (or no `home`) is the old 404.
   const home = options.home && options.home.enabled !== false ? options.home : undefined;
   // `/_blob/<id>` exists only where the deployment wired an asset store (ADR 0007, `assets`).
@@ -100,6 +123,11 @@ export function createArtifactHandler(options: HandlerOptions): (request: Reques
   // the one that stops a script working through a list, and the artifact's, which is the blunt cap.
   const readerLimit = gate?.enabled ? (gate.limiter ?? createInProcessRateLimit({ limit: 5, windowMs: 10 * 60 * 1000 })) : undefined;
   const artifactLimit = gate?.enabled ? createInProcessRateLimit({ limit: 50, windowMs: 60 * 60 * 1000 }) : undefined;
+
+  // A passphrase is the one place a reader can guess repeatedly at something secret, and a
+  // four-character minimum makes the rate the whole defence. Same two-budget shape as the gate.
+  const secretReaderLimit = options.passphraseLimiter ?? createInProcessRateLimit({ limit: 10, windowMs: 10 * 60 * 1000 });
+  const secretArtifactLimit = createInProcessRateLimit({ limit: 60, windowMs: 60 * 60 * 1000 });
 
   const shimWanted = (served: { declaresCapabilities: boolean }) => options.injectShim !== false && served.declaresCapabilities;
   const withShim = (html: string, served: { declaresCapabilities: boolean }) => (shimWanted(served) ? injectCompatShim(html) : html);
@@ -133,15 +161,28 @@ export function createArtifactHandler(options: HandlerOptions): (request: Reques
     }
     const view = /^\/v\/([^/]+)\/?$/.exec(url.pathname);
     const share = /^\/s\/([^/]+)\/?$/.exec(url.pathname);
-    const gated = gate?.enabled === true && Boolean(share?.[1] && SHARE_TOKEN.test(share[1])) && readerLimit !== undefined;
+    const shareToken = share?.[1] && SHARE_TOKEN.test(share[1]) ? share[1] : null;
+    const sharePath = shareToken !== null;
+    const gated = gate?.enabled === true && sharePath && readerLimit !== undefined;
 
-    // POST exists only where the gate does. Everywhere else this handler is still read-only.
-    const allow = gated ? 'GET, HEAD, POST' : 'GET, HEAD';
-    if (method !== 'GET' && method !== 'HEAD' && !(gated && method === 'POST')) {
+    // POST exists only where a form does: the email gate, the access page's two forms, or the
+    // passphrase page on a protected link. The last one is decided inside the share branch, because
+    // whether it accepts a body depends on the artifact (a bare link still answers 405).
+    const accessPost = Boolean(accessRoutes) && /^\/a\/[^/]+\/(code|request)$/.test(url.pathname);
+    const writable = gated || accessPost || sharePath;
+    const allow = writable ? 'GET, HEAD, POST' : 'GET, HEAD';
+    if (method !== 'GET' && method !== 'HEAD' && !(writable && method === 'POST')) {
       return plain(405, 'Method not allowed', { Allow: allow });
     }
 
     try {
+      if (accessRoutes) {
+        const path = url.pathname.replace(/\/$/, '') || '/';
+        if (path.startsWith('/a/')) {
+          const routed = await accessRoutes(request, url, path, nowSeconds);
+          if (routed) return routed;
+        }
+      }
       if (home && url.pathname === '/') {
         return homePage(
           renderHomePage({
@@ -154,9 +195,18 @@ export function createArtifactHandler(options: HandlerOptions): (request: Reques
           method,
         );
       }
-      if (share?.[1] && SHARE_TOKEN.test(share[1])) {
+      if (sharePath) {
+        // A passphrase is checked before the email gate: the reader proves they hold the secret before
+        // being asked for anything about themselves. A bare link keeps its old 405 on POST.
+        const protectedTarget = await resolveShareGate(options.deps, shareToken!);
+        if (protectedTarget) {
+          const blocked = await passphraseGate(protectedTarget);
+          if (blocked) return blocked;
+        } else if (method === 'POST' && !gate?.enabled) {
+          return plain(405, 'Method not allowed', { Allow: 'GET, HEAD' });
+        }
         if (gate?.enabled) {
-          const target = await resolveGateTarget(options.deps, share[1]);
+          const target = await resolveGateTarget(options.deps, shareToken!);
           // A revoked link is a 404 before the gate page exists, exactly as it is without a gate.
           if (!target) return notFound();
           const now = nowSeconds();
@@ -168,7 +218,7 @@ export function createArtifactHandler(options: HandlerOptions): (request: Reques
           const pass = await readPass(options.deps, cookieOf(request, GATE_COOKIE));
           if (!pass || pass.id !== target.artifactId || pass.exp < now) {
             const html = renderGatePage({
-              token: share[1],
+              token: shareToken!,
               title: target.title,
               ...(gate.consent ? { consent: gate.consent } : {}),
             });
@@ -176,7 +226,7 @@ export function createArtifactHandler(options: HandlerOptions): (request: Reques
           }
         }
 
-        const served = await serveArtifact(options.deps, { kind: 'share', token: share[1] }, {
+        const served = await serveArtifact(options.deps, { kind: 'share', token: shareToken! }, {
           frameAncestors: [],
           nowSeconds: nowSeconds(),
           viewTokenTtl: 0,
@@ -186,8 +236,15 @@ export function createArtifactHandler(options: HandlerOptions): (request: Reques
         return page(
           withShim(served.html, served),
           method,
-          // A gated artifact must not be replayable from a cache after the pass expires.
-          { ...served, csp: cspFor(served), frameAncestors: [], cacheControl: gate?.enabled ? 'private, no-store' : served.cacheControl },
+          // A gated artifact must not be replayable from a cache after the pass expires, and a
+          // protected one carries its proof in the URL: a shared cache would hand that proof to the
+          // next reader, so neither is cacheable.
+          {
+            ...served,
+            csp: cspFor(served),
+            frameAncestors: [],
+            cacheControl: protectedTarget || gate?.enabled ? 'private, no-store' : served.cacheControl,
+          },
           { ...(gate?.enabled ? { Vary: 'Cookie' } : {}), ...analyticsCookie },
         );
       }
@@ -223,6 +280,69 @@ export function createArtifactHandler(options: HandlerOptions): (request: Reques
       if (code === 'invalid') return plain(400, messageOf(error), detail);
       console.error('[artifactkit] serve failed', error);
       return plain(503, 'Artifact storage is unavailable; try again shortly.', { 'Retry-After': '30' });
+    }
+
+    /**
+     * The passphrase gate for a protected share link. `null` means "serve the artifact": the visitor
+     * holds a live `?k=` proof from this passphrase. Anything else ends the request — the page, a
+     * refusal, or the 303 that hands the proof back on the same link.
+     *
+     * There is no cookie and no session: the proof is the only state, it names one token, and it dies
+     * when the passphrase changes because the HMAC key is the stored hash.
+     */
+    async function passphraseGate(target: ShareGateTarget): Promise<Response | null> {
+      const token = shareToken!;
+      const at = nowSeconds();
+      if (await verifyUnlockProof(target.passphrase, token, url.searchParams.get('k'), at)) return null;
+
+      const query = url.searchParams.get('_ak_embed') === '1' ? '?_ak_embed=1' : '';
+      const rerender = (status: number, error?: string, extra: Record<string, string> = {}) =>
+        passphrasePage(
+          renderPassphrasePage({
+            token,
+            title: target.title,
+            ...(query ? { query } : {}),
+            ...(error ? { error } : {}),
+          }),
+          status,
+          method,
+          extra,
+        );
+
+      if (method !== 'POST') return rerender(200);
+
+      // Throttle before doing any hashing: the limits are the rate, the KDF cost is the second fence.
+      const reader = secretReaderLimit.check(`${target.artifactId}|${addressOf(request)}`, at * 1000);
+      if (!reader.allowed) {
+        return rerender(429, 'Too many attempts from here. Try again in a minute.', {
+          'Retry-After': String(reader.retryAfterSeconds),
+        });
+      }
+      const perArtifact = secretArtifactLimit.check(target.artifactId, at * 1000);
+      if (!perArtifact.allowed) {
+        return rerender(429, 'Too many attempts on this page. Try again shortly.', {
+          'Retry-After': String(perArtifact.retryAfterSeconds),
+        });
+      }
+
+      const form = await readForm(request);
+      if (!form) return rerender(400, 'That submission could not be read; try once more.');
+      if (!(await verifySharePassword(typeof form.password === 'string' ? form.password : '', target.passphrase))) {
+        // Never echoes the attempt; the page says only that it did not match.
+        return rerender(401, 'That password did not match. Try again.');
+      }
+
+      const next = new URL(url);
+      next.searchParams.set('k', await mintUnlockProof(target.passphrase, token, at + UNLOCK_TTL_SECONDS));
+      return new Response(null, {
+        status: 303,
+        headers: {
+          ...COMMON,
+          Location: `${next.pathname}${next.search}`,
+          'Cache-Control': 'private, no-store',
+          'Referrer-Policy': 'no-referrer',
+        },
+      });
     }
 
     /**
@@ -327,7 +447,11 @@ async function readForm(request: Request): Promise<Record<string, unknown> | nul
     }
   }
   const params = new URLSearchParams(raw);
-  return { email: params.get('email') ?? undefined, website: params.get('website') ?? undefined };
+  return {
+    email: params.get('email') ?? undefined,
+    website: params.get('website') ?? undefined,
+    password: params.get('password') ?? undefined,
+  };
 }
 
 /** The home page: ours, on our origin, cacheable for a few minutes, never framed. */
@@ -340,6 +464,21 @@ function homePage(html: string, method: string): Response {
       'Content-Security-Policy': HOME_CSP,
       'Cache-Control': 'public, max-age=300',
       'X-Frame-Options': 'DENY',
+    },
+  });
+}
+
+/** The passphrase page: same rules as the gate's — ours, on our origin, never cached, never framed. */
+function passphrasePage(html: string, status: number, method: string, extra: Record<string, string> = {}): Response {
+  return new Response(method === 'HEAD' ? null : html, {
+    status,
+    headers: {
+      ...COMMON,
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy': PASSPHRASE_CSP,
+      'Cache-Control': 'private, no-store',
+      'X-Frame-Options': 'DENY',
+      ...extra,
     },
   });
 }

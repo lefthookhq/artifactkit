@@ -1,6 +1,6 @@
 {
   "name": "@artifactkitdev/core",
-  "version": "0.5.1",
+  "version": "0.6.1",
   "description": "Self-hosted HTML artifacts for agents: publish, version, share — with a hexagonal core you can extend.",
   "type": "module",
   "license": "MIT",
@@ -76,6 +76,10 @@
     "./adapters/http": {
       "types": "./dist/adapters/http/index.d.ts",
       "default": "./dist/adapters/http/index.js"
+    },
+    "./adapters/message": {
+      "types": "./dist/adapters/message/index.d.ts",
+      "default": "./dist/adapters/message/index.js"
     },
     "./mcp": {
       "types": "./dist/mcp/index.d.ts",

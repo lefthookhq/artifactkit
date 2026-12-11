@@ -53,9 +53,11 @@ export const SUPABASE_DIALECT: SqlDialect = {
 /**
  * The runtime schema version. Bumped when a function an older adapter depends on changes meaning.
  * `artifactkit_schema_version()` returns it so an adapter can refuse to write something an older
- * schema would silently drop (the runtime declaration on an artifact).
+ * schema would silently drop (the runtime declaration on an artifact, and now the share passphrase).
+ *
+ * 2 → 3 adds `artifact_meta.share_password_hash`, written by the same RPC that writes the share.
  */
-export const RUNTIME_SCHEMA_VERSION = 2;
+export const RUNTIME_SCHEMA_VERSION = 3;
 export const SUPABASE_EVENT_SCHEMA_VERSION = 3;
 
 interface Entry {
