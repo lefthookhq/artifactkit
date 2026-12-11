@@ -287,6 +287,69 @@ export function buildDocument(base: string): Record<string, unknown> {
           },
         },
       },
+      '/api/artifacts/{id}/invites': {
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        get: {
+          tags: ['artifacts'],
+          summary: 'Who was invited, and what happened to it',
+          description:
+            'Newest first. Each row carries the address, the role, when the mail was sent, whether a provider reported an open or a click, and how many reads have been attributed to that credential. `?email=` narrows it to one person. Owner only — the list names who was written to.',
+          parameters: [
+            { name: 'email', in: 'query', schema: { type: 'string' } },
+            { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 200 } },
+          ],
+          responses: {
+            '200': { description: 'Invites', content: { 'application/json': { schema: { type: 'object', additionalProperties: true } } } },
+            ...replies(),
+          },
+        },
+        post: {
+          tags: ['artifacts'],
+          summary: 'Invite one person, with an optional note',
+          description:
+            'Mints a view credential, records the invite, then fires the provider flow named by `transaction`. The grant is checked first: an invite never widens access, it only reaches an address the artifact already admits. Twenty-four hours is the default lifetime; the credential is never returned, because the mail is the only place it belongs.',
+          requestBody: {
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    email: { type: 'string' },
+                    transaction: { type: 'string', description: 'Provider template or automation trigger id' },
+                    role: { type: 'string', enum: ['viewer', 'commenter', 'contributor', 'editor'] },
+                    message: { type: 'string', description: 'The sharer\'s own words, if the flow renders them' },
+                    sharerName: { type: 'string', description: 'How the recipient should see who sent it' },
+                    artifactTitle: { type: 'string' },
+                    artifactUrl: { type: 'string' },
+                    ttlSeconds: { type: 'integer', minimum: 3600, maximum: 2592000 },
+                  },
+                  required: ['email', 'transaction'],
+                },
+              },
+            },
+          },
+          responses: {
+            '202': {
+              description: 'Invited and sent; `delivery` says whether the provider accepted it',
+              content: { 'application/json': { schema: { type: 'object', additionalProperties: true } } },
+            },
+            ...replies(),
+          },
+        },
+      },
+      '/api/inbound/engagement/{provider}': {
+        parameters: [{ name: 'provider', in: 'path', required: true, schema: { type: 'string' } }],
+        post: {
+          tags: ['artifacts'],
+          summary: 'Provider callback: an invite was opened or clicked',
+          description:
+            'Called by the mail provider, not by a person, so it carries no bearer token: the credential is the delivery\'s own signature, verified before the body is parsed. Answers 200 to a delivery it does not recognise (a bounce, a ping, an open for a mail we did not send) so the provider does not retry it, and 403 when the signature does not verify.',
+          responses: {
+            '200': { description: 'Accepted; `matched` says whether an invite was found', content: { 'application/json': { schema: { type: 'object', additionalProperties: true } } } },
+            ...replies(),
+          },
+        },
+      },
       '/api/artifacts/{id}/access/requests': {
         parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
         get: {
