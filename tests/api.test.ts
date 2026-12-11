@@ -69,6 +69,17 @@ test('list is owner-scoped and share links round-trip', async () => {
   ).json()) as { shareUrl: string };
   assert.match(share.shareUrl, /^https:\/\/artifactkit\.dev\/s\/[A-Za-z0-9_-]{43}$/);
 
+  // The same field the MCP tool and the CLI send: a passphrase on the link, and "" to remove it.
+  const protectedShare = (await (
+    await call('POST', `/api/artifacts/${created.id}/share`, { password: 'clockwork' }, { authorization: 'Bearer tok-sean' })
+  ).json()) as { shareUrl: string; passwordProtected: boolean };
+  assert.equal(protectedShare.passwordProtected, true);
+  assert.equal(protectedShare.shareUrl, share.shareUrl, 'protecting a live link keeps it');
+  const cleared = (await (
+    await call('POST', `/api/artifacts/${created.id}/share`, { password: '' }, { authorization: 'Bearer tok-sean' })
+  ).json()) as { passwordProtected: boolean };
+  assert.equal(cleared.passwordProtected, false);
+
   const revoked = await call('DELETE', `/api/artifacts/${created.id}/share`, undefined, { authorization: 'Bearer tok-sean' });
   assert.equal(revoked.status, 200);
 });

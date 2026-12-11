@@ -21,7 +21,7 @@ Usage:
   artifactkit get <id> [--version n] [--out file]
   artifactkit list [--limit n]
   artifactkit edit <id> --expected <n> (--file <file> | --replace "old=new" ...)
-  artifactkit share <id> [--rotate]
+  artifactkit share <id> [--rotate] [--password <secret> | --no-password]
   artifactkit unshare <id>
   artifactkit rm <id>
 
@@ -36,6 +36,9 @@ Options:
   --id <id>             Update this artifact with its current version (publish command only)
   --upload              Require a one-time raw upload ticket (the default when the host advertises it)
   --inline              Send the page in JSON, including on hosts that offer upload tickets
+  --password <secret>   Require this passphrase (4-128 characters) before the share link serves the page.
+                        Omit on a shared artifact to keep the current one; --no-password removes it.
+  --no-password         Remove an existing passphrase from the share link
 
 Examples:
   ARTIFACTKIT_URL=https://artifactkit.dev ARTIFACTKIT_TOKEN=… artifactkit publish ./q1.html --title "Q1 plan"
@@ -61,7 +64,7 @@ interface Args {
 }
 
 /** Flags that never take a value, so `--normalize ./page.html` cannot swallow the file name. */
-const SWITCHES = new Set(['json', 'rotate', 'normalize', 'upload', 'inline']);
+const SWITCHES = new Set(['json', 'rotate', 'normalize', 'upload', 'inline', 'no-password']);
 
 export function parse(argv: string[]): Args {
   const positionals: string[] = [];
@@ -291,8 +294,16 @@ export async function runCli(argv: string[], io: CliIo): Promise<void> {
     case 'share': {
       const id = args.positionals[0];
       if (!id) throw new CliError('share needs an id');
-      const payload = (await send('POST', `/api/artifacts/${id}/share`, { rotate: args.switches.has('rotate') })) as { shareUrl: string };
-      return out(payload, payload.shareUrl);
+      const secret = args.flags.get('password');
+      if (secret !== undefined && args.switches.has('no-password')) {
+        throw new CliError('--password and --no-password cannot both be given');
+      }
+      const payload = (await send('POST', `/api/artifacts/${id}/share`, {
+        ...(args.switches.has('rotate') ? { rotate: true } : {}),
+        // Omitting the field leaves an existing passphrase alone; "" removes it.
+        ...(args.switches.has('no-password') ? { password: '' } : secret !== undefined ? { password: secret } : {}),
+      })) as { shareUrl: string; passwordProtected?: boolean };
+      return out(payload, `${payload.shareUrl}${payload.passwordProtected ? '\npassword required' : ''}`);
     }
 
     case 'unshare': {

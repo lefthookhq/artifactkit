@@ -116,6 +116,33 @@ for (const [name, make] of adapters) {
     assert.equal(servedAgain.html, PAGE);
   });
 
+  test(`[${name}] a share passphrase is stored as a hash, read back, and dies with the link`, async () => {
+    const { deps } = await make();
+    const { meta } = await publishArtifact(deps, { title: 'T', html: PAGE, owner: 'sean' });
+
+    const shared = await shareArtifact(deps, { id: meta.id, by: 'sean', password: 'correct horse battery' });
+    assert.equal(shared.passwordProtected, true);
+    const stored = (await getArtifact(deps, meta.id)).meta.sharePasswordHash ?? '';
+    assert.ok(stored.startsWith('pbkdf2-sha256$'), `adapter must keep the hash, got ${JSON.stringify(stored)}`);
+    assert.ok(!stored.includes('correct horse battery'));
+
+    // A rotation keeps it; only an explicit clear removes it.
+    const rotated = await shareArtifact(deps, { id: meta.id, by: 'sean', rotate: true });
+    assert.equal(rotated.passwordProtected, true);
+    assert.equal((await getArtifact(deps, meta.id)).meta.sharePasswordHash, stored, 'rotate keeps the passphrase');
+
+    const cleared = await shareArtifact(deps, { id: meta.id, by: 'sean', password: '' });
+    assert.equal(cleared.passwordProtected, false);
+    assert.equal((await getArtifact(deps, meta.id)).meta.sharePasswordHash, undefined, 'clearing removes the column value');
+
+    // Unshare drops it, so a later re-share is a bare link.
+    await shareArtifact(deps, { id: meta.id, by: 'sean', password: 'correct horse battery' });
+    await unshareArtifact(deps, { id: meta.id, by: 'sean' });
+    assert.equal((await getArtifact(deps, meta.id)).meta.sharePasswordHash, undefined);
+    const reshared = await shareArtifact(deps, { id: meta.id, by: 'sean' });
+    assert.equal(reshared.passwordProtected, false);
+  });
+
   test(`[${name}] list is per owner, newest first; delete removes bodies too`, async () => {
     const { deps } = await make();
     const a = await publishArtifact(deps, { title: 'A', html: PAGE, owner: 'sean' });
