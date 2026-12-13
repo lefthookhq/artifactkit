@@ -40,6 +40,12 @@ export function buildDocument(base: string): Record<string, unknown> {
     '409': { description: 'Version conflict — re-read and retry', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
   });
 
+  // A read cannot conflict: a GET search inherits 400/401/403 but not the write-only 409.
+  const readReplies = () => {
+    const { '409': _conflict, ...rest } = replies();
+    return rest;
+  };
+
   return {
     openapi: '3.1.0',
     info: {
@@ -177,7 +183,7 @@ export function buildDocument(base: string): Record<string, unknown> {
             },
             '404': { description: 'No artifact with that artifactId', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
             '405': { description: 'Method not allowed — search is GET only', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
-            ...replies(),
+            ...readReplies(),
           },
         },
       },

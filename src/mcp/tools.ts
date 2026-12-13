@@ -18,7 +18,7 @@ import {
   type Deps,
 } from '../application/artifacts.ts';
 import { createStateService } from '../application/state.ts';
-import { searchVersions, REGEX_UNSUPPORTED } from '../application/search.ts';
+import { searchVersions, validateQuery, validateLimit, validateArtifactId, REGEX_UNSUPPORTED } from '../application/search.ts';
 import { mintUploadTicket } from '../application/upload.ts';
 import { withDefaultActivity } from '../application/events.ts';
 import { createCapabilityService } from '../application/capabilities/service.ts';
@@ -482,23 +482,19 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
         return { artifacts: (await listArtifacts(deps, principal.id, limit)).map(view) };
       }
       case 'artifact_search': {
-        let artifactId: string | undefined;
-        if (args.artifactId !== undefined) {
-          if (typeof args.artifactId !== 'string' || args.artifactId.trim().length === 0) {
-            throw new DomainError('invalid', 'artifactId must be a non-empty string');
-          }
-          artifactId = args.artifactId;
-        }
         // `mode` is no longer in the schema, but old clients may still send it. Refuse rather than
         // silently downgrade: a silent downgrade is exactly how the last surface divergence happened.
         if (args.mode !== undefined && args.mode !== 'text') {
           throw new DomainError('invalid', REGEX_UNSUPPORTED);
         }
+        // Same application validators as REST, so the refusals carry the same words.
+        const artifactId = args.artifactId === undefined ? undefined : validateArtifactId(args.artifactId);
+        const limit = args.limit === undefined ? undefined : validateLimit(args.limit);
         return searchVersions(deps, {
           owner: principal.id,
-          query: str(args, 'query'),
+          query: validateQuery(args.query),
           ...(artifactId === undefined ? {} : { artifactId }),
-          ...(args.limit === undefined ? {} : { limit: integer(args, 'limit', 1) as number }),
+          ...(limit === undefined ? {} : { limit }),
         });
       }
       case 'artifact_comments':

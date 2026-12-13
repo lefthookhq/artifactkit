@@ -10,7 +10,7 @@
  * run a real example with no account and no secrets.
  */
 
-import { asArtifactId, bodyKey, type ArtifactMeta } from '../domain/artifact/artifact.ts';
+import { asArtifactId, bodyKey, type ArtifactId, type ArtifactMeta } from '../domain/artifact/artifact.ts';
 import { forbidden, invalid, notFound } from '../domain/errors.ts';
 import type { Deps } from './artifacts.ts';
 
@@ -23,7 +23,7 @@ export const SEARCH_BOUNDS = {
   /** UTF-8 bytes of HTML reduced, not bytes returned. */
   maxBytes: 4 * 1024 * 1024,
   maxMatches: 50,
-  /** Target length of the excerpt around the match; long matches are not cut. */
+  /** Maximum length of the excerpt around the match; a longer match is cut with an ellipsis. */
   snippetChars: 160,
 } as const;
 
@@ -65,7 +65,6 @@ export interface SearchResult {
 
 interface Hit {
   readonly index: number;
-  readonly length: number;
 }
 
 interface Matcher {
@@ -82,16 +81,12 @@ function textMatcher(query: string): Matcher {
     find(text) {
       const haystack = text.toLowerCase();
       let first = -1;
-      let length = 0;
       for (const term of terms) {
         const at = haystack.indexOf(term);
         if (at === -1) return null;
-        if (first === -1 || at < first) {
-          first = at;
-          length = term.length;
-        }
+        if (first === -1 || at < first) first = at;
       }
-      return first === -1 ? null : { index: first, length };
+      return first === -1 ? null : { index: first };
     },
   };
 }
@@ -99,8 +94,9 @@ function textMatcher(query: string): Matcher {
 /**
  * HTML to the words a reader sees, in one left-to-right pass:
  * comments, then the elements whose contents are code or metadata (`script`, `style`, `template`,
- * `noscript`, `svg`, `head` — the page title is already artifact metadata), then any surviving tag
- * and its attributes, then the entities the kernel's own pages use.
+ * `noscript`, `svg`, `title` — a title is metadata), then any surviving tag and its attributes, then
+ * the entities the kernel's own pages use. `head` is special: its `</head>` is optional in HTML5, so
+ * it stops at the next `<body` rather than swallowing the page.
  *
  * The pass is index-based rather than a chain of regexes so it is linear in the input: a tag ends at
  * the first `>` that is not inside a quoted attribute value, and a `<` with no `>` after it costs the
@@ -121,6 +117,19 @@ export function reduceHtml(html: string): string {
     if (open > textStart) out.push(html.slice(textStart, open));
 
     if (html.startsWith('<!--', open)) {
+      // `<!-->` and `<!--->` are abrupt (empty) comments, not the start of a comment that runs on.
+      if (html.startsWith('<!-->', open)) {
+        out.push(' ');
+        cursor = open + 5;
+        textStart = cursor;
+        continue;
+      }
+      if (html.startsWith('<!--->', open)) {
+        out.push(' ');
+        cursor = open + 6;
+        textStart = cursor;
+        continue;
+      }
       const close = html.indexOf('-->', open + 4);
       if (close === -1) {
         // An unterminated comment is not prose; it swallows the rest of the document.
@@ -144,10 +153,11 @@ export function reduceHtml(html: string): string {
     }
 
     out.push(' ');
-    if (!tag.closing && !tag.selfClosing && RAW_TEXT.has(tag.name)) {
+    if (!tag.closing && RAW_TEXT.has(tag.name)) {
+      // HTML5 ignores the self-closing flag on a raw-text element: `<script/>` still starts a script.
       const close = findCloseTag(lower, tag.end, tag.name);
       if (close === -1) {
-        // An unclosed script/style/svg/noscript/head runs to the end of the document.
+        // An unclosed script/style/svg/noscript runs to the end of the document.
         textStart = length;
         cursor = length;
         break;
@@ -155,6 +165,25 @@ export function reduceHtml(html: string): string {
       cursor = close;
       textStart = close;
       continue;
+    }
+    if (!tag.closing && tag.name === 'head') {
+      const close = findCloseTag(lower, tag.end, 'head');
+      if (close !== -1) {
+        cursor = close;
+        textStart = close;
+        continue;
+      }
+      // `</head>` is optional in HTML5. Stop at <body (whose contents are prose) or at EOF, so an
+      // unclosed head cannot make the whole page unreachable without even a truncated signal.
+      const body = lower.indexOf('<body', tag.end);
+      if (body !== -1) {
+        cursor = body;
+        textStart = body;
+        continue;
+      }
+      textStart = length;
+      cursor = length;
+      break;
     }
     cursor = tag.end;
     textStart = tag.end;
@@ -177,7 +206,7 @@ export function reduceHtml(html: string): string {
 }
 
 /** Elements whose contents are not prose: the reader never sees them as text. */
-const RAW_TEXT = new Set(['script', 'style', 'template', 'noscript', 'svg', 'head']);
+const RAW_TEXT = new Set(['script', 'style', 'template', 'noscript', 'svg', 'title']);
 
 interface TagScan {
   /** Index just past the tag's closing `>`. */
@@ -263,11 +292,9 @@ function decodeEntity(whole: string, name: string): string {
   return whole;
 }
 
-const encoder = typeof TextEncoder === 'function' ? new TextEncoder() : null;
-
 function utf8Bytes(text: string): number {
-  // The kernel runs on Node, Workers and browsers; TextEncoder is in all three, the fallback is parity.
-  return encoder === null ? text.length : encoder.encode(text).byteLength;
+  // Same measure the publish policy uses; no per-body TextEncoder allocation.
+  return Buffer.byteLength(text, 'utf8');
 }
 
 /** Up to `snippetChars` characters around the hit, with an ellipsis only when text was cut. */
@@ -285,11 +312,18 @@ function snippetOf(text: string, hit: Hit): string {
   let budget = max - (left ? 1 : 0) - (right ? 1 : 0);
   let body = text.slice(start, end);
   if (body.length > budget) {
-    body = body.slice(0, budget);
-    if (!right) {
-      right = true;
-      budget = max - (left ? 1 : 0) - 1;
-      body = body.slice(0, Math.max(0, budget));
+    if (left && end === text.length) {
+      // The window reaches the end of the text and the leading ellipsis spent one character. Shift
+      // the window right instead of dropping the matched tail and then pretending text was cut.
+      start += body.length - budget;
+      body = text.slice(start, end);
+    } else {
+      body = body.slice(0, budget);
+      if (!right) {
+        right = true;
+        budget = max - (left ? 1 : 0) - 1;
+        body = body.slice(0, Math.max(0, budget));
+      }
     }
   }
   body = body.trim();
@@ -305,7 +339,6 @@ export async function searchVersions(deps: Pick<Deps, 'store' | 'bodies'>, input
   const query = validateQuery(input.query);
   const limit = input.limit === undefined ? SEARCH_BOUNDS.maxMatches : validateLimit(input.limit);
   const matcher = textMatcher(query);
-
   const candidates = await candidatesFor(deps, input);
   let truncated = candidates.truncated;
 
@@ -331,12 +364,14 @@ export async function searchVersions(deps: Pick<Deps, 'store' | 'bodies'>, input
         continue;
       }
       const size = utf8Bytes(html);
+      // It was read and measured, so it counts even when it crosses the byte bound: scanned must
+      // never under-report the walk.
+      versions += 1;
       if (bytes + size > SEARCH_BOUNDS.maxBytes) {
         truncated = true;
         break walk;
       }
       bytes += size;
-      versions += 1;
       const text = reduceHtml(html);
       const hit = matcher.find(text);
       if (hit === null) continue;
@@ -358,7 +393,8 @@ export async function searchVersions(deps: Pick<Deps, 'store' | 'bodies'>, input
   return { matches, scanned: { artifacts, versions, truncated } };
 }
 
-function validateQuery(query: unknown): string {
+/** Shared by every surface, so REST and MCP refuse the same input with the same words. */
+export function validateQuery(query: unknown): string {
   if (typeof query !== 'string') throw invalid('query must be a string');
   const trimmed = query.trim();
   if (trimmed.length === 0) throw invalid('query is required; pass the text to look for');
@@ -370,9 +406,21 @@ function validateQuery(query: unknown): string {
   return trimmed;
 }
 
-function validateLimit(limit: number): number {
-  if (!Number.isInteger(limit) || limit < 1) throw invalid('limit must be a positive integer');
+/** A limit above the bound is clamped, not refused; 51 and 1e9 return at most maxMatches. */
+export function validateLimit(limit: unknown): number {
+  if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1) throw invalid('limit must be a positive integer');
   return Math.min(limit, SEARCH_BOUNDS.maxMatches);
+}
+
+/**
+ * REST carries query parameters as strings and MCP may carry a number. Quote the same textual value
+ * on both surfaces so the refusal message is identical.
+ */
+export function validateArtifactId(value: unknown): ArtifactId {
+  if (typeof value !== 'string') {
+    throw invalid(`Not an artifact id: ${JSON.stringify(String(value))}`, { value: String(value) });
+  }
+  return asArtifactId(value);
 }
 
 /**
@@ -384,7 +432,7 @@ async function candidatesFor(
   input: SearchInput,
 ): Promise<{ metas: readonly ArtifactMeta[]; truncated: boolean }> {
   if (input.artifactId !== undefined) {
-    const id = asArtifactId(input.artifactId);
+    const id = validateArtifactId(input.artifactId);
     const meta = await deps.store.get(id);
     if (meta === null) throw notFound('No such artifact', { id });
     if (meta.owner !== input.owner) throw forbidden('That artifact belongs to someone else');

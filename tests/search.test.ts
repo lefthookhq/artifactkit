@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createArtifactTools } from '../src/mcp/tools.ts';
 import { createApiHandler } from '../src/http/api.ts';
+import { buildDocument } from '../src/http/openapi.ts';
 import { createHttpToolGateway } from '../src/adapters/mcp/http-gateway.ts';
 import { createMemoryAdapter } from '../src/adapters/memory/index.ts';
 import { searchVersions, reduceHtml, SEARCH_BOUNDS, REGEX_UNSUPPORTED, type SearchResult } from '../src/application/search.ts';
@@ -191,7 +192,8 @@ test('the version and byte bounds stop the walk and say so', async () => {
   assert.equal(versionsCapped.scanned.versions, SEARCH_BOUNDS.maxVersions);
   assert.equal(versionsCapped.scanned.truncated, true);
 
-  // 2.5 MB pages against a 4 MB budget: the second page cannot fit, so the oldest is never read.
+  // 2.5 MB pages against a 4 MB budget: the second page cannot fit, but it was read and measured,
+  // so it counts; the third (oldest) is never read.
   const big = (body: string) => `<!doctype html><html><body><p>${'a'.repeat(2.5 * 1024 * 1024)}</p><p>${body}</p></body></html>`;
   const bigAdapter = createMemoryAdapter();
   await bigAdapter.store.put({
@@ -210,7 +212,7 @@ test('the version and byte bounds stop the walk and say so', async () => {
   await bigAdapter.bodies.put('art_1111111111111111/1', big('TARGET'));
 
   const bytesCapped = await searchVersions({ ...harness.deps, store: bigAdapter.store, bodies: bigAdapter.bodies }, { owner: 'sean', query: 'TARGET' });
-  assert.equal(bytesCapped.scanned.versions, 1, 'the second 2 MB page would cross 4 MB');
+  assert.equal(bytesCapped.scanned.versions, 2, 'the version that crossed 4 MB was read, measured and counts');
   assert.equal(bytesCapped.scanned.truncated, true);
   assert.deepEqual(bytesCapped.matches, []);
 });
@@ -336,6 +338,23 @@ test('reducer: a quoted >, an unclosed svg/noscript, and escaped markup never re
   assert.ok(elapsed < 250, `64 KB of '<' took ${elapsed.toFixed(0)} ms; the reducer is not linear`);
 });
 
+test('raw-text self-closing tags, optional </head>, and abrupt comments are handled per HTML5', () => {
+  // HTML5 ignores the self-closing flag on raw-text elements: `<script/>` is still a start tag.
+  assert.equal(reduceHtml('<script/>var API_TOKEN="abc"</script><p>VISIBLE</p>'), 'VISIBLE');
+  assert.equal(reduceHtml('<style/>.x{color:red}</style><p>VISIBLE</p>'), 'VISIBLE');
+  assert.equal(reduceHtml('<template/><p>HIDDEN</p></template><p>VISIBLE</p>'), 'VISIBLE');
+  assert.equal(reduceHtml('<noscript/><p>HIDDEN</p></noscript><p>VISIBLE</p>'), 'VISIBLE');
+  assert.equal(reduceHtml('<title/>TITLE</title><p>VISIBLE</p>'), 'VISIBLE');
+
+  // `</head>` is optional: an unclosed head must not make the body unreachable.
+  const headless = '<!doctype html><html><head><title>t</title><body><p>MARCH BUDGET</p></body></html>';
+  assert.equal(reduceHtml(headless), 'MARCH BUDGET');
+
+  // `<!-->` and `<!--->` are empty comments, not comments that swallow the rest of the document.
+  assert.equal(reduceHtml('<p>before</p><!--><p>AFTERTEXT</p>'), 'before AFTERTEXT');
+  assert.equal(reduceHtml('<p>before</p><!---><p>AFTERTEXT</p>'), 'before AFTERTEXT');
+});
+
 test('a snippet is never wider than snippetChars, even when the match is longer than the excerpt', async () => {
   const adapter = createMemoryAdapter();
   const body = page('<p>' + 'a'.repeat(400) + '</p>');
@@ -363,6 +382,35 @@ test('a snippet is never wider than snippetChars, even when the match is longer 
     result.matches[0]!.snippet.length <= SEARCH_BOUNDS.snippetChars,
     `snippet is ${result.matches[0]!.snippet.length} chars, bound is ${SEARCH_BOUNDS.snippetChars}`,
   );
+});
+
+test('a snippet does not trail an ellipsis for text that was not cut', async () => {
+  const adapter = createMemoryAdapter();
+  const body = page('<p>' + 'a'.repeat(200) + 'NEEDLE</p>');
+  await adapter.store.put({
+    id: 'art_6666666666666666' as never,
+    title: 'Tail',
+    description: '',
+    owner: 'sean',
+    version: 1,
+    versions: [{ version: 1, bytes: body.length, createdAt: '2026-01-01T00:00:00.000Z', createdBy: 'sean' }],
+    shareToken: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  });
+  await adapter.bodies.put('art_6666666666666666/1', body);
+
+  // The window ends exactly at end-of-text and the leading ellipsis spends one character. Shift the
+  // window right instead of cutting the matched word and then falsely marking it as cut.
+  const result = await searchVersions(
+    { store: adapter.store, bodies: adapter.bodies },
+    { owner: 'sean', query: 'NEEDLE' },
+  );
+  const snippet = result.matches[0]!.snippet;
+  assert.ok(snippet.endsWith('NEEDLE'), `snippet is ${JSON.stringify(snippet)}`);
+  assert.ok(!snippet.endsWith('…'), 'text ended at end-of-text, so no trailing ellipsis');
+  assert.ok(snippet.startsWith('…'), 'the window still starts mid-text');
+  assert.ok(snippet.length <= SEARCH_BOUNDS.snippetChars);
 });
 
 test('a version with a missing body still counts against the version bound', async () => {
@@ -453,12 +501,28 @@ test('MCP and REST agree on invalid search arguments', async () => {
   const restNumberId = await restError('q=alpha&artifactId=12345');
   assert.equal(mcpNumberId.error, 'invalid');
   assert.equal(restNumberId.error, 'invalid');
+  assert.equal(mcpNumberId.message, restNumberId.message, 'non-string artifactId is refused identically');
 
   // Non-number limit: MCP used to discard it silently.
   const mcpLimit = await mcpError({ query: 'alpha', limit: '2' });
   const restLimit = await restError('q=alpha&limit=abc');
   assert.equal(mcpLimit.error, 'invalid');
   assert.equal(restLimit.error, 'invalid');
+  assert.equal(mcpLimit.message, restLimit.message, 'non-number limit is refused identically');
+
+  // Empty query and limit < 1 must carry the same words, not just the same code.
+  const mcpQuery = await mcpError({ query: '' });
+  const restQuery = await restError('q=');
+  assert.equal(mcpQuery.error, 'invalid');
+  assert.equal(restQuery.error, 'invalid');
+  assert.equal(mcpQuery.message, restQuery.message, 'empty query is refused identically');
+
+  const mcpLowLimit = await mcpError({ query: 'alpha', limit: 0 });
+  const restLowLimit = await restError('q=alpha&limit=0');
+  assert.equal(mcpLowLimit.error, 'invalid');
+  assert.equal(restLowLimit.error, 'invalid');
+  assert.equal(mcpLowLimit.message, restLowLimit.message, 'limit < 1 is refused identically');
+  assert.doesNotMatch(mcpLowLimit.message, /9007199254740991/, 'the internal max must not leak');
 
   // Sanity: the valid path still agrees across surfaces.
   const viaMcp = payload<SearchResult>(await tools.call('artifact_search', { query: 'alpha', artifactId: meta.id, limit: 1 }));
@@ -466,4 +530,55 @@ test('MCP and REST agree on invalid search arguments', async () => {
     `https://artifactkit.dev/api/artifacts/search?q=alpha&artifactId=${meta.id}&limit=1`,
   ))).json()) as SearchResult;
   assert.deepEqual(viaMcp, viaRest);
+});
+
+test('limit 51 is clamped to the declared maximum of 50, and query= is not an alias', async () => {
+  const adapter = createMemoryAdapter();
+  const count = 60;
+  await adapter.store.put({
+    id: 'art_7777777777777777' as never,
+    title: 'Many matches',
+    description: '',
+    owner: 'sean',
+    version: count,
+    versions: Array.from({ length: count }, (_, i) => ({
+      version: i + 1,
+      bytes: 20,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      createdBy: 'sean',
+    })),
+    shareToken: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  });
+  for (let version = 1; version <= count; version += 1) {
+    await adapter.bodies.put(`art_7777777777777777/${version}`, page('<p>hit</p>'));
+  }
+
+  const harness = await memoryHarness();
+  const deps = { ...harness.deps, store: adapter.store, bodies: adapter.bodies };
+  const tools = createArtifactTools(deps, { auth: anonymousAuth('sean') });
+  const handler = createApiHandler({ deps, auth: anonymousAuth('sean'), baseUrl: 'https://artifactkit.dev' });
+
+  // The declared maximum and the enforced maximum must be the same 50.
+  const spec = tools.specs.find((s) => s.name === 'artifact_search');
+  assert.equal((spec!.inputSchema.properties as Record<string, { maximum?: number }>).limit?.maximum, 50);
+  const doc = buildDocument('https://artifactkit.dev') as {
+    paths: Record<string, { get: { parameters: { name: string; schema: { maximum?: number } }[]; responses: Record<string, unknown> } }>;
+  };
+  const search = doc.paths['/api/artifacts/search']!.get;
+  assert.equal(search.parameters.find((p) => p.name === 'limit')?.schema.maximum, 50);
+  assert.equal('409' in search.responses, false, 'a read cannot conflict');
+
+  const viaMcp = payload<SearchResult>(await tools.call('artifact_search', { query: 'hit', limit: 51 }));
+  assert.equal(viaMcp.matches.length, 50, 'MCP clamps 51 to the declared max');
+
+  const viaRest = (await (await handler(new Request(
+    'https://artifactkit.dev/api/artifacts/search?q=hit&limit=51',
+  ))).json()) as SearchResult;
+  assert.equal(viaRest.matches.length, 50, 'REST clamps 51 to the declared max');
+
+  // `query=` was an undeclared alias; only `q` is the contract.
+  const alias = await handler(new Request('https://artifactkit.dev/api/artifacts/search?query=hit'));
+  assert.equal(alias.status, 400);
 });

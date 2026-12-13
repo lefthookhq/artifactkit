@@ -510,16 +510,6 @@
                 }
               }
             }
-          },
-          "409": {
-            "description": "Version conflict — re-read and retry",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
           }
         }
       }
