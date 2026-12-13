@@ -206,7 +206,7 @@ const SPECS: readonly ToolSpec[] = [
         query: { type: 'string', description: 'Text to find. In regex mode, a pattern of at most 200 characters' },
         artifactId: { type: 'string', description: 'Search one artifact instead of everything you own' },
         mode: { type: 'string', enum: ['text', 'regex'], description: 'Defaults to text' },
-        limit: { type: 'number', description: 'Matches to return, default 50, max 50' },
+        limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Matches to return, default 50, max 50' },
       },
       additionalProperties: false,
     },
@@ -483,12 +483,23 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
         return { artifacts: (await listArtifacts(deps, principal.id, limit)).map(view) };
       }
       case 'artifact_search': {
+        let artifactId: string | undefined;
+        if (args.artifactId !== undefined) {
+          if (typeof args.artifactId !== 'string' || args.artifactId.trim().length === 0) {
+            throw new DomainError('invalid', 'artifactId must be a non-empty string');
+          }
+          artifactId = args.artifactId;
+        }
+        const mode = args.mode;
+        if (mode !== undefined && mode !== 'text' && mode !== 'regex') {
+          throw new DomainError('invalid', 'mode is "text" or "regex"');
+        }
         return searchVersions(deps, {
           owner: principal.id,
           query: str(args, 'query'),
-          ...(typeof args.artifactId === 'string' ? { artifactId: args.artifactId } : {}),
-          ...(args.mode === 'text' || args.mode === 'regex' ? { mode: args.mode } : {}),
-          ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
+          ...(artifactId === undefined ? {} : { artifactId }),
+          ...(mode === undefined ? {} : { mode }),
+          ...(args.limit === undefined ? {} : { limit: integer(args, 'limit', 1) as number }),
         });
       }
       case 'artifact_comments':

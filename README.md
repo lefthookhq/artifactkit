@@ -248,25 +248,34 @@ The current version is what a link shows, but the text you want is often in one 
 current — the pricing paragraph you deleted, the date you changed. Search reads every version you own:
 
 ```
-GET /api/artifacts/search?q=refund%20window
-→ { "matches": [ { "artifactId": "art_…", "title": "Q1 plan", "version": 2,
+GET /api/artifacts/search?q=March
+→ { "matches": [ { "artifactId": "art_…", "title": "Q1 plan", "version": 1,
                    "createdAt": "2026-02-03T11:04:00.000Z",
-                   "snippet": "…customers get a 30-day refund window; after that…" } ],
-    "scanned": { "artifacts": 4, "versions": 11, "truncated": false } }
+                   "snippet": "Q1 plan Three bets, one deadline. Why this matters now Renewal motion lands in March. What we ship Partner directory, then the migration guide." } ],
+    "scanned": { "artifacts": 1, "versions": 2, "truncated": false } }
 ```
+
+That is the demo's own call: `npm run demo` publishes v1, changes “March” to “April” in v2, and then
+finds the old text in v1.
 
 The same call is the `artifact_search` MCP tool (`{ query, artifactId?, mode?, limit? }`). Text mode is
 the default: split the query on whitespace, and a version matches when every term appears in it,
 case-insensitively. One result per matching version — the question is "which versions have this", not
 "how many times". The snippet is the page reduced to readable text (no tags, no `script` or `style`
-contents, entities decoded), about 160 characters around the first match.
+contents, entities decoded but angle brackets kept escaped), at most 160 characters around the first
+match. One result per matching version; results are grouped per artifact, and versions are newest
+first within each artifact.
 
-`mode: "regex"` is an explicit opt-in for a case-insensitive pattern of at most 200 characters; a
-pathological pattern can be slow, so the walk is capped. Bounds are the same in both modes and in both
-surfaces — 50 artifacts, 200 versions, 4 MB of HTML, 50 matches — and `scanned.truncated` is true
-whenever a bound, not the store, ended the results. Narrow with `artifactId` (it must be yours: an
-unknown id is `not_found`, another owner's is `forbidden`). No ranking, no index, no embeddings: an
-embedding needs an API key, and this kernel runs with no account and no secrets.
+`mode: "regex"` is an explicit opt-in for a case-insensitive pattern of at most 200 characters. The
+reduced text is matched in 4 KB windows, so a pathological pattern can only burn one window rather
+than the whole document — which is why the windows are small. Backreferences (`\1`, `\k<name>`),
+patterns that match empty text (`.*`, `a*`, `^`, `$`), and nested repetitions like `(a+)+` are
+refused with `invalid`, because each is a way to scan the whole corpus or backtrack exponentially.
+Bounds are the same in both modes and in both surfaces — 50 artifacts, 200 versions, 4 MB of HTML,
+50 matches — and `scanned.truncated` is true whenever a bound, not the store, ended the results.
+Narrow with `artifactId` (it must be yours: an unknown id is `not_found`, another owner's is
+`forbidden`). No ranking, no index, no embeddings: an embedding needs an API key, and this kernel
+runs with no account and no secrets.
 
 ## Webhooks
 

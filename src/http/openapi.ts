@@ -126,12 +126,15 @@ export function buildDocument(base: string): Record<string, unknown> {
           tags: ['artifacts'],
           summary: 'Search the text of every version you own',
           description:
-            'Walks your artifacts, newest version first, and matches the readable text of each page — script, style ' +
-            'and template contents are never searched. Text mode (the default) requires every whitespace-separated ' +
-            'term, case-insensitively. mode=regex treats the query as a case-insensitive regular expression of at ' +
-            'most 200 characters; a pathological pattern can be slow, so the bytes scanned are capped. Bounded to ' +
-            '50 artifacts, 200 versions, 4 MB of HTML and 50 matches; truncated says a bound stopped the walk. ' +
-            'One result per matching version, with a plain-text snippet. No ranking.',
+            'Walks your artifacts and reads every version, newest version first within each artifact — matches are ' +
+            'grouped per artifact, not globally sorted. Matches the readable text of each page; script, style, ' +
+            'template, noscript and svg contents are never searched. Text mode (the default) requires every ' +
+            'whitespace-separated term, case-insensitively. mode=regex treats the query as a case-insensitive ' +
+            'regular expression of at most 200 characters; backreferences, an empty-matching pattern and nested ' +
+            'repetitions like (a+)+ are refused, and text is matched in 4 KB windows so a pathological pattern is ' +
+            'bounded by the window, not the page. Bounded to 50 artifacts, 200 versions, 4 MB of HTML and 50 ' +
+            'matches; truncated says a bound stopped the walk. One result per matching version, with a plain-text ' +
+            'snippet of at most 160 characters. No ranking.',
           parameters: [
             { name: 'q', in: 'query', required: true, schema: { type: 'string', maxLength: 200 }, description: 'Text (or pattern) to find' },
             { name: 'artifactId', in: 'query', schema: { type: 'string' }, description: 'Search one artifact; it must be yours' },
@@ -140,7 +143,7 @@ export function buildDocument(base: string): Record<string, unknown> {
           ],
           responses: {
             '200': {
-              description: 'One entry per matching version, newest first',
+              description: 'One entry per matching version; grouped per artifact, newest version first within each',
               content: {
                 'application/json': {
                   schema: {
@@ -175,6 +178,8 @@ export function buildDocument(base: string): Record<string, unknown> {
                 },
               },
             },
+            '404': { description: 'No artifact with that artifactId', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+            '405': { description: 'Method not allowed — search is GET only', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
             ...replies(),
           },
         },

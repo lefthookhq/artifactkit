@@ -92,8 +92,101 @@ function textMatcher(query: string): Matcher {
   };
 }
 
+/**
+ * Reduced text is matched in windows this size. A pathological pattern can still burn a window, but
+ * the window is bounded, so its cost no longer grows with the document.
+ */
+const REGEX_CHUNK = 4096;
+
+/** `\1` and `\k<name>` make a pattern's cost depend on the input rather than on its own length. */
+function hasBackreference(pattern: string): boolean {
+  for (let i = 0; i < pattern.length; i += 1) {
+    if (pattern[i] !== '\\') continue;
+    const next = pattern[i + 1];
+    if (next === undefined) break;
+    if (next >= '1' && next <= '9') return true;
+    if (next === 'k' && pattern[i + 2] === '<') return true;
+    i += 1; // the escaped character is not itself a backslash
+  }
+  return false;
+}
+
+/**
+ * The shape that backtracks exponentially is a repetition inside another repetition: `(a+)+`,
+ * `(\w*)*`, `(a{1,}){1,}`. A single repetition is fine, so only a quantified group whose body
+ * already repeats is refused.
+ */
+function hasNestedQuantifier(pattern: string): boolean {
+  const repeats: boolean[] = [];
+  let escaped = false;
+  let inClass = false;
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i]!;
+    if (escaped) { escaped = false; continue; }
+    if (ch === '\\') { escaped = true; continue; }
+    if (inClass) { if (ch === ']') inClass = false; continue; }
+    if (ch === '[') { inClass = true; continue; }
+    if (ch === '(') {
+      repeats.push(false);
+      // Skip a group header (`?:`, `?=`, `?!`, `?<=`, `?<!`, `?<name>`) so its punctuation is
+      // never mistaken for a quantifier.
+      if (pattern[i + 1] === '?') {
+        const at = i + 2;
+        const kind = pattern[at];
+        if (kind === ':' || kind === '=' || kind === '!') i = at;
+        else if (kind === '<') {
+          if (pattern[at + 1] === '=' || pattern[at + 1] === '!') i = at + 1;
+          else {
+            const close = pattern.indexOf('>', at + 1);
+            if (close !== -1) i = close;
+          }
+        }
+      }
+      continue;
+    }
+    if (ch === ')') {
+      const bodyRepeats = repeats.pop() ?? false;
+      const quantifier = pattern[i + 1];
+      // `?` is optional, not repetition, so `(a+)?` is allowed; `*`, `+` and `{` repeat.
+      const quantified = quantifier === '*' || quantifier === '+' || quantifier === '{';
+      if (bodyRepeats && quantified) return true;
+      if (quantified) {
+        i += 1;
+        if (quantifier === '{') {
+          const close = pattern.indexOf('}', i);
+          if (close !== -1) i = close;
+        }
+        if (repeats.length > 0) repeats[repeats.length - 1] = true;
+      }
+      continue;
+    }
+    if (ch === '*' || ch === '+' || ch === '?' || ch === '{') {
+      if (repeats.length > 0) repeats[repeats.length - 1] = true;
+      if (ch === '{') {
+        const close = pattern.indexOf('}', i);
+        if (close !== -1) i = close;
+      }
+    }
+  }
+  return false;
+}
+
 /** Opt-in matcher. Compiled once, never stateful (`g` would carry `lastIndex` between versions). */
 function regexMatcher(query: string): Matcher {
+  if (hasBackreference(query)) {
+    throw invalid(
+      'Backreferences (\\1, \\k<name>) are not supported in regex mode: their cost depends on the input, ' +
+        'not the pattern. Use a literal, or leave mode as "text" (the default).',
+      { mode: 'regex' },
+    );
+  }
+  if (hasNestedQuantifier(query)) {
+    throw invalid(
+      'That pattern nests a repetition inside a repetition (like (a+)+), which can take exponential time. ' +
+        'Simplify it, or leave mode as "text" (the default).',
+      { mode: 'regex' },
+    );
+  }
   let pattern: RegExp;
   try {
     pattern = new RegExp(query, 'i');
@@ -104,31 +197,165 @@ function regexMatcher(query: string): Matcher {
       { mode: 'regex' },
     );
   }
+  // A pattern that matches "" matches every version, which is a full-corpus dump, not a search.
+  if (pattern.test('')) {
+    throw invalid(
+      'That pattern matches empty text, so it would match every version. Match some actual text ' +
+        '(for example "March"), or leave mode as "text" (the default).',
+      { mode: 'regex' },
+    );
+  }
   return {
     find(text) {
-      const match = pattern.exec(text);
-      return match === null ? null : { index: match.index, length: match[0].length };
+      for (let offset = 0; offset < text.length; offset += REGEX_CHUNK) {
+        const window = text.slice(offset, offset + REGEX_CHUNK);
+        const match = pattern.exec(window);
+        if (match !== null) return { index: offset + match.index, length: match[0].length };
+      }
+      return null;
     },
   };
 }
 
 /**
- * HTML to the words a reader sees, without a dependency:
+ * HTML to the words a reader sees, in one left-to-right pass:
  * comments, then the elements whose contents are code or metadata (`script`, `style`, `template`,
  * `noscript`, `svg`, `head` — the page title is already artifact metadata), then any surviving tag
- * and its attributes, then the entities the kernel's own pages use. One decode pass, so `&amp;lt;`
- * stays `&lt;` as text instead of becoming a tag-like `<`.
+ * and its attributes, then the entities the kernel's own pages use.
+ *
+ * The pass is index-based rather than a chain of regexes so it is linear in the input: a tag ends at
+ * the first `>` that is not inside a quoted attribute value, and a `<` with no `>` after it costs the
+ * remaining scan once. Contents of a raw element run to their matching close tag, or to end-of-input
+ * when the element is never closed.
  */
 export function reduceHtml(html: string): string {
-  return html
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<(script|style|template|noscript|svg|head)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
-    // An unclosed style/script block runs to the end of the document; it is not prose either.
-    .replace(/<(script|style|template)\b[^>]*>[\s\S]*$/gi, ' ')
-    .replace(/<[^>]*>/g, ' ')
-    .replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z][a-z0-9]*);/gi, (whole, name: string) => decodeEntity(whole, name))
+  const length = html.length;
+  // A length-preserving ASCII lower case, so close-tag lookups are case-insensitive and keep indices.
+  const lower = html.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
+  const out: string[] = [];
+  let cursor = 0;
+  let textStart = 0;
+
+  while (cursor < length) {
+    const open = html.indexOf('<', cursor);
+    if (open === -1) break;
+    if (open > textStart) out.push(html.slice(textStart, open));
+
+    if (html.startsWith('<!--', open)) {
+      const close = html.indexOf('-->', open + 4);
+      if (close === -1) {
+        // An unterminated comment is not prose; it swallows the rest of the document.
+        textStart = length;
+        cursor = length;
+        break;
+      }
+      out.push(' ');
+      cursor = close + 3;
+      textStart = cursor;
+      continue;
+    }
+
+    const tag = scanTag(html, open);
+    if (tag === null) {
+      // No '>' anywhere after this '<' (honouring quotes), so nothing after it can be a tag. Keep the
+      // remainder as text and stop: charging this scan to the rest of the input only once is what
+      // keeps '<'.repeat(n) linear instead of quadratic.
+      textStart = open;
+      break;
+    }
+
+    out.push(' ');
+    if (!tag.closing && !tag.selfClosing && RAW_TEXT.has(tag.name)) {
+      const close = findCloseTag(lower, tag.end, tag.name);
+      if (close === -1) {
+        // An unclosed script/style/svg/noscript/head runs to the end of the document.
+        textStart = length;
+        cursor = length;
+        break;
+      }
+      cursor = close;
+      textStart = close;
+      continue;
+    }
+    cursor = tag.end;
+    textStart = tag.end;
+    out.push(' ');
+  }
+
+  if (textStart < length) out.push(html.slice(textStart));
+
+  const decoded = out
+    .join('')
+    .replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z][a-z0-9]*);/gi, (whole, name: string) => decodeEntity(whole, name));
+  // Decoding happens once, after tag removal, so an escaped `&amp;lt;` stays `&lt;` and is never
+  // re-read as a tag. Angle brackets that survived (or were decoded from `&lt;`) are re-escaped so
+  // the snippet can never carry markup characters: it is prose, not HTML.
+  return decoded
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+/** Elements whose contents are not prose: the reader never sees them as text. */
+const RAW_TEXT = new Set(['script', 'style', 'template', 'noscript', 'svg', 'head']);
+
+interface TagScan {
+  /** Index just past the tag's closing `>`. */
+  readonly end: number;
+  readonly name: string;
+  readonly closing: boolean;
+  readonly selfClosing: boolean;
+}
+
+/**
+ * Scan one tag from its `<`. The end is the first `>` that is not inside a quoted attribute value,
+ * so `<div title="a > b">` ends at the real closing bracket, not at the one in the title.
+ * Returns null when the input ends before the tag closes.
+ */
+function scanTag(html: string, start: number): TagScan | null {
+  let i = start + 1;
+  const closing = html[i] === '/';
+  if (closing) i += 1;
+  const nameStart = i;
+  while (i < html.length && isNameChar(html[i]!)) i += 1;
+  const name = html.slice(nameStart, i).toLowerCase();
+
+  let quote: string | null = null;
+  let lastSignificant = '';
+  while (i < html.length) {
+    const ch = html[i]!;
+    if (quote !== null) {
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '>') {
+      return { end: i + 1, name, closing, selfClosing: !closing && lastSignificant === '/' };
+    } else if (ch !== ' ' && ch !== '\t' && ch !== '\n' && ch !== '\r') {
+      lastSignificant = ch;
+    }
+    i += 1;
+  }
+  return null;
+}
+
+function isNameChar(ch: string): boolean {
+  return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch === ':' || ch === '-' || ch === '_';
+}
+
+/** Index just past the matching `</name …>`, or -1 when the element is never closed. */
+function findCloseTag(lower: string, from: number, name: string): number {
+  const needle = `</${name}`;
+  let at = lower.indexOf(needle, from);
+  while (at !== -1) {
+    const after = lower[at + needle.length];
+    if (after === '>' || after === '/' || after === ' ' || after === '\t' || after === '\n' || after === '\r') {
+      const close = lower.indexOf('>', at + needle.length);
+      return close === -1 ? -1 : close + 1;
+    }
+    at = lower.indexOf(needle, at + 1);
+  }
+  return -1;
 }
 
 const NAMED_ENTITIES: Record<string, string> = {
@@ -164,14 +391,30 @@ function utf8Bytes(text: string): number {
   return encoder === null ? text.length : encoder.encode(text).byteLength;
 }
 
-/** ~160 characters around the hit, with a leading/trailing ellipsis only when text was cut. */
+/** Up to `snippetChars` characters around the hit, with an ellipsis only when text was cut. */
 function snippetOf(text: string, hit: Hit): string {
-  const lead = 60;
-  const width = Math.max(SEARCH_BOUNDS.snippetChars, hit.length + lead);
+  const max = SEARCH_BOUNDS.snippetChars;
+  const lead = Math.min(60, Math.floor(max / 2));
   let start = Math.max(0, hit.index - lead);
-  const end = Math.min(text.length, start + width);
-  start = Math.max(0, end - width);
-  return `${start > 0 ? '…' : ''}${text.slice(start, end).trim()}${end < text.length ? '…' : ''}`;
+  let end = Math.min(text.length, start + max);
+  start = Math.max(0, end - max);
+
+  const left = start > 0;
+  let right = end < text.length;
+  // Ellipses count against the bound, so a snippet is never wider than snippetChars — even when the
+  // match itself is longer than the whole excerpt.
+  let budget = max - (left ? 1 : 0) - (right ? 1 : 0);
+  let body = text.slice(start, end);
+  if (body.length > budget) {
+    body = body.slice(0, budget);
+    if (!right) {
+      right = true;
+      budget = max - (left ? 1 : 0) - 1;
+      body = body.slice(0, Math.max(0, budget));
+    }
+  }
+  body = body.trim();
+  return `${left ? '…' : ''}${body}${right ? '…' : ''}`;
 }
 
 /**
@@ -204,7 +447,12 @@ export async function searchVersions(deps: Pick<Deps, 'store' | 'bodies'>, input
         break walk;
       }
       const html = await deps.bodies.get(bodyKey(meta.id, entry.version));
-      if (html === null) continue;
+      if (html === null) {
+        // A version with a missing body was still attempted, so it counts against the bound and is
+        // reported: `scanned.versions` must never under-report the walk.
+        versions += 1;
+        continue;
+      }
       const size = utf8Bytes(html);
       if (bytes + size > SEARCH_BOUNDS.maxBytes) {
         truncated = true;

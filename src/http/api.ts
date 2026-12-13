@@ -229,10 +229,11 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
         const limit = limitParam === null ? undefined : Number(limitParam);
         if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) return fail(400, 'invalid', 'limit must be a positive integer');
         const artifactId = url.searchParams.get('artifactId');
+        if (artifactId !== null && artifactId.trim().length === 0) return fail(400, 'invalid', 'artifactId must be a non-empty string');
         return json(await searchVersions(deps, {
           owner: principal.id,
           query: url.searchParams.get('q') ?? url.searchParams.get('query') ?? '',
-          ...(artifactId ? { artifactId } : {}),
+          ...(artifactId === null ? {} : { artifactId }),
           ...(mode === null ? {} : { mode: mode as SearchMode }),
           ...(limit === undefined ? {} : { limit }),
         }));
