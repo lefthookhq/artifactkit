@@ -242,6 +242,32 @@ GET /api/artifacts/art_…/events?after=812&wait=25
 value), and comments. Memory, filesystem and Postgres adapters; Postgres is the only one safe across
 processes. See [`docs/activity.md`](docs/activity.md).
 
+## Search across versions
+
+The current version is what a link shows, but the text you want is often in one that is no longer
+current — the pricing paragraph you deleted, the date you changed. Search reads every version you own:
+
+```
+GET /api/artifacts/search?q=refund%20window
+→ { "matches": [ { "artifactId": "art_…", "title": "Q1 plan", "version": 2,
+                   "createdAt": "2026-02-03T11:04:00.000Z",
+                   "snippet": "…customers get a 30-day refund window; after that…" } ],
+    "scanned": { "artifacts": 4, "versions": 11, "truncated": false } }
+```
+
+The same call is the `artifact_search` MCP tool (`{ query, artifactId?, mode?, limit? }`). Text mode is
+the default: split the query on whitespace, and a version matches when every term appears in it,
+case-insensitively. One result per matching version — the question is "which versions have this", not
+"how many times". The snippet is the page reduced to readable text (no tags, no `script` or `style`
+contents, entities decoded), about 160 characters around the first match.
+
+`mode: "regex"` is an explicit opt-in for a case-insensitive pattern of at most 200 characters; a
+pathological pattern can be slow, so the walk is capped. Bounds are the same in both modes and in both
+surfaces — 50 artifacts, 200 versions, 4 MB of HTML, 50 matches — and `scanned.truncated` is true
+whenever a bound, not the store, ended the results. Narrow with `artifactId` (it must be yours: an
+unknown id is `not_found`, another owner's is `forbidden`). No ranking, no index, no embeddings: an
+embedding needs an API key, and this kernel runs with no account and no secrets.
+
 ## Webhooks
 
 Subscribe to events and get a signed POST per delivery — or point the same subscription at Svix and
@@ -260,7 +286,8 @@ failures. Delivery is a port: `createInProcessSender()` by default,
 
 ## Three surfaces
 
-- **MCP** — seven tools, mountable in any MCP server (below).
+- **MCP** — twenty tools, mountable in any MCP server (below). A connection with `artifacts:read`
+  can list, open and search artifacts your account can access.
 - **REST** — the same use cases behind `/api/artifacts`, documented by an OpenAPI 3.1 document at
   `/openapi.json` and rendered with Scalar at `/docs`. `npm run openapi` writes `docs/openapi.json`.
 - **CLI** — `npx --package=@artifactkitdev/core artifactkit publish ./q1.html --title "Q1 plan"`, plus `update`, `list`, `get`,

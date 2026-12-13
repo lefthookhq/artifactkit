@@ -18,6 +18,7 @@ import {
   type Deps,
 } from '../application/artifacts.ts';
 import { createStateService } from '../application/state.ts';
+import { searchVersions } from '../application/search.ts';
 import { mintUploadTicket } from '../application/upload.ts';
 import { withDefaultActivity } from '../application/events.ts';
 import { createCapabilityService } from '../application/capabilities/service.ts';
@@ -185,6 +186,28 @@ const SPECS: readonly ToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: { limit: { type: 'number', description: 'Default 20, max 100' } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'artifact_search',
+    title: 'Search artifact versions',
+    description:
+      'Search the text of every version you own, including versions that are no longer current. ' +
+      'Every whitespace-separated term must appear, case-insensitively; one result per matching version, ' +
+      'with a plain-text snippet. Pass artifactId to search one artifact, or mode "regex" to use a regular ' +
+      'expression of at most 200 characters. Bounded: at most 50 artifacts, 200 versions, 4 MB of HTML ' +
+      'and 50 matches per call, and a truncated flag says a bound stopped the walk.',
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      required: ['query'],
+      properties: {
+        query: { type: 'string', description: 'Text to find. In regex mode, a pattern of at most 200 characters' },
+        artifactId: { type: 'string', description: 'Search one artifact instead of everything you own' },
+        mode: { type: 'string', enum: ['text', 'regex'], description: 'Defaults to text' },
+        limit: { type: 'number', description: 'Matches to return, default 50, max 50' },
+      },
       additionalProperties: false,
     },
   },
@@ -458,6 +481,15 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
       case 'artifact_list': {
         const limit = Math.min(Math.max(typeof args.limit === 'number' ? args.limit : 20, 1), 100);
         return { artifacts: (await listArtifacts(deps, principal.id, limit)).map(view) };
+      }
+      case 'artifact_search': {
+        return searchVersions(deps, {
+          owner: principal.id,
+          query: str(args, 'query'),
+          ...(typeof args.artifactId === 'string' ? { artifactId: args.artifactId } : {}),
+          ...(args.mode === 'text' || args.mode === 'regex' ? { mode: args.mode } : {}),
+          ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
+        });
       }
       case 'artifact_comments':
         return getReviewComments(deps, str(args, 'id'), principal.id, integer(args, 'offset', 0) ?? 0,
