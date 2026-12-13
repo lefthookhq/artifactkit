@@ -258,24 +258,22 @@ GET /api/artifacts/search?q=March
 That is the demo's own call: `npm run demo` publishes v1, changes “March” to “April” in v2, and then
 finds the old text in v1.
 
-The same call is the `artifact_search` MCP tool (`{ query, artifactId?, mode?, limit? }`). Text mode is
-the default: split the query on whitespace, and a version matches when every term appears in it,
+The same call is the `artifact_search` MCP tool (`{ query, artifactId?, limit? }`). Text search is
+linear and exact: split the query on whitespace, and a version matches when every term appears in it,
 case-insensitively. One result per matching version — the question is "which versions have this", not
 "how many times". The snippet is the page reduced to readable text (no tags, no `script` or `style`
 contents, entities decoded but angle brackets kept escaped), at most 160 characters around the first
-match. One result per matching version; results are grouped per artifact, and versions are newest
-first within each artifact.
+match. Results are grouped per artifact, and versions are newest first within each artifact.
 
-`mode: "regex"` is an explicit opt-in for a case-insensitive pattern of at most 200 characters. The
-reduced text is matched in 4 KB windows, so a pathological pattern can only burn one window rather
-than the whole document — which is why the windows are small. Backreferences (`\1`, `\k<name>`),
-patterns that match empty text (`.*`, `a*`, `^`, `$`), and nested repetitions like `(a+)+` are
-refused with `invalid`, because each is a way to scan the whole corpus or backtrack exponentially.
-Bounds are the same in both modes and in both surfaces — 50 artifacts, 200 versions, 4 MB of HTML,
-50 matches — and `scanned.truncated` is true whenever a bound, not the store, ended the results.
-Narrow with `artifactId` (it must be yours: an unknown id is `not_found`, another owner's is
-`forbidden`). No ranking, no index, no embeddings: an embedding needs an API key, and this kernel
-runs with no account and no secrets.
+There is no regex mode: a user-supplied pattern cannot be bounded in V8, so a request that still sends
+`mode` other than `"text"` is refused with `invalid` rather than silently downgraded. A host that wants
+fancier matching brings its own search adapter — a `SearchIndex` port is the next addition.
+
+Bounds are the same in both surfaces — 50 artifacts, 200 versions, 4 MB of HTML, 50 matches — and
+`scanned.truncated` is true whenever a bound, not the store, ended the results. Narrow with
+`artifactId` (it must be yours: an unknown id is `not_found`, another owner's is `forbidden`). No
+ranking, no index, no embeddings: an embedding needs an API key, and this kernel runs with no account
+and no secrets.
 
 ## Webhooks
 

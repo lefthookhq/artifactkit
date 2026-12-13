@@ -1,7 +1,7 @@
 /**
  * Version search: the public-contract addition a Product Hunt commenter asked for — find the text you
- * wrote in a version that is no longer current. Loose text by default, regex on request, every bound
- * enforced, and a snippet that is text a person could read.
+ * wrote in a version that is no longer current. Text is the whole contract, every bound is enforced,
+ * and a snippet is text a person could read.
  */
 
 import { test } from 'node:test';
@@ -10,7 +10,7 @@ import { createArtifactTools } from '../src/mcp/tools.ts';
 import { createApiHandler } from '../src/http/api.ts';
 import { createHttpToolGateway } from '../src/adapters/mcp/http-gateway.ts';
 import { createMemoryAdapter } from '../src/adapters/memory/index.ts';
-import { searchVersions, reduceHtml, SEARCH_BOUNDS, type SearchResult } from '../src/application/search.ts';
+import { searchVersions, reduceHtml, SEARCH_BOUNDS, REGEX_UNSUPPORTED, type SearchResult } from '../src/application/search.ts';
 import { anonymousAuth } from '../src/mcp/auth.ts';
 import { fakeMcp, type FakeTool } from './fake-mcp.ts';
 import { memoryHarness } from './helpers.ts';
@@ -94,26 +94,6 @@ test('an empty, oversized or unknown-artifact query is a clear error', async () 
   await assert.rejects(
     searchVersions(harness.deps, { owner: 'sean', query: 'x', artifactId: 'art_0000000000000000' }),
     (error: { code: string }) => error.code === 'not_found',
-  );
-  await assert.rejects(searchVersions(harness.deps, { owner: 'sean', query: 'x', mode: 'fuzzy' as never }), /mode is "text" or "regex"/);
-});
-
-test('regex is opt-in, matches case-insensitively, and an invalid pattern names the fix', async () => {
-  const harness = await memoryHarness();
-  const { publishArtifact } = await import('../src/application/artifacts.ts');
-  await publishArtifact(harness.deps, { title: 'Notes', html: page('<p>Release 2026-03-14 shipped</p>'), owner: 'sean' });
-
-  const dated = await searchVersions(harness.deps, { owner: 'sean', query: 'release \\d{4}-\\d{2}-\\d{2}', mode: 'regex' });
-  assert.equal(dated.matches.length, 1);
-  assert.match(dated.matches[0]!.snippet, /Release 2026-03-14/);
-
-  // Text mode treats the same string literally; it is not a pattern.
-  const literal = await searchVersions(harness.deps, { owner: 'sean', query: 'release \\d{4}', mode: 'text' });
-  assert.deepEqual(literal.matches, []);
-
-  await assert.rejects(
-    searchVersions(harness.deps, { owner: 'sean', query: 'release (', mode: 'regex' }),
-    /does not compile as a regular expression.*text/s,
   );
 });
 
@@ -307,12 +287,9 @@ test('REST search returns the same shape as the tool', async () => {
   assert.equal(one.matches.length, 1, 'limit stopped the walk');
   assert.equal(one.scanned.truncated, true);
 
-  const regex = await call('GET', '/api/artifacts/search?q=final%20pri.*&mode=regex');
-  assert.equal(((await regex.json()) as SearchResult).matches.length, 1);
-
-  const invalid = await call('GET', '/api/artifacts/search?q=final%20(&mode=regex');
-  assert.equal(invalid.status, 400);
-  assert.match(((await invalid.json()) as { message: string }).message, /does not compile/);
+  const refused = await call('GET', '/api/artifacts/search?q=final&mode=regex');
+  assert.equal(refused.status, 400, 'regex mode is refused, not silently downgraded');
+  assert.match(((await refused.json()) as { message: string }).message, /Regex search is not available/);
 
   const empty = await call('GET', '/api/artifacts/search?q=');
   assert.equal(empty.status, 400);
@@ -359,9 +336,9 @@ test('reducer: a quoted >, an unclosed svg/noscript, and escaped markup never re
   assert.ok(elapsed < 250, `64 KB of '<' took ${elapsed.toFixed(0)} ms; the reducer is not linear`);
 });
 
-test('a snippet is never wider than snippetChars, even when the match is the whole page', async () => {
+test('a snippet is never wider than snippetChars, even when the match is longer than the excerpt', async () => {
   const adapter = createMemoryAdapter();
-  const body = page('<p>' + 'word '.repeat(600_000) + '</p>');
+  const body = page('<p>' + 'a'.repeat(400) + '</p>');
   await adapter.store.put({
     id: 'art_5555555555555555' as never,
     title: 'Big',
@@ -375,45 +352,17 @@ test('a snippet is never wider than snippetChars, even when the match is the who
   });
   await adapter.bodies.put('art_5555555555555555/1', body);
 
-  // `word( word)+` matches the whole 2.9 MB run in one go — a single repetition, so it is allowed.
+  // A 200-character query (the maximum) is one term and matches a 200-character run: the match is
+  // longer than the excerpt, so it must be cut with an ellipsis, not copied whole.
   const result = await searchVersions(
     { store: adapter.store, bodies: adapter.bodies },
-    { owner: 'sean', query: 'word( word)+', mode: 'regex' },
+    { owner: 'sean', query: 'a'.repeat(200) },
   );
   assert.equal(result.matches.length, 1);
   assert.ok(
     result.matches[0]!.snippet.length <= SEARCH_BOUNDS.snippetChars,
     `snippet is ${result.matches[0]!.snippet.length} chars, bound is ${SEARCH_BOUNDS.snippetChars}`,
   );
-  assert.ok(JSON.stringify(result).length < 10_000, 'the response is not a multi-megabyte dump');
-});
-
-test('regex mode refuses empty-matching, backreferences and nested repetition', async () => {
-  const harness = await memoryHarness();
-  const { publishArtifact } = await import('../src/application/artifacts.ts');
-  await publishArtifact(harness.deps, { title: 'A', html: page('<p>one</p>'), owner: 'sean' });
-  await publishArtifact(harness.deps, { title: 'B', html: page('<p>two</p>'), owner: 'sean' });
-
-  for (const pattern of ['(?:)', 'a*', '.*', '^', '$']) {
-    await assert.rejects(
-      searchVersions(harness.deps, { owner: 'sean', query: pattern, mode: 'regex' }),
-      (error: { code: string; message: string }) => error.code === 'invalid' && /matches empty text/.test(error.message),
-      `${pattern} matches every version and must be refused`,
-    );
-  }
-
-  await assert.rejects(
-    searchVersions(harness.deps, { owner: 'sean', query: '(a)\\1', mode: 'regex' }),
-    (error: { code: string; message: string }) => error.code === 'invalid' && /Backreferences/.test(error.message),
-  );
-
-  // Catastrophic backtracking: refused before it runs, so the 26-char repro is instant instead of ~600 ms.
-  const started = performance.now();
-  await assert.rejects(
-    searchVersions(harness.deps, { owner: 'sean', query: '(a+)+$', mode: 'regex' }),
-    (error: { code: string; message: string }) => error.code === 'invalid' && /nests a repetition/.test(error.message),
-  );
-  assert.ok(performance.now() - started < 100, 'a pathological pattern is refused, not executed');
 });
 
 test('a version with a missing body still counts against the version bound', async () => {
@@ -483,11 +432,13 @@ test('MCP and REST agree on invalid search arguments', async () => {
     return (await response.json()) as { error: string; message: string };
   };
 
-  // Unknown mode: both refuse with the same message instead of MCP silently falling back to text.
-  const mcpMode = await mcpError({ query: 'alpha', mode: 'fuzzy' });
-  const restMode = await restError('q=alpha&mode=fuzzy');
+  // Regex mode is gone: both surfaces refuse it with the same message instead of silently searching text.
+  const mcpMode = await mcpError({ query: 'alpha', mode: 'regex' });
+  const restMode = await restError('q=alpha&mode=regex');
   assert.equal(mcpMode.error, 'invalid');
   assert.equal(restMode.error, 'invalid');
+  assert.equal(mcpMode.message, REGEX_UNSUPPORTED, 'MCP names the reason');
+  assert.equal(restMode.message, REGEX_UNSUPPORTED, 'REST names the reason');
   assert.equal(mcpMode.message, restMode.message, 'mode error messages agree');
 
   // Empty artifactId: REST used to drop it and widen the walk to every artifact.

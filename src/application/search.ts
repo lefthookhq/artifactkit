@@ -3,9 +3,8 @@
  *
  * Metadata listings are small; bodies are not. So this walks the store lazily, newest version first,
  * reduces each page to the text a reader actually sees, and stops the moment a bound is reached. It
- * never ranks: a version matches when every term appears in it, and that is the whole contract. Regex
- * is an explicit opt-in for people who want it, with the pattern length capped — a pathological
- * pattern can still be slow, which is why the bytes scanned are capped too.
+ * never ranks: a version matches when every term appears in it, and that is the whole contract. Text
+ * matching is linear and exact; a host that wants fancier matching can plug in its own SearchIndex.
  *
  * No embeddings: vector search needs an API key, and a stranger must be able to clone this kernel and
  * run a real example with no account and no secrets.
@@ -17,7 +16,7 @@ import type { Deps } from './artifacts.ts';
 
 /** Every bound a search may not cross; `truncated` says when one stopped the walk. */
 export const SEARCH_BOUNDS = {
-  /** Characters of query, in either mode (a regex is a query too). */
+  /** Characters of query. */
   maxQueryChars: 200,
   maxArtifacts: 50,
   maxVersions: 200,
@@ -28,15 +27,20 @@ export const SEARCH_BOUNDS = {
   snippetChars: 160,
 } as const;
 
-export type SearchMode = 'text' | 'regex';
+/**
+ * Regex mode is deliberately not part of the kernel. A user-supplied pattern cannot be bounded in
+ * V8: catastrophic backtracking is a property of the pattern, not the input, so neither a pattern
+ * heuristic nor a window makes it safe. Hosts that want fancier matching bring their own adapter.
+ */
+export const REGEX_UNSUPPORTED =
+  'Regex search is not available: a user-supplied pattern cannot be bounded in this runtime. ' +
+  'Search for the text itself, or bring your own search adapter.';
 
 export interface SearchInput {
   readonly owner: string;
   readonly query: string;
   /** Narrow the walk to one artifact. Another owner's id is refused, an unknown one is not found. */
   readonly artifactId?: string;
-  /** `text` (default): every whitespace-separated term must appear, case-insensitively. */
-  readonly mode?: SearchMode;
   /** Matches to return, 1..50 (default 50). A smaller value stops the walk and reports `truncated`. */
   readonly limit?: number;
 }
@@ -88,131 +92,6 @@ function textMatcher(query: string): Matcher {
         }
       }
       return first === -1 ? null : { index: first, length };
-    },
-  };
-}
-
-/**
- * Reduced text is matched in windows this size. A pathological pattern can still burn a window, but
- * the window is bounded, so its cost no longer grows with the document.
- */
-const REGEX_CHUNK = 4096;
-
-/** `\1` and `\k<name>` make a pattern's cost depend on the input rather than on its own length. */
-function hasBackreference(pattern: string): boolean {
-  for (let i = 0; i < pattern.length; i += 1) {
-    if (pattern[i] !== '\\') continue;
-    const next = pattern[i + 1];
-    if (next === undefined) break;
-    if (next >= '1' && next <= '9') return true;
-    if (next === 'k' && pattern[i + 2] === '<') return true;
-    i += 1; // the escaped character is not itself a backslash
-  }
-  return false;
-}
-
-/**
- * The shape that backtracks exponentially is a repetition inside another repetition: `(a+)+`,
- * `(\w*)*`, `(a{1,}){1,}`. A single repetition is fine, so only a quantified group whose body
- * already repeats is refused.
- */
-function hasNestedQuantifier(pattern: string): boolean {
-  const repeats: boolean[] = [];
-  let escaped = false;
-  let inClass = false;
-  for (let i = 0; i < pattern.length; i += 1) {
-    const ch = pattern[i]!;
-    if (escaped) { escaped = false; continue; }
-    if (ch === '\\') { escaped = true; continue; }
-    if (inClass) { if (ch === ']') inClass = false; continue; }
-    if (ch === '[') { inClass = true; continue; }
-    if (ch === '(') {
-      repeats.push(false);
-      // Skip a group header (`?:`, `?=`, `?!`, `?<=`, `?<!`, `?<name>`) so its punctuation is
-      // never mistaken for a quantifier.
-      if (pattern[i + 1] === '?') {
-        const at = i + 2;
-        const kind = pattern[at];
-        if (kind === ':' || kind === '=' || kind === '!') i = at;
-        else if (kind === '<') {
-          if (pattern[at + 1] === '=' || pattern[at + 1] === '!') i = at + 1;
-          else {
-            const close = pattern.indexOf('>', at + 1);
-            if (close !== -1) i = close;
-          }
-        }
-      }
-      continue;
-    }
-    if (ch === ')') {
-      const bodyRepeats = repeats.pop() ?? false;
-      const quantifier = pattern[i + 1];
-      // `?` is optional, not repetition, so `(a+)?` is allowed; `*`, `+` and `{` repeat.
-      const quantified = quantifier === '*' || quantifier === '+' || quantifier === '{';
-      if (bodyRepeats && quantified) return true;
-      if (quantified) {
-        i += 1;
-        if (quantifier === '{') {
-          const close = pattern.indexOf('}', i);
-          if (close !== -1) i = close;
-        }
-        if (repeats.length > 0) repeats[repeats.length - 1] = true;
-      }
-      continue;
-    }
-    if (ch === '*' || ch === '+' || ch === '?' || ch === '{') {
-      if (repeats.length > 0) repeats[repeats.length - 1] = true;
-      if (ch === '{') {
-        const close = pattern.indexOf('}', i);
-        if (close !== -1) i = close;
-      }
-    }
-  }
-  return false;
-}
-
-/** Opt-in matcher. Compiled once, never stateful (`g` would carry `lastIndex` between versions). */
-function regexMatcher(query: string): Matcher {
-  if (hasBackreference(query)) {
-    throw invalid(
-      'Backreferences (\\1, \\k<name>) are not supported in regex mode: their cost depends on the input, ' +
-        'not the pattern. Use a literal, or leave mode as "text" (the default).',
-      { mode: 'regex' },
-    );
-  }
-  if (hasNestedQuantifier(query)) {
-    throw invalid(
-      'That pattern nests a repetition inside a repetition (like (a+)+), which can take exponential time. ' +
-        'Simplify it, or leave mode as "text" (the default).',
-      { mode: 'regex' },
-    );
-  }
-  let pattern: RegExp;
-  try {
-    pattern = new RegExp(query, 'i');
-  } catch (error) {
-    throw invalid(
-      `That pattern does not compile as a regular expression: ${error instanceof Error ? error.message : String(error)}. ` +
-        'Escape special characters, or leave mode as "text" (the default).',
-      { mode: 'regex' },
-    );
-  }
-  // A pattern that matches "" matches every version, which is a full-corpus dump, not a search.
-  if (pattern.test('')) {
-    throw invalid(
-      'That pattern matches empty text, so it would match every version. Match some actual text ' +
-        '(for example "March"), or leave mode as "text" (the default).',
-      { mode: 'regex' },
-    );
-  }
-  return {
-    find(text) {
-      for (let offset = 0; offset < text.length; offset += REGEX_CHUNK) {
-        const window = text.slice(offset, offset + REGEX_CHUNK);
-        const match = pattern.exec(window);
-        if (match !== null) return { index: offset + match.index, length: match[0].length };
-      }
-      return null;
     },
   };
 }
@@ -424,10 +303,8 @@ function snippetOf(text: string, hit: Hit): string {
  */
 export async function searchVersions(deps: Pick<Deps, 'store' | 'bodies'>, input: SearchInput): Promise<SearchResult> {
   const query = validateQuery(input.query);
-  const mode = input.mode ?? 'text';
-  if (mode !== 'text' && mode !== 'regex') throw invalid('mode is "text" or "regex"', { mode: input.mode });
   const limit = input.limit === undefined ? SEARCH_BOUNDS.maxMatches : validateLimit(input.limit);
-  const matcher = mode === 'regex' ? regexMatcher(query) : textMatcher(query);
+  const matcher = textMatcher(query);
 
   const candidates = await candidatesFor(deps, input);
   let truncated = candidates.truncated;

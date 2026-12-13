@@ -128,17 +128,14 @@ export function buildDocument(base: string): Record<string, unknown> {
           description:
             'Walks your artifacts and reads every version, newest version first within each artifact — matches are ' +
             'grouped per artifact, not globally sorted. Matches the readable text of each page; script, style, ' +
-            'template, noscript and svg contents are never searched. Text mode (the default) requires every ' +
-            'whitespace-separated term, case-insensitively. mode=regex treats the query as a case-insensitive ' +
-            'regular expression of at most 200 characters; backreferences, an empty-matching pattern and nested ' +
-            'repetitions like (a+)+ are refused, and text is matched in 4 KB windows so a pathological pattern is ' +
-            'bounded by the window, not the page. Bounded to 50 artifacts, 200 versions, 4 MB of HTML and 50 ' +
-            'matches; truncated says a bound stopped the walk. One result per matching version, with a plain-text ' +
-            'snippet of at most 160 characters. No ranking.',
+            'template, noscript and svg contents are never searched. Every whitespace-separated term must appear, ' +
+            'case-insensitively, and matching is linear and exact. Regex mode is not available: a user-supplied ' +
+            'pattern cannot be bounded in this runtime, so a non-"text" mode parameter is refused. Bounded to 50 ' +
+            'artifacts, 200 versions, 4 MB of HTML and 50 matches; truncated says a bound stopped the walk. One ' +
+            'result per matching version, with a plain-text snippet of at most 160 characters. No ranking.',
           parameters: [
-            { name: 'q', in: 'query', required: true, schema: { type: 'string', maxLength: 200 }, description: 'Text (or pattern) to find' },
+            { name: 'q', in: 'query', required: true, schema: { type: 'string', maxLength: 200 }, description: 'Text to find' },
             { name: 'artifactId', in: 'query', schema: { type: 'string' }, description: 'Search one artifact; it must be yours' },
-            { name: 'mode', in: 'query', schema: { type: 'string', enum: ['text', 'regex'], default: 'text' } },
             { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 50, default: 50 } },
           ],
           responses: {

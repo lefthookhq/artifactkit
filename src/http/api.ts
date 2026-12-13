@@ -35,7 +35,7 @@ import { applyEngagement, listInvites, sendInvite } from '../application/invites
 import { approveAccessRequest, denyAccessRequest } from '../application/access-requests.ts';
 import { listThreads, openThread, replyToThread, setThreadStatus } from '../application/comments.ts';
 import { createStateService } from '../application/state.ts';
-import { searchVersions, type SearchMode } from '../application/search.ts';
+import { searchVersions, REGEX_UNSUPPORTED } from '../application/search.ts';
 import { asArtifactId } from '../domain/artifact/artifact.ts';
 import { DEFAULT_LIMITS } from '../domain/policy/contract.ts';
 import { DomainError } from '../domain/errors.ts';
@@ -224,7 +224,8 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
       if (path === '/api/artifacts/search') {
         if (method !== 'GET') return fail(405, 'method_not_allowed', 'GET only');
         const mode = url.searchParams.get('mode');
-        if (mode !== null && mode !== 'text' && mode !== 'regex') return fail(400, 'invalid', 'mode is "text" or "regex"');
+        // Old clients may still send mode; a silent downgrade hides the regression, so refute it.
+        if (mode !== null && mode !== 'text') return fail(400, 'invalid', REGEX_UNSUPPORTED);
         const limitParam = url.searchParams.get('limit');
         const limit = limitParam === null ? undefined : Number(limitParam);
         if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) return fail(400, 'invalid', 'limit must be a positive integer');
@@ -234,7 +235,6 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
           owner: principal.id,
           query: url.searchParams.get('q') ?? url.searchParams.get('query') ?? '',
           ...(artifactId === null ? {} : { artifactId }),
-          ...(mode === null ? {} : { mode: mode as SearchMode }),
           ...(limit === undefined ? {} : { limit }),
         }));
       }

@@ -18,7 +18,7 @@ import {
   type Deps,
 } from '../application/artifacts.ts';
 import { createStateService } from '../application/state.ts';
-import { searchVersions } from '../application/search.ts';
+import { searchVersions, REGEX_UNSUPPORTED } from '../application/search.ts';
 import { mintUploadTicket } from '../application/upload.ts';
 import { withDefaultActivity } from '../application/events.ts';
 import { createCapabilityService } from '../application/capabilities/service.ts';
@@ -195,17 +195,16 @@ const SPECS: readonly ToolSpec[] = [
     description:
       'Search the text of every version you own, including versions that are no longer current. ' +
       'Every whitespace-separated term must appear, case-insensitively; one result per matching version, ' +
-      'with a plain-text snippet. Pass artifactId to search one artifact, or mode "regex" to use a regular ' +
-      'expression of at most 200 characters. Bounded: at most 50 artifacts, 200 versions, 4 MB of HTML ' +
+      'with a plain-text snippet. Pass artifactId to search one artifact. Matching is linear and exact ' +
+      'text search; regex is not available. Bounded: at most 50 artifacts, 200 versions, 4 MB of HTML ' +
       'and 50 matches per call, and a truncated flag says a bound stopped the walk.',
     annotations: { readOnlyHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
       required: ['query'],
       properties: {
-        query: { type: 'string', description: 'Text to find. In regex mode, a pattern of at most 200 characters' },
+        query: { type: 'string', description: 'Text to find; every whitespace-separated term must appear' },
         artifactId: { type: 'string', description: 'Search one artifact instead of everything you own' },
-        mode: { type: 'string', enum: ['text', 'regex'], description: 'Defaults to text' },
         limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Matches to return, default 50, max 50' },
       },
       additionalProperties: false,
@@ -490,15 +489,15 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
           }
           artifactId = args.artifactId;
         }
-        const mode = args.mode;
-        if (mode !== undefined && mode !== 'text' && mode !== 'regex') {
-          throw new DomainError('invalid', 'mode is "text" or "regex"');
+        // `mode` is no longer in the schema, but old clients may still send it. Refuse rather than
+        // silently downgrade: a silent downgrade is exactly how the last surface divergence happened.
+        if (args.mode !== undefined && args.mode !== 'text') {
+          throw new DomainError('invalid', REGEX_UNSUPPORTED);
         }
         return searchVersions(deps, {
           owner: principal.id,
           query: str(args, 'query'),
           ...(artifactId === undefined ? {} : { artifactId }),
-          ...(mode === undefined ? {} : { mode }),
           ...(args.limit === undefined ? {} : { limit: integer(args, 'limit', 1) as number }),
         });
       }
