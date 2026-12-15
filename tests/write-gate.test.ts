@@ -423,3 +423,26 @@ test('an anonymous share-link visitor cannot learn the pause state through the p
     assert.deepEqual(sw.calls, []);
   }
 });
+
+test('an anonymous share-link visitor cannot learn the pause state through the data routes', async () => {
+  const h = await memoryHarness();
+  const sw = switchable({ open: true });
+  const deps = { ...h.deps, writeGate: sw.gate };
+  const api = createApiHandler({ deps, auth: bearerAuth({ tok_alex: 'alex' }), baseUrl: BASE });
+  const { meta } = await publishArtifact(deps, { title: 'T', html: PAGE, owner: 'alex', capabilities: { db: {} } });
+  const shared = await api(new Request(`${BASE}/api/artifacts/${meta.id}/share`, { method: 'POST', headers: { authorization: 'Bearer tok_alex', 'content-type': 'application/json' }, body: '{}' }));
+  const token = ((await shared.json()) as { shareUrl: string }).shareUrl.split('/s/')[1]!;
+  const visit = (method: string, path: string, body?: unknown) => api(new Request(`${BASE}/api/artifacts/${meta.id}${path}`, {
+    method, headers: { 'x-artifactkit-share': token, 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  }));
+  const calls: [string, string, unknown][] = [['PUT', '/data/notes/n1', { data: {} }], ['PATCH', '/data/notes/n1', { data: {} }], ['DELETE', '/data/notes/n1', undefined], ['POST', '/data', { ops: [] }], ['POST', '/cap/db', { op: 'set', args: { path: 'notes/n1', data: {} } }]];
+  const open = await Promise.all(calls.map(([m, p, b]) => visit(m, p, b)));
+  sw.set(PAUSED);
+  sw.calls.length = 0;
+  for (const [i, [m, p, b]] of calls.entries()) {
+    const closed = await visit(m, p, b);
+    assert.equal(closed.status, open[i]!.status, `${m} ${p}`);
+    assert.notEqual(closed.status, 503);
+  }
+  assert.deepEqual(sw.calls, []);
+});

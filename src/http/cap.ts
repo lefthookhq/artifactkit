@@ -174,13 +174,18 @@ export function createCapabilityRoutes(options: CapRoutesOptions) {
         const asLevel = asLevelOf(request);
         const ctx = await service.context({ artifactId, principal: who.principal, viaLink: who.viaLink, ...(asLevel ? { asLevel } : {}) });
         const actor = dbActorOf(ctx);
+        // An anonymous share-link visitor is refused by the db itself; that refusal comes first, so the gate
+        // never tells an unauthenticated caller about the pause.
+        const gateDataWrite = async () => {
+          if (ctx.principal !== null) await assertWritesOpen(deps, 'data_write', ctx.principal.id);
+        };
         const docPath = data[2] ? decodeURIComponent(data[2]) : '';
         const params = new URL(request.url).searchParams;
         const ifVersion = (value: unknown): number | null | undefined => (value === undefined ? undefined : value === null ? null : Number(value));
 
         if (!docPath) {
           if (method !== 'POST') return fail(405, 'method_not_allowed', 'POST { ops: [...] } to batch; use /data/{path} for one document');
-          await assertWritesOpen(deps, 'data_write', ctx.principal?.id);
+          await gateDataWrite();
           const body = await readBody(request);
           if (!Array.isArray(body.ops)) throw invalid('ops is an array of { op: set|update|delete, path, data?, ifVersion? }');
           return json(
@@ -214,14 +219,14 @@ export function createCapabilityRoutes(options: CapRoutesOptions) {
           return read.exists ? json(read) : fail(404, 'not_found', 'No such document', { path: docPath });
         }
         if (method === 'PUT' || method === 'PATCH') {
-          await assertWritesOpen(deps, 'data_write', ctx.principal?.id);
+          await gateDataWrite();
           const body = await readBody(request);
           const v = ifVersion(body.ifVersion);
           const options = v === undefined ? {} : { ifVersion: v };
           return json(method === 'PUT' ? await db.set(actor, docPath, body.data, options) : await db.update(actor, docPath, body.data, options), 200);
         }
         if (method === 'DELETE') {
-          await assertWritesOpen(deps, 'data_write', ctx.principal?.id);
+          await gateDataWrite();
           const v = params.get('ifVersion');
           return json(await db.delete(actor, docPath, v === null ? {} : { ifVersion: Number(v) }));
         }
