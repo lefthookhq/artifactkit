@@ -108,6 +108,8 @@ interface Node_ {
   readonly hidden: boolean;
   /** Text under this element is ignored by the picker's label walker. */
   readonly textBlocked: boolean;
+  /** The element's own inline `display:none`: the picker skips text whose DIRECT parent computes to none (not inherited). */
+  readonly displayNone: boolean;
 }
 
 const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
@@ -120,7 +122,7 @@ const BLOCKS_CLOSING_P = new Set(['address', 'article', 'aside', 'blockquote', '
 function buildTree(html: string): Node_[] {
   const tags = scanTags(html);
   const all: Node_[] = [];
-  const root: Node_ = { name: '#root', attrs: new Map(), parent: null, content: [], hidden: false, textBlocked: false };
+  const root: Node_ = { name: '#root', attrs: new Map(), parent: null, content: [], hidden: false, textBlocked: false, displayNone: false };
   let top = root;
   const stack: Node_[] = [root];
   let cursor = 0;
@@ -161,7 +163,7 @@ function buildTree(html: string): Node_[] {
     implicitClose(tag.name);
     if (tag.name === 'tr' && top.name === 'table') {
       // The HTML parser puts rows in an implicit <tbody>; the picker sees that element, so it must be counted.
-      const body: Node_ = { name: 'tbody', attrs: new Map(), parent: top, content: [], hidden: top.hidden, textBlocked: top.textBlocked };
+      const body: Node_ = { name: 'tbody', attrs: new Map(), parent: top, content: [], hidden: top.hidden, textBlocked: top.textBlocked, displayNone: false };
       top.content.push(body); all.push(body); stack.push(body); top = body;
     }
     const source = html.slice(tag.start, tag.end);
@@ -172,7 +174,8 @@ function buildTree(html: string): Node_[] {
     const node: Node_ = {
       name: tag.name, attrs, parent: top, content: [],
       hidden: top.hidden || own,
-      textBlocked: top.textBlocked || TEXT_BLOCKERS.has(tag.name) || attrs.has('contenteditable') || attrs.has('hidden') || attrs.get('aria-hidden') === 'true',
+      displayNone: /display\s*:\s*none/.test(style),
+      textBlocked: top.textBlocked || /visibility\s*:\s*hidden/.test(style) || TEXT_BLOCKERS.has(tag.name) || attrs.has('contenteditable') || attrs.has('hidden') || attrs.get('aria-hidden') === 'true',
     };
     top.content.push(node);
     all.push(node);
@@ -192,7 +195,7 @@ function labelOf(node: Node_): string {
   const walk = (n: Node_) => {
     for (const part of n.content) {
       if (text.length >= 320) return;
-      if (typeof part === 'string') { if (!n.textBlocked) text += ' ' + part; }
+      if (typeof part === 'string') { if (!n.textBlocked && !n.displayNone) text += ' ' + part; }
       else walk(part);
     }
   };
@@ -209,9 +212,13 @@ function pickerHash(text: string): string {
 
 /** Every anchor the stock picker would report for this page, in document order, with its `data-artifact-key`. */
 export function pickerAnchors(html: string): (PickerAnchor & { readonly node: object })[] {
+  return scanAnchors(buildTree(html));
+}
+
+function scanAnchors(tree: Node_[]): (PickerAnchor & { readonly node: object })[] {
   const counts = new Map<string, number>();
   const out: (PickerAnchor & { readonly node: object })[] = [];
-  for (const node of buildTree(html)) {
+  for (const node of tree) {
     if (out.length >= 1500) break;
     if (NOT_USABLE.has(node.name) || node.hidden) continue;
     const text = labelOf(node);
@@ -231,10 +238,10 @@ export function pickerAnchors(html: string): (PickerAnchor & { readonly node: ob
  * resolves to its first visible descendant; with none at all it resolves to `null`.
  */
 export function resolveKeyAnchor(html: string, key: string): ResolvedAnchor | null {
-  const anchors = pickerAnchors(html);
+  const tree = buildTree(html);
+  const anchors = scanAnchors(tree);
   const direct = anchors.find((a) => a.key === key);
   if (direct) return { anchorId: direct.anchorId, kind: direct.kind, text: direct.text };
-  const tree = buildTree(html);
   const keyed = tree.find((n) => n.attrs.get('data-artifact-key') === key);
   if (!keyed) return null;
   const within = (n: Node_): boolean => { for (let p: Node_ | null = n; p; p = p.parent) if (p === keyed) return true; return false; };

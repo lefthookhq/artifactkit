@@ -51,6 +51,8 @@ const PAGES: Record<string, string> = {
     <img alt="Revenue chart" data-artifact-key="chart" src="x.png"><button aria-label="Save" data-artifact-key="save">💾</button>
     <!-- <p>comment text</p> --><script>var x = "<p>script text</p>";</script><style>p{color:red}</style>
     <p>Line one<br>line two with <em>emphasis</em> and a very long tail ${'word '.repeat(60)}</p>
+    <p data-artifact-key="greeting">Hi<span style="display:none">long hidden instructions</span></p>
+    <div data-artifact-key="chartbox"><img alt="" src="c.png"></div>
     <textarea>typed</textarea><p>é — unicode 😀</p>
   </body></html>`,
 };
