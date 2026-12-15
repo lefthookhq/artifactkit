@@ -1,0 +1,395 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
+import { COMMENT_PICKER_SCRIPT } from '../src/browser/comment-picker.ts';
+import { MAX_ANCHORS, isPickerMessage, isTrackList } from '../src/browser/comment-protocol.ts';
+import { createCommentHost } from '../src/browser/comment-host.ts';
+import { mountCommentViewer, type CommentViewerOptions, type CommentViewerState } from '../src/browser/comment-viewer.ts';
+import { COMMENT_VIEWER_CSS } from '../src/browser/comment-styles.ts';
+import type { CommentClient } from '../src/browser/comment-client.ts';
+import type { AnchorRect } from '../src/browser/comment-protocol.ts';
+import type { ThreadView } from '../src/application/comments.ts';
+import type { ThreadId } from '../src/domain/comment/thread.ts';
+
+const wait = (ms = 60) => new Promise(resolve => setTimeout(resolve, ms));
+const wire = (type: string, extra = {}) => ({ channel: 'artifactkit.comments', v: 1, session: 'test-session', type, ...extra });
+const rect = (x: number, y: number, width = 100, height = 20): AnchorRect => ({ x, y, width, height });
+
+// ── protocol ──────────────────────────────────────────────────────────────────
+
+test('anchor-rects messages are bounded: ids, count, number range and shape', () => {
+  const ok = { 'p:abc:1': rect(1, 2, 3, 4) };
+  assert.equal(isPickerMessage(wire('anchor-rects', { rects: ok })), true);
+  assert.equal(isPickerMessage(wire('anchor-rects', { rects: {} })), true);
+  const many = Object.fromEntries(Array.from({ length: MAX_ANCHORS + 1 }, (_, i) => [`p:h${i}:1`, rect(0, 0)]));
+  const full = Object.fromEntries(Array.from({ length: MAX_ANCHORS }, (_, i) => [`p:h${i}:1`, rect(0, 0)]));
+  assert.equal(isPickerMessage(wire('anchor-rects', { rects: full })), true);
+  for (const rects of [
+    many, [], null, 'x',
+    { 'no-colon': rect(0, 0) }, { ['p:' + 'x'.repeat(200)]: rect(0, 0) }, { 'P:abc:1': rect(0, 0) },
+    { 'p:a:1': rect(Infinity, 0) }, { 'p:a:1': rect(NaN, 0) }, { 'p:a:1': rect(100000, 0) }, { 'p:a:1': rect(0, -100000) },
+    { 'p:a:1': rect(0, 0, -1, 1) }, { 'p:a:1': rect(0, 0, 1, -1) }, { 'p:a:1': { x: 0, y: 0, width: 1 } }, { 'p:a:1': { x: '0', y: 0, width: 1, height: 1 } },
+  ]) assert.equal(isPickerMessage(wire('anchor-rects', { rects })), false, JSON.stringify(rects)?.slice(0, 60));
+  assert.equal(isPickerMessage(wire('anchor-rects', { rects: ok, session: '' })), false);
+  assert.equal(isPickerMessage({ ...wire('anchor-rects', { rects: ok }), v: 2 }), false);
+  // An own "__proto__" key (structured clone can produce one) is not an anchor id.
+  assert.equal(isPickerMessage(wire('anchor-rects', { rects: JSON.parse('{"__proto__":{"x":1,"y":1,"width":1,"height":1}}') })), false);
+});
+
+test('track lists are bounded arrays of anchor ids', () => {
+  assert.equal(isTrackList([]), true);
+  assert.equal(isTrackList(['p:a:1']), true);
+  assert.equal(isTrackList(Array(MAX_ANCHORS + 1).fill('p:a:1')), false);
+  for (const bad of ['p:a:1', [1], ['nocolon'], ['p:' + 'x'.repeat(200)], [{}], null]) assert.equal(isTrackList(bad), false);
+});
+
+// ── host ──────────────────────────────────────────────────────────────────────
+
+test('host sends track once per change, resends it after a reset, and forwards rects only for tracked ids', () => {
+  const sent: Record<string, unknown>[] = [], got: ReadonlyMap<string, AnchorRect>[] = [];
+  const frame = { postMessage: (message: Record<string, unknown>) => sent.push(message) } as unknown as Window;
+  const host = createCommentHost({ frame: () => frame, onRects: rects => got.push(rects) });
+  host.connect(); assert.deepEqual(sent.map(m => m.type), ['connect'], 'nothing tracked, nothing extra sent');
+  const session = sent[0]!.session;
+  const inbound = (source: unknown, nonce: unknown, rects: unknown) => ({ source, data: { ...wire('anchor-rects', { rects }), session: nonce } } as MessageEvent);
+  host.onMessage(inbound(frame, session, { 'p:a:1': rect(1, 1) })); assert.equal(got.length, 0, 'no tracking, no rects');
+  host.track(['p:a:1', 'p:a:1', 'p:b:1']); host.track(['p:a:1', 'p:b:1']);
+  assert.deepEqual(sent.filter(m => m.type === 'track').map(m => m.ids), [['p:a:1', 'p:b:1']], 'deduplicated and not repeated');
+  host.onMessage(inbound({}, session, { 'p:a:1': rect(1, 1) })); host.onMessage(inbound(frame, 'old', { 'p:a:1': rect(1, 1) })); assert.equal(got.length, 0);
+  host.onMessage(inbound(frame, session, { 'p:a:1': rect(1, 1), 'p:other:1': rect(2, 2) }));
+  assert.deepEqual([...got[0]!.keys()], ['p:a:1'], 'ids the host did not ask about are dropped');
+  host.reset(); assert.equal(got.at(-1)!.size, 0, 'a new document clears rects');
+  assert.deepEqual(sent.slice(-2).map(m => m.type), ['connect', 'track'], 'tracking is re-sent to the new document');
+  const next = sent.at(-1)!.session; assert.notEqual(next, session);
+  host.onMessage(inbound(frame, session, { 'p:a:1': rect(1, 1) })); assert.equal(got.length, 2, 'stale session ignored');
+  host.highlight('p:a:1'); host.highlight(null); host.highlight(null);
+  assert.deepEqual(sent.filter(m => m.type === 'highlight').map(m => m.id), ['p:a:1', null]);
+  host.track([]); assert.equal(sent.at(-1)!.type, 'track'); assert.deepEqual(sent.at(-1)!.ids, []);
+  const before = sent.length; host.destroy(); assert.deepEqual(sent.slice(before).map(m => m.type), ['mode'], 'nothing tracked: teardown adds nothing');
+});
+
+test('host teardown stops tracking and clears the highlight', () => {
+  const sent: Record<string, unknown>[] = [];
+  const frame = { postMessage: (message: Record<string, unknown>) => sent.push(message) } as unknown as Window;
+  const host = createCommentHost({ frame: () => frame }); host.connect();
+  host.track(['p:a:1']); host.highlight('p:a:1'); host.destroy();
+  assert.deepEqual(sent.slice(-3).map(m => m.type), ['mode', 'track', 'highlight']);
+  assert.deepEqual(sent.at(-2)!.ids, []); assert.equal(sent.at(-1)!.id, null);
+});
+
+// ── picker (the real script, in jsdom) ────────────────────────────────────────
+
+async function picker(html = '<!doctype html><html><body><h2>Launch plan</h2><p>Body copy</p><p>Footer note</p></body></html>') {
+  const dom = new JSDOM(html, { runScripts: 'outside-only', pretendToBeVisual: true });
+  const w = dom.window, messages: Record<string, unknown>[] = [];
+  const parent = { postMessage: (message: Record<string, unknown>) => messages.push(message) };
+  Object.defineProperty(w, 'parent', { value: parent });
+  const boxes = new Map<Element, { top: number; left: number; width: number; height: number }>();
+  const box = (el: Element) => boxes.get(el) ?? { top: 10, left: 10, width: 100, height: 30 };
+  w.Element.prototype.getBoundingClientRect = function (this: Element) { const b = box(this); return { ...b, right: b.left + b.width, bottom: b.top + b.height, x: b.left, y: b.top, toJSON() {} }; };
+  w.eval(COMMENT_PICKER_SCRIPT); w.document.dispatchEvent(new w.Event('DOMContentLoaded')); await wait();
+  const command = (type: string, extra = {}, source: unknown = parent) => w.dispatchEvent(new w.MessageEvent('message', { source: source as Window, data: { channel: 'artifactkit.comments.host', v: 1, session: 'test-session', type, ...extra } }));
+  command('connect');
+  const idOf = (el: Element) => { const inventory = messages.filter(m => m.type === 'anchors').at(-1)!.anchors as { id: string; kind: string; text: string }[]; return inventory.find(a => a.text === el.textContent!.trim() && a.kind === el.tagName.toLowerCase())!.id; };
+  const rects = () => messages.filter(m => m.type === 'anchor-rects') as { rects: Record<string, AnchorRect> }[];
+  return { dom, w, messages, parent, boxes, command, idOf, rects };
+}
+
+test('picker sends no rectangles unless the host tracks anchors', async () => {
+  const p = await picker();
+  p.w.dispatchEvent(new p.w.Event('scroll')); p.w.dispatchEvent(new p.w.Event('resize')); await wait();
+  assert.equal(p.rects().length, 0); p.dom.window.close();
+});
+
+test('tracked rectangles: only requested ids, rounded, clamped, re-measured on scroll, resize and mutation, and not repeated when unchanged', async () => {
+  const p = await picker();
+  const h2 = p.w.document.querySelector('h2')!, [body, footer] = Array.from(p.w.document.querySelectorAll('p'));
+  p.boxes.set(h2, { top: 10.4, left: 20.6, width: 300.2, height: 40 }); p.boxes.set(body!, { top: 70, left: 20, width: 300, height: 60 });
+  p.boxes.set(footer!, { top: 1e9, left: -1e9, width: 1e9, height: 5 });
+  p.command('track', { ids: [p.idOf(h2), p.idOf(footer!), 'p:missing:1'] });
+  assert.equal(p.rects().length, 1, 'answers a track command immediately');
+  const first = p.rects()[0]!.rects;
+  assert.deepEqual(Object.keys(first).sort(), [p.idOf(h2), p.idOf(footer!)].sort(), 'untracked blocks and unknown ids are not reported');
+  assert.deepEqual(JSON.parse(JSON.stringify(first[p.idOf(h2)])), { x: 21, y: 10, width: 300, height: 40 });
+  assert.deepEqual(JSON.parse(JSON.stringify(first[p.idOf(footer!)])), { x: -99999, y: 99999, width: 99999, height: 5 }, 'clamped to the range the host accepts');
+  for (const message of p.messages.filter(m => m.type === 'anchor-rects')) assert.equal(isPickerMessage(message), true);
+
+  p.w.dispatchEvent(new p.w.Event('scroll')); await wait(); assert.equal(p.rects().length, 1, 'nothing moved, nothing sent');
+  p.boxes.set(h2, { top: -90, left: 20, width: 300, height: 40 }); p.w.dispatchEvent(new p.w.Event('scroll')); p.w.dispatchEvent(new p.w.Event('scroll')); await wait();
+  assert.equal(p.rects().length, 2, 'a burst of scroll events is one throttled measurement'); assert.equal(p.rects()[1]!.rects[p.idOf(h2)]!.y, -90);
+  p.boxes.set(h2, { top: -90, left: 20, width: 500, height: 40 }); p.w.dispatchEvent(new p.w.Event('resize')); await wait();
+  assert.equal(p.rects()[2]!.rects[p.idOf(h2)]!.width, 500);
+  p.boxes.set(h2, { top: 30, left: 20, width: 500, height: 40 }); p.w.document.body.insertBefore(p.w.document.createElement('div'), h2); (h2 as HTMLElement).className = 'moved'; await wait(300);
+  assert.equal(p.rects().at(-1)!.rects[p.idOf(h2)]!.y, 30, 'a DOM change re-measures');
+  p.command('track', { ids: [] }); const count = p.rects().length; p.w.dispatchEvent(new p.w.Event('scroll')); await wait();
+  assert.equal(p.rects().length, count, 'stopped'); p.dom.window.close();
+});
+
+test('picker ignores malformed or forged track and highlight commands', async () => {
+  const p = await picker(); const h2 = p.w.document.querySelector('h2')!;
+  const id = p.idOf(h2);
+  p.command('track', { ids: [id] }, {}); p.command('track', { ids: [id] }, null); assert.equal(p.rects().length, 0, 'forged source');
+  for (const ids of [id, [1], [''], ['x'.repeat(201)], Array(MAX_ANCHORS + 1).fill(id), null]) p.command('track', { ids });
+  assert.equal(p.rects().length, 0);
+  p.w.dispatchEvent(new p.w.MessageEvent('message', { source: p.parent as unknown as Window, data: { channel: 'artifactkit.comments.host', v: 1, session: 'other', type: 'track', ids: [id] } }));
+  assert.equal(p.rects().length, 0, 'wrong session');
+  p.command('track', { ids: [id] }); assert.equal(p.rects().length, 1);
+  p.command('connect'); p.boxes.set(h2, { top: 5, left: 5, width: 50, height: 50 }); p.w.dispatchEvent(new p.w.Event('scroll')); await wait();
+  assert.equal(p.rects().length, 1, 'a new connect forgets what was tracked until the host asks again');
+  p.dom.window.close();
+});
+
+test('highlight outlines a block without scrolling it, follows scroll, and is cleared with null', async () => {
+  const p = await picker(); const h2 = p.w.document.querySelector('h2')!;
+  let scrolled = 0; (h2 as HTMLElement).scrollIntoView = () => { scrolled++; };
+  const overlay = () => p.w.document.querySelector<HTMLElement>('[data-artifactkit-picker]')!;
+  p.command('highlight', { id: p.idOf(h2) }); assert.equal(overlay().hidden, false); assert.equal(scrolled, 0);
+  p.boxes.set(h2, { top: 200, left: 30, width: 90, height: 20 }); p.w.dispatchEvent(new p.w.Event('scroll')); await wait();
+  assert.equal(overlay().style.top, '200px');
+  p.command('highlight', { id: null }); assert.equal(overlay().hidden, true);
+  p.command('highlight', { id: 'p:missing:1' }); assert.equal(overlay().hidden, true); p.dom.window.close();
+});
+
+// ── viewer ────────────────────────────────────────────────────────────────────
+
+const ids = { a: 'p:aaa:1', b: 'p:bbb:1', c: 'h2:ccc:1' };
+const anchorsFor = [{ id: ids.c, kind: 'h2', text: 'Launch plan' }, { id: ids.a, kind: 'p', text: 'First paragraph' }, { id: ids.b, kind: 'p', text: 'Second paragraph' }];
+let threadNo = 0;
+function thread(anchorId: string | null, body: string, extra: { status?: 'open' | 'resolved'; text?: string; origin?: unknown; author?: string } = {}): ThreadView {
+  const id = `thr_${String(++threadNo).padStart(16, '0')}` as ThreadId;
+  return {
+    binding: { status: 'document' },
+    thread: {
+      id, artifactId: 'art_1', anchor: { anchorId, anchorText: anchorId ? (extra.text ?? anchorsFor.find(a => a.id === anchorId)?.text ?? 'Gone') : null, version: 3 }, status: extra.status ?? 'open',
+      comments: [{ id: `${id}_c1`, authorId: 'u', authorName: extra.author ?? 'Ann', body, createdAt: '2026-01-01T00:00:00.000Z', origin: extra.origin ?? null }] as never,
+      createdAt: '2026-01-01T00:00:00.000Z', resolvedAt: null,
+    },
+  };
+}
+
+async function widgetViewer(rows: ThreadView[], overrides: Partial<CommentViewerOptions> = {}, narrow = false) {
+  const dom = new JSDOM('<!doctype html><iframe title="Artifact"></iframe>', { url: 'https://host.example', pretendToBeVisual: true });
+  const win = dom.window;
+  const frame = win.document.querySelector('iframe')!;
+  frame.getBoundingClientRect = () => ({ left: 100, top: 50, width: 800, height: 600, right: 900, bottom: 650, x: 100, y: 50, toJSON() {} });
+  if (narrow) win.matchMedia = ((query: string) => ({ matches: /700/.test(query), media: query, addEventListener() {}, removeEventListener() {} })) as never;
+  const sent: Record<string, unknown>[] = [], replies: [string, string][] = [], statuses: [string, string][] = [], states: CommentViewerState[] = [];
+  frame.contentWindow!.postMessage = (message: Record<string, unknown>) => { sent.push(message); };
+  const client: CommentClient = { list: async () => rows, create: async () => {}, reply: async (id, body) => { replies.push([id, body]); }, setStatus: async (id, status) => { statuses.push([id, status]); } };
+  const ui = mountCommentViewer({ frame, version: 3, client, canComment: true, canResolve: () => true, widgets: true, onChange: s => states.push(s), ...overrides });
+  const shadow = ui.element.shadowRoot!;
+  const session = () => sent.find(m => m.type === 'connect')!.session;
+  const send = (type: string, extra = {}) => win.dispatchEvent(new win.MessageEvent('message', { source: frame.contentWindow!, data: { ...wire(type, extra), session: session() } }));
+  const rects = (value: Record<string, AnchorRect>) => send('anchor-rects', { rects: value });
+  const tracks = () => sent.filter(m => m.type === 'track').map(m => m.ids as string[]);
+  const markers = () => Array.from(shadow.querySelectorAll<HTMLButtonElement>('button.marker'));
+  const pos = (m: HTMLElement) => ({ left: parseInt(m.style.left, 10), top: parseInt(m.style.top, 10) });
+  await wait(); send('anchors', { anchors: anchorsFor }); await wait();
+  return { dom, win, frame, ui, shadow, sent, send, rects, tracks, markers, pos, replies, statuses, states };
+}
+
+test('without widgets nothing new is sent or drawn: default mounts keep their behaviour', async () => {
+  const v = await widgetViewer([thread(ids.a, 'hello')], { widgets: false });
+  v.rects({ [ids.a]: rect(0, 0) });
+  assert.equal(v.shadow.querySelectorAll('.widget-layer, button.marker').length, 0);
+  assert.equal(v.sent.some(m => m.type === 'track' || m.type === 'highlight'), false);
+  assert.equal(v.ui.element.hasAttribute('data-widgets'), false);
+  v.ui.destroy(); assert.equal(v.sent.some(m => m.type === 'track' || m.type === 'highlight'), false); v.dom.window.close();
+});
+
+test('widgets track the anchors that have threads, in document order, and place one marker per block beside it', async () => {
+  const v = await widgetViewer([thread(ids.b, 'two'), thread(ids.a, 'one'), thread(ids.a, 'one again'), thread(ids.c, 'resolved one', { status: 'resolved' })]);
+  assert.deepEqual(v.tracks().at(-1), [ids.a, ids.b], 'open threads only, in document order, no duplicates');
+  v.rects({ [ids.a]: rect(10, 100, 600, 40), [ids.b]: rect(10, 300, 300, 40) });
+  const [first, second] = v.markers(); assert.equal(v.markers().length, 2);
+  assert.equal(first!.textContent, '2', 'two threads on one block share a marker');
+  assert.match(first!.getAttribute('aria-label')!, /2 comment threads on First paragraph/); assert.match(second!.getAttribute('aria-label')!, /1 comment thread on Second paragraph/);
+  assert.deepEqual(v.pos(first!), { left: 100 + 10 + 600 + 4, top: 50 + 100 });
+  assert.deepEqual(v.pos(second!), { left: 100 + 10 + 300 + 4, top: 50 + 300 });
+  assert.equal(first!.getAttribute('part'), 'marker'); assert.equal(first!.getAttribute('aria-expanded'), 'false');
+  assert.ok(v.shadow.getElementById(first!.getAttribute('aria-controls')!), 'aria-controls points at the card');
+  v.ui.destroy(); v.dom.window.close();
+});
+
+test('markers clamp to the frame edge, stack instead of overlapping, and hide when their block scrolls away', async () => {
+  const v = await widgetViewer([thread(ids.a, 'one'), thread(ids.b, 'two'), thread(ids.c, 'three')]);
+  v.rects({ [ids.a]: rect(0, 100, 790, 20), [ids.b]: rect(0, 104, 790, 20), [ids.c]: rect(0, 108, 790, 20) });
+  const spots = v.markers().map(m => v.pos(m)), maxLeft = 100 + 800 - 28 - 6;
+  assert.ok(spots.every(s => s.left === maxLeft), 'a block as wide as the frame puts its marker on the margin edge');
+  const tops = spots.map(s => s.top).sort((x, y) => x - y);
+  assert.deepEqual(tops, [150, 182, 214], 'collisions push markers down in reading order by marker size plus gap');
+  v.rects({ [ids.a]: rect(0, -500, 10, 20), [ids.b]: rect(0, 4000, 10, 20), [ids.c]: rect(0, 100, 10, 20) });
+  const visible = v.markers().filter(m => !m.closest('.wg')!.hasAttribute('hidden'));
+  assert.equal(visible.length, 1, 'offscreen blocks hide their markers'); assert.match(visible[0]!.getAttribute('aria-label')!, /Launch plan/);
+  v.rects({ [ids.c]: rect(0, 100, 10, 20) }); assert.equal(v.markers().filter(m => !m.closest('.wg')!.hasAttribute('hidden')).length, 1, 'a block with no rectangle has no marker');
+  v.ui.destroy(); v.dom.window.close();
+});
+
+test('left-side widgets sit before the block', async () => {
+  const v = await widgetViewer([thread(ids.a, 'one')], { widgets: { side: 'left' } });
+  v.rects({ [ids.a]: rect(200, 100, 300, 20) });
+  assert.deepEqual(v.pos(v.markers()[0]!), { left: 100 + 200 - 28 - 4, top: 150 });
+  v.ui.destroy(); v.dom.window.close();
+});
+
+test('marker positions follow new rectangles and host scroll/resize without rebuilding the markers', async () => {
+  const v = await widgetViewer([thread(ids.a, 'one')]);
+  v.rects({ [ids.a]: rect(10, 100, 200, 20) }); const marker = v.markers()[0]!;
+  v.rects({ [ids.a]: rect(10, 60, 200, 20) });
+  assert.equal(v.markers()[0], marker, 'same element, moved'); assert.equal(v.pos(marker).top, 110);
+  v.frame.getBoundingClientRect = () => ({ left: 100, top: 20, width: 800, height: 600, right: 900, bottom: 620, x: 100, y: 20, toJSON() {} });
+  v.win.dispatchEvent(new v.win.Event('scroll')); v.win.dispatchEvent(new v.win.Event('resize')); await wait();
+  assert.equal(v.pos(marker).top, 80); v.ui.destroy(); v.dom.window.close();
+});
+
+test('a card opens on click and shows the full thread, a reply box and the agent badge; Escape closes it and returns focus', async () => {
+  const origin = { kind: 'agent', agent: 'Claude', client: 'CLI', session: 's1', context: 'Reviewing' };
+  const v = await widgetViewer([thread(ids.a, 'Please check the date', { origin }), thread(ids.a, 'second')]);
+  v.rects({ [ids.a]: rect(10, 100, 200, 20) });
+  const marker = v.markers()[0]!, card = v.shadow.getElementById(marker.getAttribute('aria-controls')!)!;
+  assert.equal(card.hidden, true);
+  marker.click();
+  assert.equal(card.hidden, false); assert.equal(marker.getAttribute('aria-expanded'), 'true'); assert.equal(v.shadow.activeElement, card, 'focus moves into the card');
+  assert.match(card.textContent!, /Please check the date/); assert.match(card.textContent!, /second/);
+  assert.equal(card.querySelectorAll('.wthread').length, 2); assert.ok(card.querySelector('textarea')); assert.ok(card.querySelector('button.agent-badge'));
+  assert.deepEqual(v.sent.filter(m => m.type === 'highlight').map(m => m.id), [ids.a], 'the block is outlined in the frame');
+  assert.equal(card.getAttribute('part'), 'widget');
+  card.dispatchEvent(new v.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+  assert.equal(card.hidden, true); assert.equal(marker.getAttribute('aria-expanded'), 'false'); assert.equal(v.shadow.activeElement, marker);
+  assert.equal(v.sent.filter(m => m.type === 'highlight').at(-1)!.id, null);
+  assert.equal(v.shadow.querySelector('aside')!.hidden, true, 'Escape did not also open or close the panel');
+  marker.click(); assert.equal(card.hidden, false); marker.click(); assert.equal(card.hidden, true, 'a second click closes it');
+  v.ui.destroy(); v.dom.window.close();
+});
+
+test('hover and keyboard focus preview a card, one card at a time; an outside press closes a pinned card', async () => {
+  const v = await widgetViewer([thread(ids.a, 'one'), thread(ids.b, 'two')]);
+  v.rects({ [ids.a]: rect(10, 100, 200, 20), [ids.b]: rect(10, 300, 200, 20) });
+  const [m1, m2] = v.markers(), card = (m: HTMLElement) => v.shadow.getElementById(m.getAttribute('aria-controls')!)!;
+  m1!.closest('.wg')!.dispatchEvent(new v.win.Event('pointerenter')); assert.equal(card(m1!).hidden, false);
+  m1!.closest('.wg')!.dispatchEvent(new v.win.Event('pointerleave')); assert.equal(card(m1!).hidden, true);
+  m1!.focus(); assert.equal(card(m1!).hidden, false, 'focus opens');
+  m2!.focus(); assert.equal(card(m1!).hidden, true); assert.equal(card(m2!).hidden, false, 'moving focus swaps the card');
+  m2!.blur(); assert.equal(card(m2!).hidden, true);
+  m1!.click(); assert.equal(card(m1!).hidden, false);
+  v.win.document.body.dispatchEvent(new v.win.Event('pointerdown', { bubbles: true, composed: true }));
+  assert.equal(card(m1!).hidden, false, 'focus is still inside, as before the browser moves it');
+  (v.shadow.activeElement as HTMLElement).blur(); assert.equal(card(m1!).hidden, true, 'the press and the focus leaving close it');
+  v.ui.destroy(); v.dom.window.close();
+});
+
+test('document threads get a page card and threads whose block is gone are grouped as "Not on this version"', async () => {
+  const v = await widgetViewer([thread(null, 'About the whole page'), thread('p:gone:1', 'about a removed block', { text: 'Zzz qqq xxx' }), thread(ids.a, 'normal')]);
+  const [page, orphan, block] = v.markers();
+  assert.equal(v.markers().length, 3);
+  assert.match(page!.getAttribute('aria-label')!, /1 page comment thread/); assert.match(orphan!.getAttribute('aria-label')!, /not on this version/);
+  assert.deepEqual(v.tracks().at(-1), [ids.a], 'only bound anchors are tracked; page and orphan cards need no geometry');
+  v.rects({ [ids.a]: rect(0, 20, 790, 20) });
+  const card = (m: HTMLElement) => v.shadow.getElementById(m.getAttribute('aria-controls')!)!;
+  assert.equal(card(orphan!).querySelector('h3')!.textContent, 'Not on this version'); assert.match(card(orphan!).textContent!, /about a removed block/);
+  assert.equal(card(page!).querySelector('h3')!.textContent, 'Page comments');
+  assert.ok(v.pos(page!).top < v.pos(orphan!).top, 'page, then orphans, stacked at the top of the margin');
+  assert.ok(v.pos(block!).top >= v.pos(orphan!).top + 32, 'a block marker does not sit on the fixed cards');
+  v.ui.destroy(); v.dom.window.close();
+});
+
+test('show, hide and toggle add and remove every widget, track nothing while hidden, and report changes', async () => {
+  const v = await widgetViewer([thread(ids.a, 'one'), thread(null, 'page'), thread(ids.b, 'closed', { status: 'resolved' })]);
+  v.rects({ [ids.a]: rect(10, 100) });
+  assert.equal(v.ui.isShown(), true); assert.equal(v.markers().length, 2);
+  v.markers()[1]!.click(); assert.equal(v.sent.filter(m => m.type === 'highlight').at(-1)!.id, ids.a);
+  v.ui.hide(); assert.equal(v.ui.isShown(), false);
+  assert.equal(v.markers().length, 0); assert.equal(v.shadow.querySelector<HTMLElement>('.widget-layer')!.hidden, true);
+  assert.deepEqual(v.tracks().at(-1), [], 'the frame is told to stop measuring'); assert.equal(v.sent.filter(m => m.type === 'highlight').at(-1)!.id, null, 'and to drop the highlight');
+  v.ui.hide(); const stateCount = v.states.length; v.ui.hide(); assert.equal(v.states.length, stateCount, 'no change, no callback');
+  v.ui.toggle(); assert.equal(v.ui.isShown(), true); assert.equal(v.markers().length, 2); assert.deepEqual(v.tracks().at(-1), [ids.a]);
+  v.ui.toggle(); assert.equal(v.ui.isShown(), false); v.ui.show();
+  assert.deepEqual(v.states.map(s => s.shown), [true, false, true, false, true]);
+  assert.ok(v.states.every(s => s.openCount === 2), 'openCount counts open threads, not resolved ones');
+  assert.equal(v.ui.isOpen(), false, 'the panel is separate'); v.ui.open(); assert.equal(v.ui.isOpen(), true);
+  v.ui.destroy(); assert.equal(v.sent.at(-1)!.type === 'highlight' || v.sent.at(-1)!.type === 'track' || v.sent.at(-1)!.type === 'mode', true); v.dom.window.close();
+});
+
+test('widgets can mount hidden; onChange fires when the open count changes', async () => {
+  const rows = [thread(ids.a, 'one')];
+  const v = await widgetViewer(rows, { widgets: { shown: false } });
+  assert.equal(v.ui.isShown(), false); assert.equal(v.markers().length, 0); assert.equal(v.tracks().length, 0, 'never tracked while hidden');
+  assert.deepEqual(v.states, [{ shown: false, openCount: 1 }]);
+  rows.push(thread(ids.b, 'two')); await v.ui.refresh(); assert.deepEqual(v.states.at(-1), { shown: false, openCount: 2 });
+  v.ui.show(); assert.deepEqual(v.states.at(-1), { shown: true, openCount: 2 }); v.ui.destroy(); v.dom.window.close();
+});
+
+test('without widgets, show/hide/toggle drive the Discussion panel and onChange still reports', async () => {
+  const v = await widgetViewer([thread(ids.a, 'one')], { widgets: false });
+  const aside = v.shadow.querySelector('aside')!;
+  v.ui.show(); assert.equal(aside.hidden, false); assert.equal(v.ui.isShown(), true); assert.equal(v.ui.isOpen(), true);
+  v.ui.toggle(); assert.equal(aside.hidden, true); v.ui.toggle(); assert.equal(aside.hidden, false); v.ui.hide(); assert.equal(aside.hidden, true);
+  assert.equal(v.states.at(-1)!.shown, false); assert.ok(v.states.some(s => s.shown)); v.ui.destroy(); v.dom.window.close();
+});
+
+test('HTML in comments, authors and quotes stays inert in markers and cards', async () => {
+  const hostile = '<img src=x onerror="globalThis.__pwned=1"><script>globalThis.__pwned=1</script>';
+  const v = await widgetViewer([thread(ids.a, hostile, { author: hostile, text: hostile })]);
+  v.send('anchors', { anchors: [{ id: ids.a, kind: 'p', text: hostile.slice(0, 150) }] });
+  v.rects({ [ids.a]: rect(10, 100) }); v.markers()[0]!.click();
+  const card = v.shadow.querySelector('.wcard')!;
+  assert.equal(card.querySelectorAll('img, script').length, 0); assert.equal(v.shadow.querySelectorAll('img, script').length, 0);
+  assert.match(card.textContent!, /<img src=x/); assert.equal((v.win as never as { __pwned?: number }).__pwned, undefined);
+  assert.equal(v.markers()[0]!.querySelectorAll('*').length, 1, 'the marker holds a number and nothing else');
+  v.ui.destroy(); v.dom.window.close();
+});
+
+test('a reply from a card posts through the client, keeps its draft on the thread, and resolve works from the card', async () => {
+  const rows = [thread(ids.a, 'one')];
+  const v = await widgetViewer(rows);
+  v.rects({ [ids.a]: rect(10, 100) }); v.markers()[0]!.click();
+  const area = () => v.shadow.querySelector<HTMLTextAreaElement>('.wcard textarea')!;
+  area().value = 'draft text'; area().dispatchEvent(new v.win.Event('input'));
+  assert.equal(v.ui.hasDraft(), true); v.send('anchors', { anchors: [...anchorsFor, { id: 'li:zzz:1', kind: 'li', text: 'Late' }] }); await wait();
+  assert.equal(area().value, 'draft text', 'an update re-renders without losing the draft');
+  v.shadow.querySelector('.wcard form')!.dispatchEvent(new v.win.Event('submit', { cancelable: true })); await wait();
+  assert.deepEqual(v.replies, [[rows[0]!.thread.id, 'draft text']]); assert.equal(v.ui.hasDraft(), false);
+  const resolve = Array.from(v.shadow.querySelectorAll<HTMLButtonElement>('.wcard .actions button')).find(b => b.textContent === 'Resolve')!;
+  resolve.click(); await wait(); assert.deepEqual(v.statuses, [[rows[0]!.thread.id, 'resolved']]);
+  v.ui.destroy(); v.dom.window.close();
+});
+
+test('"Open in discussion" opens the panel and closes the card', async () => {
+  const v = await widgetViewer([thread(ids.a, 'one')]);
+  v.rects({ [ids.a]: rect(10, 100) }); const marker = v.markers()[0]!; marker.click();
+  Array.from(v.shadow.querySelectorAll<HTMLButtonElement>('.wcard button')).find(b => b.textContent === 'Open in discussion')!.click();
+  assert.equal(v.shadow.querySelector('aside')!.hidden, false); assert.equal(marker.getAttribute('aria-expanded'), 'false');
+  v.ui.destroy(); v.dom.window.close();
+});
+
+test('read-only readers see threads in cards but get no reply box or resolve button', async () => {
+  const v = await widgetViewer([thread(ids.a, 'one')], { canComment: false });
+  v.rects({ [ids.a]: rect(10, 100) }); v.markers()[0]!.click();
+  assert.equal(v.shadow.querySelectorAll('.wcard textarea, .wcard .actions button').length, 0); assert.match(v.shadow.querySelector('.wcard')!.textContent!, /one/);
+  v.ui.destroy(); v.dom.window.close();
+});
+
+test('under 700px there are no markers: the panel is the surface and a modal bottom sheet', async () => {
+  const v = await widgetViewer([thread(ids.a, 'one')], {}, true);
+  assert.equal(v.markers().length, 0); assert.equal(v.tracks().length, 0, 'nothing to measure');
+  v.ui.open(); assert.equal(v.shadow.querySelector('aside')!.getAttribute('aria-modal'), 'true');
+  assert.match(COMMENT_VIEWER_CSS, /@media\(max-width:700px\)\{[^}]*:host\(\[data-widgets\]\) \.widget-layer\{display:none\}/);
+  assert.match(COMMENT_VIEWER_CSS, /:host\(\[data-widgets\]\) \.panel\{[^}]*bottom:0/);
+  v.ui.destroy(); v.dom.window.close();
+});
+
+test('motion is optional: animation only under no-preference, and disabled for reduce', () => {
+  assert.match(COMMENT_VIEWER_CSS, /@media\(prefers-reduced-motion:no-preference\)\{\.wcard\{animation/);
+  assert.match(COMMENT_VIEWER_CSS, /@media\(prefers-reduced-motion:reduce\)\{\.marker,\.wcard\{animation:none;transition:none\}\}/);
+});
+
+test('a navigating frame clears markers until the new document reports, and destroy removes listeners and the layer', async () => {
+  const v = await widgetViewer([thread(ids.a, 'one'), thread(null, 'page note')]);
+  v.rects({ [ids.a]: rect(10, 100) }); assert.equal(v.markers().length, 2);
+  v.frame.dispatchEvent(new v.win.Event('load'));
+  assert.equal(v.markers().length, 1, 'anchored threads wait for the new document instead of flashing as "not on this version"');
+  assert.match(v.markers()[0]!.getAttribute('aria-label')!, /page comment/);
+  assert.ok(v.sent.filter(m => m.type === 'track').length >= 2, 'tracking is re-sent to the new document');
+  v.ui.destroy(); assert.equal(v.win.document.querySelector('[data-artifactkit-comments]'), null);
+  v.win.dispatchEvent(new v.win.Event('scroll')); v.dom.window.close();
+});
