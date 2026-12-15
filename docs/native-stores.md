@@ -14,6 +14,7 @@ Both adapters now return `grants` and `docs` next to `store`, `bodies` and `comm
 
 ```ts
 const adapter = createPostgresAdapter(pool);           // or createSupabaseAdapter(serviceRoleClient)
+// beside tables of your own that use the same names: createPostgresAdapter(pool, { schema: 'artifactkit' })
 const deps = {
   store: adapter.store, bodies: adapter.bodies, comments: adapter.comments,
   caps: { grants: adapter.grants, docs: adapter.docs },
@@ -36,7 +37,8 @@ artifactkit installed at the previous version changes no existing row and drops 
    - Postgres: `adapter.schema` (also `SCHEMA_SQL`, `STATE_SCHEMA_SQL`, `EVENTS_SCHEMA_SQL` and
      `RUNTIME_SCHEMA_SQL` individually) through `psql -f`, your migration tool, or `await pool.query(adapter.schema)`
      at boot. The runtime part adds two tables (`artifact_grant`, `artifact_document`), four helper functions and
-     twelve entry points named `artifactkit_*`, in the connection's default schema.
+     twelve entry points named `artifactkit_*`, in the connection's default schema (or in a schema of your own, with
+     the `schema` option: see "Running next to tables you already have" below).
    - Supabase: apply `SUPABASE_SCHEMA_SQL` via the SQL editor, `supabase db push`, a direct Postgres connection, or the Management API. This creates the private grant, document and activity tables, and the service-role RPCs for reading and writing them. The aggregate `adapter.schema` also includes the optional collaboration and analytics migrations.
 3. **Verify the installed version.** On Postgres, `select artifactkit_schema_version();` returns `2`. On Supabase, `select public.artifactkit_schema_version();` returns `3`. A v2 Supabase host can keep serving its existing documents during rollout. Its viewer reports `db.live === false` until the v3 cursor is available.
 4. **Deploy the new code.**
@@ -207,6 +209,74 @@ notify pgrst, 'reload schema';
 ```
 
 `tests/runtime-stores.test.ts` runs both blocks against a migrated database, so they cannot rot.
+
+## Running next to tables you already have (the `schema` option)
+
+By default every object is created unqualified, so it lands wherever the connection's `search_path` points and
+takes the names `artifact_meta`, `artifact_share`, `artifact_version`, `artifact_state`, `artifact_events`,
+`artifact_upload_ticket`, `artifact_invite`, `artifact_view`, `artifact_grant`, `artifact_document`,
+`comment_thread`, `comment` and the `artifactkit_*` functions. A host database that already has a table with one
+of those names and different columns breaks quietly: `create table if not exists` skips it, and the first
+query then fails against the wrong shape.
+
+Give the adapter a schema of its own and none of that can happen:
+
+```ts
+const adapter = createPostgresAdapter(pool, { schema: 'artifactkit' });
+await pool.query(adapter.schema);   // or run postgresSchemaSql({ schema: 'artifactkit' }) from your migration tool
+```
+
+- **What changes.** `adapter.schema` starts with `create schema if not exists "artifactkit";` and creates every
+  table, index, constraint, foreign key and function inside it. Every query the adapter and its sub-stores run
+  (artifacts, bodies, comments, state, events, grants, documents, tickets, invites and views, and the opt-in embed
+  grants) names the schema, and so do the `regclass` literal the event log locks on and the function calls. Nothing
+  depends on `search_path`, so it works with an empty one, and it never reads or writes a same-named table in
+  `public`. The `public` objects of the host are not touched at all; this is covered by a collision test.
+- **What does not change.** With no `schema` the SQL is byte-for-byte what it has always been, so an existing
+  deployment is unaffected and needs no migration. The option is a choice made at install, not a toggle: moving an
+  existing install into a schema means creating the new schema, copying the rows across (or `alter table ... set
+  schema`), and then constructing the adapter with the option.
+- **The name.** Lowercase letters, digits and underscores, starting with a letter or underscore, at most 63
+  characters. Quotes, dots, spaces, upper case, the empty string, `pg_*` and `information_schema` are refused with a
+  `TypeError` when the adapter is constructed, never escaped. `assertPostgresSchemaName(name)` runs the same check, for
+  validating configuration earlier. `adapter.schemaName` reports the schema in use, or `null` for the default.
+- **Privileges.** The role running `adapter.schema` needs `create` on the database (for the schema) or the schema must
+  already exist and be writable. The role the application connects as needs `usage` on the schema and
+  `select, insert, update, delete` on its tables, plus `execute` on its functions (Postgres grants `execute` to
+  `public` on a new function by default, so the second is usually already true).
+- **Rendering for your migration tool.** `postgresSchemaSql({ schema })` returns the same text as `adapter.schema`.
+  Add `embedGrants: true` to append the opt-in embed grant table, or use `embedGrantSchemaSql(pgNames({ schema }))`.
+  The per-store renderers (`stateSchemaSql`, `eventsSchemaSql`, `uploadTicketSchemaSql`, `inviteSchemaSql`,
+  `subscriptionsSchemaSql`) take the same names object. Every `create schema` is idempotent, so concatenating them is fine.
+- **Sub-stores.** `createPostgresStateStore`, `createPostgresEventLog`, `createPostgresTicketLedger`,
+  `createPostgresInviteStore`, `createPostgresEmbedGrantStore` and `createPostgresSubscriptionStore` take
+  `{ schema }` as a second argument when you construct them on their own.
+- **Verify.** `select "artifactkit".artifactkit_schema_version();`. A schema named `artifactkit` on a Supabase
+  project is the Supabase adapter's private schema: do not point this option at it.
+- **Rollback.** `drop schema "artifactkit" cascade;` removes the whole install and nothing else. It deletes every
+  artifact, comment, grant and document the adapter stored, so take a backup.
+
+### Pooled connections
+
+`PgLike` is one method, `query(text, values)`, and the adapter holds no session state: no `set`, no temporary
+tables, no prepared-statement names, no `listen`, and no reliance on one request landing on the same connection as
+the last. That is what makes it safe behind a transaction-mode pooler (PgBouncer, Supavisor, Neon's or RDS's
+pooled endpoints, Hyperdrive): each `query` may run on a different backend, and each statement is complete on its
+own. Atomic work (a version insert with its body, a document batch, ticket admission, an event append with its
+lock) is a single statement or a single function call, never a `begin ... commit` spread over several `query` calls.
+Two consequences:
+
+- Pass a pooled URL for the application and a **direct (session) URL for the one-off migration**: `adapter.schema` is
+  several statements, and some poolers refuse multi-statement text or advisory locks on the pooled port.
+- Do not put `search_path` in a pooled connection URL or a `set` call to make the adapter find its tables. A
+  transaction pooler may drop session settings between statements. Use the `schema` option, which does not need one.
+
+Construct the adapter wherever your driver's client lives. It is cheap (no I/O, no connection is opened), so a
+serverless host that builds a fresh client per request can build `createPostgresAdapter(client, { schema })` in the
+same place and discard both afterwards; a long-lived server can build it once over its pool. The one piece of
+per-instance state is the buffer of bodies written by `bodies.put` and flushed with the metadata write, keyed by
+artifact and version: an adapter built per request keeps that buffer request-scoped, which is the simplest thing to
+reason about.
 
 ## How the stores work
 

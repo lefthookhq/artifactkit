@@ -166,7 +166,10 @@ export interface PgliteDb {
   readonly db: import('@electric-sql/pglite').PGlite;
 }
 
-export async function pgliteDb(): Promise<PgliteDb> {
+/** The schema the suites run the adapter under when they exercise the `schema` option. */
+export const TEST_SCHEMA = 'artifactkit';
+
+export async function pgliteDb(schema?: string): Promise<PgliteDb> {
   const { PGlite } = await import('@electric-sql/pglite');
   const db = new PGlite();
   const pool: PgLike = {
@@ -175,25 +178,25 @@ export async function pgliteDb(): Promise<PgliteDb> {
       return { rows: result.rows as Record<string, unknown>[], rowCount: result.affectedRows ?? result.rows.length };
     },
   };
-  await db.exec(createPostgresAdapter(pool).schema);
+  await db.exec(createPostgresAdapter(pool, schema === undefined ? {} : { schema }).schema);
   return { pool, db };
 }
 
-let sharedPglite: Promise<PgliteDb> | undefined;
+const sharedPglite = new Map<string, Promise<PgliteDb>>();
 
-/** One PGlite per test file, emptied between uses; the schema is applied once. */
-export async function freshPglite(): Promise<PgliteDb> {
-  sharedPglite ??= pgliteDb();
-  const handle = await sharedPglite;
-  await handle.db.exec(
-    'truncate artifact_meta, artifact_version, artifact_share, comment_thread, comment, artifact_grant, artifact_document cascade',
-  );
+/** One PGlite per test file (and per schema), emptied between uses; the schema is applied once. */
+export async function freshPglite(schema?: string): Promise<PgliteDb> {
+  const key = schema ?? '';
+  if (!sharedPglite.has(key)) sharedPglite.set(key, pgliteDb(schema));
+  const handle = await (sharedPglite.get(key) as Promise<PgliteDb>);
+  const tables = ['artifact_meta', 'artifact_version', 'artifact_share', 'comment_thread', 'comment', 'artifact_grant', 'artifact_document'];
+  await handle.db.exec(`truncate ${tables.map((t) => (schema === undefined ? t : `"${schema}".${t}`)).join(', ')} cascade`);
   return handle;
 }
 
-export async function pgliteHarness(): Promise<Harness> {
-  const { pool } = await freshPglite();
-  const adapter = createPostgresAdapter(pool);
+export async function pgliteHarness(schema?: string): Promise<Harness> {
+  const { pool } = await freshPglite(schema);
+  const adapter = createPostgresAdapter(pool, schema === undefined ? {} : { schema });
   const events = collectingEvents();
   const deps: Deps = {
     store: adapter.store,

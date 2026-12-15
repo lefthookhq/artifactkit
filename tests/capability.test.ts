@@ -10,7 +10,7 @@ import { assertGrant, levelFor, type Grant } from '../src/domain/grant/grant.ts'
 import { CONTRACT, mergeDeclaration, validateCapabilities, assertServed, listCapabilities, EMPTY_DECLARATION } from '../src/domain/capability/registry.ts';
 import { NEVER_PUBLIC, privateCapabilities } from '../src/domain/capability/visibility.ts';
 import { publishArtifact, updateArtifact, getArtifact } from '../src/application/artifacts.ts';
-import { fsHarness, kvHarness, memoryHarness, pgliteHarness, supabaseHarness, PAGE } from './helpers.ts';
+import { TEST_SCHEMA, fsHarness, kvHarness, memoryHarness, pgliteHarness, supabaseHarness, PAGE } from './helpers.ts';
 
 const grant = (subject: Grant['subject'], level: Grant['level']): Grant => ({
   artifactId: 'art_x',
@@ -115,7 +115,8 @@ for (const [name, make] of [
   ['memory', memoryHarness],
   ['fs', fsHarness],
   ['cloudflare-kv', kvHarness],
-  ['postgres (pglite)', pgliteHarness],
+  ['postgres (pglite)', () => pgliteHarness()],
+  ['postgres (pglite, own schema)', () => pgliteHarness(TEST_SCHEMA)],
   ['supabase', supabaseHarness],
 ] as const) {
   describe(`[${name}] capabilities through publish and update`, () => {

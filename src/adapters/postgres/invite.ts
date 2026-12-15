@@ -13,9 +13,13 @@
 import type { InviteRecord } from '../../domain/invite.ts';
 import type { InviteStore, MarkEngagementInput, RecordInviteInput, RecordViewInput } from '../../ports/invite-store.ts';
 import type { PgLike } from './index.ts';
+import { DEFAULT_NAMES, pgNames, type PgNames, type PgSchemaOption } from './names.ts';
 
-export const INVITE_SCHEMA_SQL = `
-create table if not exists artifact_invite (
+export const inviteSchemaSql = (names: PgNames = DEFAULT_NAMES): string => {
+  const invite = names.qualify('artifact_invite');
+  const view = names.qualify('artifact_view');
+  return `${names.createSchema}
+create table if not exists ${invite} (
   invite_id    text primary key,
   artifact_id  text not null,
   email        text not null,
@@ -30,22 +34,25 @@ create table if not exists artifact_invite (
   view_count   integer not null default 0,
   last_view_at timestamptz
 );
-create index if not exists artifact_invite_artifact on artifact_invite (artifact_id, sent_at desc);
-create index if not exists artifact_invite_email on artifact_invite (email, sent_at desc);
+create index if not exists artifact_invite_artifact on ${invite} (artifact_id, sent_at desc);
+create index if not exists artifact_invite_email on ${invite} (email, sent_at desc);
 
-create table if not exists artifact_view (
+create table if not exists ${view} (
   view_id     text primary key,
   artifact_id text not null,
-  invite_id   text references artifact_invite (invite_id) on delete set null,
+  invite_id   text references ${invite} (invite_id) on delete set null,
   email       text,
   source      text not null check (source in ('link', 'code', 'staff')),
   version     integer,
   user_agent  text,
   at          timestamptz not null
 );
-create index if not exists artifact_view_artifact on artifact_view (artifact_id, at desc);
-create index if not exists artifact_view_invite on artifact_view (invite_id, at desc);
+create index if not exists artifact_view_artifact on ${view} (artifact_id, at desc);
+create index if not exists artifact_view_invite on ${view} (invite_id, at desc);
 `;
+};
+
+export const INVITE_SCHEMA_SQL = inviteSchemaSql();
 
 type Row = {
   invite_id: string;
@@ -81,7 +88,10 @@ const toRecord = (row: Row): InviteRecord => ({
 const idOf = (prefix: string): string =>
   `${prefix}_${typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID().replace(/-/g, '') : Math.random().toString(36).slice(2).padEnd(24, '0')}`;
 
-export function createPostgresInviteStore(pool: PgLike): InviteStore {
+export function createPostgresInviteStore(pool: PgLike, options?: PgSchemaOption): InviteStore {
+  const names = pgNames(options);
+  const invite = names.qualify('artifact_invite');
+  const view = names.qualify('artifact_view');
   return {
     async record(input: RecordInviteInput) {
       const row: Row = {
@@ -99,7 +109,7 @@ export function createPostgresInviteStore(pool: PgLike): InviteStore {
       };
       // `on conflict do nothing` is what makes a resend idempotent; the empty result is the signal.
       const result = await pool.query(
-        `insert into artifact_invite (invite_id, artifact_id, email, role, token_hash, sent_at, expires_at)
+        `insert into ${invite} (invite_id, artifact_id, email, role, token_hash, sent_at, expires_at)
          values ($1,$2,$3,$4,$5,$6::timestamptz,$7::timestamptz)
          on conflict (token_hash) do nothing
          returning invite_id`,
@@ -109,14 +119,14 @@ export function createPostgresInviteStore(pool: PgLike): InviteStore {
     },
 
     async byTokenHash(tokenHash) {
-      const result = await pool.query('select * from artifact_invite where token_hash = $1', [tokenHash]);
+      const result = await pool.query(`select * from ${invite} where token_hash = $1`, [tokenHash]);
       const row = result.rows[0] as Row | undefined;
       return row ? toRecord(row) : null;
     },
 
     async list(artifactId, options) {
       const result = await pool.query(
-        `select * from artifact_invite
+        `select * from ${invite}
          where artifact_id = $1 and ($2::text is null or email = $2)
          order by sent_at desc limit $3`,
         [artifactId, options?.email ?? null, options?.limit ?? 50],
@@ -130,7 +140,7 @@ export function createPostgresInviteStore(pool: PgLike): InviteStore {
       if (!input.tokenHash) {
         // Nobody to attribute: still a read, still worth a row.
         await pool.query(
-          `insert into artifact_view (view_id, artifact_id, source, version, user_agent, at)
+          `insert into ${view} (view_id, artifact_id, source, version, user_agent, at)
            values ($1,$2,$3,$4,$5,$6::timestamptz)`,
           [viewId, input.artifactId, input.source, input.version ?? null, input.userAgent ?? null, at],
         );
@@ -140,13 +150,13 @@ export function createPostgresInviteStore(pool: PgLike): InviteStore {
       // number nobody can reconcile later.
       await pool.query(
         `with inv as (
-           select invite_id, email from artifact_invite where token_hash = $2
+           select invite_id, email from ${invite} where token_hash = $2
          ), ins as (
-           insert into artifact_view (view_id, artifact_id, invite_id, email, source, version, user_agent, at)
+           insert into ${view} (view_id, artifact_id, invite_id, email, source, version, user_agent, at)
            select $1, $3, inv.invite_id, inv.email, $4, $5, $6, $7::timestamptz from inv
            returning invite_id
          )
-         update artifact_invite set view_count = view_count + 1, last_view_at = $7::timestamptz
+         update ${invite} set view_count = view_count + 1, last_view_at = $7::timestamptz
          where invite_id in (select invite_id from ins)`,
         [viewId, input.tokenHash, input.artifactId, input.source, input.version ?? null, input.userAgent ?? null, at],
       );
@@ -157,9 +167,9 @@ export function createPostgresInviteStore(pool: PgLike): InviteStore {
       // message was for; `coalesce` keeps the first open and the first click.
       const column = input.kind === 'opened' ? 'opened_at' : 'clicked_at';
       const result = await pool.query(
-        `update artifact_invite set ${column} = coalesce(${column}, $1::timestamptz)
+        `update ${invite} set ${column} = coalesce(${column}, $1::timestamptz)
          where invite_id = (
-           select invite_id from artifact_invite
+           select invite_id from ${invite}
            where email = $2 and ($3::text is null or artifact_id = $3)
            order by sent_at desc limit 1
          )

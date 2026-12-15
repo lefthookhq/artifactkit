@@ -85,7 +85,8 @@ can see an `import` crossing that boundary the other way, it is a bug.
 
 On Supabase without a direct connection, `artifactkit/adapters/supabase` does the same through service-role RPCs (see `docs/supabase.md`). Postgres is the one to reach for when more than one writer exists, or when comments need to join to
 your users: `createPostgresAdapter({ query })` takes any pool-like client, carries its own
-`SCHEMA_SQL`, and answers `atomicConditionalWrite: true, transactionalBodies: true`. The conformance
+`SCHEMA_SQL` (pass `{ schema: 'artifactkit' }` to keep every table in a schema of its own when the database already has
+tables with the same names; see `docs/native-stores.md`), and answers `atomicConditionalWrite: true, transactionalBodies: true`. The conformance
 suite runs against it when `ARTIFACTKIT_PG_URL` is set:
 
 ```bash

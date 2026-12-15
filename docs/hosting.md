@@ -151,6 +151,10 @@ building a second OAuth server for a self-hosted tool is the wrong default.
   `artifact_list`. `artifact_get` by id is immediate.
 - **Backups**: the store is the source of truth. For KV, `wrangler kv key list` → export; for fs, copy
   the data directory; for Postgres, `pg_dump`.
+- **Postgres next to your own tables**: pass `{ schema: 'artifactkit' }` to `createPostgresAdapter` so every table and
+  function lives in a schema of its own and cannot collide with a table that already has the same name. Behind a
+  transaction-mode pooler run the migration over a direct connection; the adapter itself needs no session state
+  (`docs/native-stores.md`, "Running next to tables you already have").
 
 ## 5. What each adapter gives you
 

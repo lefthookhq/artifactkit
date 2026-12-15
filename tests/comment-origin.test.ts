@@ -20,7 +20,7 @@ import { createPostgresAdapter } from '../src/adapters/postgres/index.ts';
 import { createSupabaseAdapter } from '../src/adapters/supabase/index.ts';
 import { nodeRuntime } from '../src/adapters/runtime/node.ts';
 import type { CommentStore } from '../src/ports/index.ts';
-import { fakeKv, freshPglite, freshSupabaseDb, memoryHarness, PAGE } from './helpers.ts';
+import { TEST_SCHEMA, fakeKv, freshPglite, freshSupabaseDb, memoryHarness, PAGE } from './helpers.ts';
 
 // Built from code points so the file holds no invisible characters.
 const [RLO, LRI, ZWSP, LS, NUL, NEL] = [0x202e, 0x2066, 0x200b, 0x2028, 0x0, 0x85].map((c) => String.fromCodePoint(c));
@@ -239,6 +239,7 @@ const stores: [string, () => Promise<CommentStore>][] = [
   ['fs', async () => createFsAdapter(await mkdtemp(join(tmpdir(), 'artifactkit-origin-'))).comments],
   ['kv', async () => createKvAdapter(fakeKv()).comments],
   ['postgres (pglite)', async () => createPostgresAdapter((await freshPglite()).pool).comments],
+  ['postgres (pglite, own schema)', async () => createPostgresAdapter((await freshPglite(TEST_SCHEMA)).pool, { schema: TEST_SCHEMA }).comments],
   ['supabase (pglite)', async () => createSupabaseAdapter((await freshSupabaseDb()).client).comments],
 ];
 
