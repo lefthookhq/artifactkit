@@ -2,6 +2,8 @@
 
 Status: proposed
 
+Amended by ADR 0013: the invite record also keeps a copy of the `agent` options offered (`allow`, `edits`, `approval`); the live grant remains the authority.
+
 ## Context
 
 The kit can already send mail (`MessageSender`, a named provider transaction) and can already decide who

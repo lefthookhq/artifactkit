@@ -34,7 +34,7 @@ A prior analysis listed nine gaps. Each was re-read in code. Two are smaller tha
 | 8 | `createArtifactTools` has no `only` option, so unwired tools still list | **Yes, and wider than reported.** `registerArtifactTools` has `only` (`tools.ts:883-893`) but it filters registration, while `tools.call(name)` on the returned object still executes any tool. `createArtifactTools` has none. Its own filter (`:810-816`) hides only events, usage, upgrade, restore and resolve; `webhook_*`, `artifact_state_*`, `artifact_data` and `artifact_upload_url` are always listed even when `deps.webhooks`, `deps.state`, `deps.caps.docs` or `deps.caps.tickets` is absent, and then answer `unsupported` at call time. seanspeaks.me comments on exactly this (`mcp.ts` header). |
 | 9 | Id format override needed | **No, already supported.** `ARTIFACT_ID_PATTERN` accepts `art_[a-z0-9]{16}` **or** 22-char base64url (`artifact.ts:25`), and `nodeRuntime({ ids })` swaps the id source (`adapters/runtime/node.ts:83`). Left Hook's 22-char ids work today (the kit's own `docs/integrate-internal-mcp.md` says so). Two paper cuts remain: the `ARTIFACT_ID` schema example says `art_…` (`tools.ts:84`), and ticket ids come from `ids.shareToken()` (43 chars, `application/upload.ts:110`) which Left Hook's ledger rejects (its zod regex is 22 chars, `admin-dashboard/lib/artifacts/upload-tickets.ts:19`); that second one belongs to ADR 0012. |
 
-One thing the analysis did not list matters more than several that it did. Under staff-wide read, the kit's `view()`
+One thing the analysis did not list matters more than several that it did. Under team visibility, the kit's `view()`
 would show **`shareUrl` to every reader**, and a share URL is a bearer capability. Left Hook hides it unless the caller
 owns the artifact (`tools.ts:90`). Any read-scope port has to carry that redaction, or it widens access it was meant to
 only widen for *reading the page*.
@@ -47,14 +47,14 @@ behaviour. None changes a default in a minor release.**
 Ports, in the order a host meets them:
 
 1. Tool selection (`only`, `except`, `hideUnwired`)
-2. Authorization policy (`ArtifactPolicy`: who may read, list, comment on, write, manage)
+2. Authorization policy (`ArtifactPolicy`: who may read, list, comment on, write, manage; `visibility: 'private' | 'team'`)
 3. Page policy (`PagePolicy`: normalize default, validator, notes)
 4. Password hasher (`SharePasswordHasher`, verify-both)
 5. URL builder (`UrlBuilder`)
 6. Write gate (`WriteGate`: pause switch, tools and upload redeem)
 7. Response decoration (`ToolResponses`, `describe`) and result fields the kit already knows but drops
 8. Owner metadata (`Principal.org`, `ArtifactMeta.ownerOrg`)
-9. Store concurrency token (optional, last, probably not needed)
+9. Store: Left Hook moves to the kit's Postgres adapter; no store-token port (decision, with the migration plan)
 
 ### 1. Tool selection
 
@@ -97,17 +97,17 @@ interface ArtifactPolicy {
   }): boolean | Promise<boolean>;
 
   /**
-   * What `artifact_list` and `artifact_search` enumerate. `owner` is today's behaviour. `all` needs
-   * `ArtifactStore.listAll`; a store without it makes `all` an `unsupported` error, not a silent fallback.
+   * What `artifact_list` and `artifact_search` enumerate. `owner` is today's behaviour. `visible` needs
+   * `ArtifactStore.listVisible`; a store without it makes `visible` an `unsupported` error, not a silent fallback.
    */
   scope?(input: { readonly principal: Principal; readonly mine?: boolean }):
     | { readonly kind: 'owner'; readonly owner: string }
-    | { readonly kind: 'all' };
+    | { readonly kind: 'visible'; readonly owner: string };
 }
 
 interface ArtifactStore {
   // existing members unchanged
-  listAll?(options: { readonly limit: number }): Promise<{ readonly items: ArtifactMeta[]; readonly total: number }>;
+  listVisible?(options: { readonly owner: string; readonly limit: number }): Promise<{ readonly items: ArtifactMeta[]; readonly total: number }>;
 }
 ```
 
@@ -136,16 +136,38 @@ The use cases currently take an `owner: string` and call `requireOwner` themselv
 Built-ins exported from `@artifactkitdev/core/mcp`:
 
 - `ownerOnlyPolicy` (the default).
-- `staffReadPolicy({ isStaff })`: `read` and `comment` for `isStaff(principal)`; `write` and `manage` for the owner;
-  `scope` is `all` for staff.
-- ADR 0013 adds `accessSettingsPolicy(deps)`, built on `createCapabilityService(deps).context(...)` and `levelFor`
+- `visibilityPolicy({ isTeamMember })`: reads `meta.visibility` (below). `private`: owner only for every action.
+  `team`: `read` and `comment` for `isTeamMember(principal)`, `write` and `manage` still owner only. `scope` is
+  `{kind:'visible'}`: the caller's own artifacts plus every `team` artifact (one store query, `listVisible`, below),
+  never "everything".
+- ADR 0013 adds `agentKeyPolicy`, and `accessSettingsPolicy(deps)`, built on `createCapabilityService(deps).context(...)` and `levelFor`
   (ADR 0006), for guests.
+
+**Visibility is a field, not an assumption.** Decision (Sean, 2026-12-15): an artifact is either `private` (owner
+only) or `team` (team members read and comment). There is no "all staff read everything" default.
+
+```ts
+type Visibility = 'private' | 'team';
+interface ArtifactMeta { readonly visibility?: Visibility }          // absent reads as 'private'
+interface StoreCapabilities { readonly keepsVisibility?: boolean }   // a store that cannot keep it refuses 'team', like keepsRuntimeDeclaration
+interface ArtifactStore {
+  /** Owner's own plus every `team` artifact, newest change first. */
+  listVisible?(options: { readonly owner: string; readonly limit: number }): Promise<{ readonly items: ArtifactMeta[]; readonly total: number }>;
+}
+```
+
+The owner changes it with `artifact_visibility` (a `manage` tool: `{ id, visibility }`, owner only, audited by an
+`artifact.visibility_changed` event) and it is shown in `view()`. New artifacts are `private` unless the host sets a
+default (`options.defaultVisibility`, default `'private'`). Absent means private, so nothing existing becomes readable by
+an upgrade. Left Hook migrates its existing artifacts to `team` **explicitly**, in the data import (Implementation
+notes), not by a policy default. `isTeamMember` is the host's function (Left Hook: any principal that passed
+internal-mcp's allow-list; `Principal.org` may refine it for multi-org hosts).
 
 **Capability redaction.** `view()` takes the viewer's allowed actions and includes `shareUrl` only when `manage` is
 allowed, `passwordProtected` only when `read` is. This is a behaviour change for no one today (owner-only means the
-caller always has `manage`) and the guard that makes staff-wide read safe.
+caller always has `manage`) and the guard that makes team visibility safe.
 
-Left Hook: `staffReadPolicy({ isStaff: () => true })`, because internal-mcp's own OAuth already admits only staff.
+Left Hook: `visibilityPolicy({ isTeamMember: () => true })`, because internal-mcp's own OAuth already admits only staff.
 Its `mine: true` argument maps to `scope({mine:true})` returning `owner`; the kit's `artifact_list` schema gains an
 optional `mine` (ignored when the scope is already `owner`).
 
@@ -278,7 +300,7 @@ store's `keepsRuntimeDeclaration` is false, so a stray one is refused anyway, `a
 The kit also already **knows** several facts it throws away, and Left Hook reports them. Added to the use cases'
 returns and to the default payloads (additive keys, so no default shape loses anything): `created` (a share call that
 minted a token; `shareArtifact` has it implicitly at `:244`), `revoked` (unshare removed a token), `bytes` (size of the
-current version), `total` (from `listAll`). `viewerUrl` is an alias of `url` in the default payload; `mine` and
+current version), `total` (from `listVisible`). `viewerUrl` is an alias of `url` in the default payload; `mine` and
 `shared` are Left Hook decorations (`mine = principal.id === meta.owner`, `shared = Boolean(shareUrl)`), computed in
 `success` from `meta`.
 
@@ -295,26 +317,34 @@ it rather than failing (an org is advisory, unlike a capability declaration, whi
 refuses to lose). The kit never reads `ownerOrg` to authorize; hosts do, in their `ArtifactPolicy`. Left Hook's
 `ownerOrgId` is exactly this.
 
-### 9. Store concurrency token (only if needed)
+### 9. Store: Left Hook moves onto the kit's Postgres adapter (decision), so no store-token port
 
-Left Hook's repository is read-modify-replace with an etag (`MetaRead { meta, etag }`, `replaceMeta(meta, etag)`). The
-kit's contract is `expectVersion`. Mapping one to the other without a port change is possible, because
-`putWithBodies` lets an adapter nonce its bodies and remember the version-to-key mapping, and an adapter built **per
-invocation** (what seanspeaks.me does) can remember the etag from its last `get`. It is fragile: it is correct only if
-nothing re-reads the same id between `load` and commit, which `mutate` does not promise.
+Decision (Sean, 2026-12-15): Left Hook moves its artifact metadata and body writes onto the kit's Postgres adapter and
+keeps everything in the Postgres client support. In that adapter `expectVersion` is one conditional `UPDATE`
+(`docs/integrate-internal-mcp.md`), so the etag-style concurrency token, `getWithToken` and `expectToken` that an
+earlier draft offered are **not built**. Left Hook's Blobs repository, nonce'd body keys and etag code are deleted after
+the migration, not adapted.
 
-If a host needs it guaranteed, the optional extension is:
+**Migrating Left Hook's existing data** (done in the lefthook.com repo; the kit supplies the schema and an importer
+helper):
 
-```ts
-interface ArtifactStore { getWithToken?(id: ArtifactId): Promise<{ meta: ArtifactMeta; token: string } | null> }
-interface ArtifactWriteOptions { readonly expectToken?: string }
-interface StoreCapabilities { readonly conditionalToken?: boolean }
-```
+1. *Schema.* Apply the adapter's idempotent `SCHEMA_SQL` to the admin database. Nothing reads it yet.
+2. *One-time import.* A script walks `listMetas()` of the existing store (Blobs, or the admin-API repository, whichever
+   is authoritative for an id) and writes meta, version bodies and share-token rows with ids and share tokens copied
+   verbatim (22-char ids are accepted, `artifact.ts:25`; existing `/s/<token>` links keep working). It sets
+   `visibility: 'team'` and `ownerOrg` from the old `ownerOrgId` **explicitly**, which is where "migrate existing
+   artifacts to team" happens. It is idempotent (`on conflict do nothing`) and verified by counts and per-artifact byte
+   lengths and a hash of the current body.
+3. *Read-through period.* A `BodyStore`/`ArtifactStore` wrapper reads Postgres first and falls back to the old store
+   for an id the import has not reached; **writes go to Postgres only** from the moment the tools flip, and a row in
+   Postgres always wins. The old store is read-only from then on (Left Hook's own `ARTIFACTS_WRITES_PAUSED`, now the
+   kit's `WriteGate`, is used for the final delta: pause, re-run the import, flip, unpause).
+4. *Retire.* After a clean week with zero fallback reads (counted), delete the wrapper and the old store.
+5. *Rollback* until step 4 is "unflip the tools and resume writes on the old store" and costs only writes made since the
+   flip, which is why the pause-import-flip step is rehearsed on a branch deploy first.
 
-`mutate` uses it when present and falls back to `expectVersion` otherwise. **Recommendation: do not build this now.**
-Left Hook already has `postgres-repository.ts` and an admin-API repository beside the Blobs one, and
-`docs/integrate-internal-mcp.md` lays out the move to the kit's Postgres adapter, where `expectVersion` is a single
-conditional `UPDATE`. If that move happens, section 9 is moot. It is here so the choice is made deliberately.
+Unknown: how many artifacts and bytes Left Hook holds, hence the import duration and whether it fits one pause window;
+the script reports both on a dry run.
 
 ## Consequences
 
@@ -331,10 +361,10 @@ conditional `UPDATE`. If that move happens, section 9 is moot. It is here so the
   documented in one table (`docs/agent-allowances.md`), and covered by a test that asserts the **default** payloads are
   unchanged byte for byte (golden fixtures per tool).
 - **Unknowns.** (a) Whether Left Hook's agents and skills depend on exact tool descriptions: unknown; the adoption
-  step below diffs `tools/list` before flipping. (b) `listAll` over a store with thousands of artifacts: Left Hook's
+  step below diffs `tools/list` before flipping. (b) `listVisible` over a store with thousands of artifacts: Left Hook's
   `listMetas` already loads every meta and sorts in memory, which is O(n) per call; the kit's version must be limited
   by the store, and this is untested at Left Hook's scale. (c) Left Hook keeps `artifact_list` sorted by `updatedAt`
-  desc; the kit store's `list` order is adapter-defined. `listAll` must specify its order.
+  desc; the kit store's `list` order is adapter-defined. `listVisible` must specify its order.
 
 ## Alternatives considered
 
@@ -348,8 +378,9 @@ conditional `UPDATE`. If that move happens, section 9 is moot. It is here so the
 - **Ship the cheerio validator and the scrypt hasher in the kit.** The kit has no runtime dependencies
   (`package.json`) and scrypt is node-only while the default must run on Workers (`share-password.ts:11-15`). Hosts
   supply them; an optional `adapters/node-scrypt` subpath for the hasher is cheap and can come later.
-- **Make staff-wide read a boolean (`readScope: 'staff'`).** It would work for Left Hook and fail for the next host
-  (an org-scoped read, a team-scoped read, ADR 0013's guests). A policy function is the same code with room.
+- **Make read scope a boolean (`readScope: 'staff'`) or default everything to team-readable.** It would work for Left
+  Hook and fail for the next host, and it makes a private draft impossible. A per-artifact `visibility` plus a policy
+  function covers org-scoped hosts and ADR 0013's guests. A policy function is the same code with room.
 
 ## Implementation notes
 
@@ -363,12 +394,13 @@ are rough diff sizes (S under 150 lines, M under 500, L over).
 4. **SharePasswordHasher.** S. The built-in PBKDF2 moves behind the interface unchanged; a test pins the stored format.
 5. **PagePolicy, `notes`, `updateArtifactDetailed`.** M. `Artifact.create/update` take an injected `validate`.
 6. **ArtifactPolicy**: tool-to-action table, `authorised` through `review.ts`/`search.ts`/`listArtifacts`,
-   `ArtifactStore.listAll` (memory and Postgres implementations), `mine`, `shareUrl` redaction, `staffReadPolicy`. L, the
-   riskiest, and the one that makes staff-wide read possible. A test iterates every tool and asserts the default
+   `ArtifactMeta.visibility`, `artifact_visibility`, `ArtifactStore.listVisible` (memory and Postgres), `mine`, `shareUrl`
+   redaction, `visibilityPolicy`. L, the riskiest, and the one that makes team read possible. A test iterates every tool and asserts the default
    policy returns the same code as before.
-7. *(Optional, decide with Left Hook)* **Store concurrency token.** M.
-8. **Left Hook adoption** (in the lefthook.com repo, not this one): (a) a `kit-tools.ts` that builds the config above;
+7. ~~Store concurrency token~~ **Dropped** (section 9).
+8. **Left Hook adoption** (in the lefthook.com repo, not this one): (0) the data migration in section 9 (schema, import with
+   `visibility: 'team'`, read-through, flip); (a) a `kit-tools.ts` that builds the config above;
    (b) a contract test that records every current tool's `tools/list` entry and a golden result per tool, and fails on
    a difference outside a named allow-list; (c) run both surfaces in shadow in a branch deploy, kit surface behind the
    same tool names; (d) flip read tools, then write tools, one release apart; (e) delete the hand-written tools.
-   Rollback at every step is "point the registry back", because the data layout never changes.
+   Rollback until the old store is retired is described in section 9.
