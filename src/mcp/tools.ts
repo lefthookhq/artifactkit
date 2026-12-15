@@ -996,7 +996,8 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
     })
     .map((spec) => {
       if (!options.describe) return spec;
-      const described = options.describe(spec);
+      // A copy, so a host that trims a schema in place cannot change the module-level specs every other mount shares.
+      const described = options.describe(structuredClone(spec));
       if (described.name !== spec.name) {
         throw new Error(`describe() must not rename a tool (${spec.name} became ${described.name})`);
       }

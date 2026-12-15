@@ -135,6 +135,24 @@ test('describe can trim a schema property, and it sees every listed tool exactly
   assert.equal('html' in props, true);
 });
 
+test('describe may edit a spec in place without changing any other mount', async () => {
+  const before = JSON.stringify((await mount()).tools.specs);
+  const trimmed = await mount({
+    describe: (spec) => {
+      if (spec.name === 'artifact_publish') {
+        delete (spec.inputSchema as { properties: Record<string, unknown> }).properties.html;
+        (spec as { description: string }).description = 'edited in place';
+      }
+      return spec;
+    },
+  });
+  const publish = trimmed.tools.specs.find((s) => s.name === 'artifact_publish')!;
+  assert.equal(publish.description, 'edited in place');
+  assert.equal('html' in (publish.inputSchema as { properties: Record<string, unknown> }).properties, false);
+  // A mount created before and after is untouched.
+  assert.equal(JSON.stringify((await mount()).tools.specs), before);
+});
+
 test('describe may not rename a tool', async () => {
   await assert.rejects(
     async () => mount({ describe: (spec) => ({ ...spec, name: `${spec.name}_x` }) }),
