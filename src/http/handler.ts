@@ -353,13 +353,14 @@ export function createArtifactHandler(options: HandlerOptions): (request: Reques
 
       const form = await readForm(request);
       if (!form) return rerender(400, 'That submission could not be read; try once more.');
-      if (!(await verifyShareGatePassword(options.deps, target, typeof form.password === 'string' ? form.password : ''))) {
+      const verdict = await verifyShareGatePassword(options.deps, target, typeof form.password === 'string' ? form.password : '');
+      if (!verdict.ok) {
         // Never echoes the attempt; the page says only that it did not match.
         return rerender(401, 'That password did not match. Try again.');
       }
 
       const next = new URL(url);
-      next.searchParams.set('k', await mintUnlockProof(target.passphrase, token, at + UNLOCK_TTL_SECONDS));
+      next.searchParams.set('k', await mintUnlockProof(verdict.passphrase, token, at + UNLOCK_TTL_SECONDS));
       return new Response(null, {
         status: 303,
         headers: {

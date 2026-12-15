@@ -162,7 +162,8 @@ export function resolveSharePasswordHashers(config: SharePasswordConfig = {}): R
 /** Hash with the current hasher. The result must carry its prefix, or it could never verify again. */
 export async function hashSharePassword(password: string, config?: SharePasswordConfig): Promise<string> {
   const { current } = resolveSharePasswordHashers(config);
-  const stored = await current.hash(password);
+  // Every format sees the same NFKC form `checkSharePassword` returns, so set and verify always agree.
+  const stored = await current.hash(password.normalize('NFKC'));
   if (typeof stored !== 'string' || !stored.startsWith(current.prefix)) {
     throw new TypeError('A share password hasher must return a value that starts with its prefix');
   }
@@ -181,7 +182,7 @@ export async function verifySharePassword(password: string, stored: string, conf
   const hasher = hasherFor(stored, config);
   if (!hasher) return false;
   try {
-    return (await hasher.verify(password, stored)) === true;
+    return (await hasher.verify(password.normalize('NFKC'), stored)) === true;
   } catch {
     return false;
   }
@@ -277,19 +278,29 @@ export interface SharePasswordStale {
 
 /**
  * The visitor-facing check: verify, and when it passes against a stale hash tell the host (if it opted
- * in). The callback is best-effort and never changes the answer.
+ * in). The callback is best-effort and never changes the answer. On success the result names the hash
+ * the unlock proof must be keyed by: the one now stored (the callback may have replaced it, and a proof
+ * is an HMAC of the stored string), or the previous one when nothing was rewritten.
  */
-export async function verifyShareGatePassword(deps: Deps, target: ShareGateTarget, password: string): Promise<boolean> {
-  if (!(await verifySharePassword(password, target.passphrase, deps))) return false;
+export async function verifyShareGatePassword(
+  deps: Deps,
+  target: ShareGateTarget,
+  password: string,
+): Promise<{ readonly ok: false } | { readonly ok: true; readonly passphrase: string }> {
+  if (!(await verifySharePassword(password, target.passphrase, deps))) return { ok: false };
   // The hook runs on every good verify (a host may count stale hashes); only a callback writes anything.
   const stale = shareHashIsStale(target.passphrase, deps);
   const notify = deps.onSharePasswordStale;
-  if (notify && stale) {
-    try {
-      await notify({ artifactId: target.artifactId, previous: target.passphrase, replacement: await hashSharePassword(password, deps) });
-    } catch {
-      /* A failed rewrite must not lock out a reader who typed the right passphrase. */
-    }
+  if (!notify || !stale) return { ok: true, passphrase: target.passphrase };
+  try {
+    await notify({ artifactId: target.artifactId, previous: target.passphrase, replacement: await hashSharePassword(password, deps) });
+  } catch {
+    /* A failed rewrite must not lock out a reader who typed the right passphrase. */
   }
-  return true;
+  try {
+    const now = (await deps.store.get(target.artifactId))?.sharePasswordHash;
+    return { ok: true, passphrase: now || target.passphrase };
+  } catch {
+    return { ok: true, passphrase: target.passphrase };
+  }
 }

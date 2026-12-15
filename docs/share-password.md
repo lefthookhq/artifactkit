@@ -90,6 +90,7 @@ const deps: Deps = {
   hasher that throws or returns anything other than exactly `true`.
 - **Hashes already stored keep working.** No migration. Unlock proofs are keyed by the stored string,
   so mixed formats change nothing about proofs, and changing a passphrase still kills every proof.
+- **Passphrases reach your hasher NFKC-normalised**, the same form the length check returns, so a passphrase unlocks with the text that set it.
 - **Your hasher's contract:** `hash` returns a value starting with `prefix` (the kit refuses anything
   else rather than store a hash that could never verify); `verify` compares in constant time (the
   exported `constantTimeEqual` is the one the built-in uses), returns `false` rather than throwing on a
@@ -98,7 +99,7 @@ const deps: Deps = {
 - **No rehash on verify by default.** A serving path may be read-only, so verifying never writes.
   `needsRehash(stored)` is consulted after a successful verify; if it says yes and the host installed
   `Deps.onSharePasswordStale`, that callback receives `{ artifactId, previous, replacement }` and the
-  host does its own compare-and-set write. Without the callback nothing happens. Callback errors are
+  host does its own compare-and-set write. If it does write, the unlock proof for that visit is keyed by the hash now stored, so the redirect still unlocks. Without the callback nothing happens. Callback errors are
   swallowed, so a failed rewrite never locks out a reader who typed the right passphrase.
 - **Hashes are never returned.** Tool and API responses carry `passwordProtected` only; the 4 to 128
   character rule is unchanged.

@@ -236,3 +236,43 @@ test('share tool responses report passwordProtected and never the hash', async (
   assert.equal(long.isError, true);
   assert.equal((await t.call('artifact_share', { id: created.id, password: 'abcd' })).isError, undefined);
 });
+
+test('custom verifiers see the same NFKC form the hash was written from', async () => {
+  const verbatim: SharePasswordHasher = {
+    prefix: 'raw$',
+    hash: async (p) => `raw$${p}`,
+    verify: async (p, stored) => stored === `raw$${p}`,
+  };
+  const config = { passwordHasher: verbatim };
+  const stored = await hashSharePassword('ＡＢＣＤ', config);
+  assert.equal(stored, 'raw$ABCD');
+  assert.equal(await verifySharePassword('ＡＢＣＤ', stored, config), true);
+  assert.equal(await verifySharePassword('ABCD', stored, config), true);
+});
+
+test('when the host persists the rewrite, the unlock proof is keyed by the stored hash', async () => {
+  const harness = await memoryHarness();
+  const base = { ...harness.deps, passwordHasher: demoHasher() };
+  const { meta } = await publishArtifact(base, { title: 'T', html: PAGE, owner: 'alex' });
+  const { token } = await shareArtifact(base, { id: meta.id, by: 'alex', password: PASSWORD });
+  const old = `argon2id$s0$${createHash('sha256').update(`s0:${PASSWORD}`).digest('hex')}`;
+  await base.store.put({ ...(await base.store.get(meta.id))!, sharePasswordHash: old } as never);
+
+  const deps = {
+    ...base,
+    onSharePasswordStale: async (event: SharePasswordStale) => {
+      const current = (await base.store.get(event.artifactId))!;
+      if (current.sharePasswordHash === event.previous) await base.store.put({ ...current, sharePasswordHash: event.replacement } as never);
+    },
+  };
+  const handler = createArtifactHandler({ deps, artifactsHost: 'artifacts.test', frameAncestors: [] });
+  const res = await handler(new Request(`https://artifacts.test/s/${token}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ password: PASSWORD }).toString(),
+  }));
+  assert.equal(res.status, 303);
+  assert.notEqual(await storedHash(deps, meta.id), old, 'the host rewrote it');
+  const followed = await handler(new Request(`https://artifacts.test${res.headers.get('location')}`));
+  assert.equal(followed.status, 200, 'the redirect unlocks instead of returning to the form');
+});
