@@ -72,3 +72,34 @@ is a bare link.
 Algorithm: `pbkdf2-sha256$210000$<salt>$<key>`, base64url. WebCrypto rather than `node:crypto`, because
 the same core runs on Workers, Deno and Bun; the stored value names its algorithm, so a node-only
 deployment can add scrypt later without invalidating anything already stored.
+## Other hash formats
+
+The format is a port. `SharePasswordHasher` is a `prefix`, `hash()`, `verify()` and an optional
+`needsRehash()`; the built-in PBKDF2 is exported as `pbkdf2Hasher` and is the default.
+
+```ts
+const deps: Deps = {
+  // ...
+  passwordHasher: myHasher,            // writes every new hash (prefix e.g. "argon2id$")
+  passwordHashers: [legacyHasher],     // further formats that may verify (e.g. prefix "scrypt$")
+};
+```
+
+- **Verification picks by prefix.** `pbkdf2Hasher` and `passwordHasher` can always verify; add others
+  through `passwordHashers`. A stored value whose prefix nobody claims **fails closed**, and so does a
+  hasher that throws or returns anything other than exactly `true`.
+- **Hashes already stored keep working.** No migration. Unlock proofs are keyed by the stored string,
+  so mixed formats change nothing about proofs, and changing a passphrase still kills every proof.
+- **Passphrases reach your hasher NFKC-normalised**, the same form the length check returns, so a passphrase unlocks with the text that set it.
+- **Your hasher's contract:** `hash` returns a value starting with `prefix` (the kit refuses anything
+  else rather than store a hash that could never verify); `verify` compares in constant time (the
+  exported `constantTimeEqual` is the one the built-in uses), returns `false` rather than throwing on a
+  value it cannot parse, and logs neither argument. Prefixes must be non-empty and unique; a bad
+  configuration throws when `createArtifactTools` or `createArtifactHandler` is constructed.
+- **No rehash on verify by default.** A serving path may be read-only, so verifying never writes.
+  `needsRehash(stored)` is consulted after a successful verify; if it says yes and the host installed
+  `Deps.onSharePasswordStale`, that callback receives `{ artifactId, previous, replacement }` and the
+  host does its own compare-and-set write. If it does write, the unlock proof for that visit is keyed by the hash now stored, so the redirect still unlocks. Without the callback nothing happens. Callback errors are
+  swallowed, so a failed rewrite never locks out a reader who typed the right passphrase.
+- **Hashes are never returned.** Tool and API responses carry `passwordProtected` only; the 4 to 128
+  character rule is unchanged.
