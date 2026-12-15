@@ -158,6 +158,8 @@ const tools = createArtifactTools(deps, {
 | `artifact_comment_reply` | `id`, `threadId`, `body`, optional `origin` (the tool already exists; `origin` appears only with `agentComments`) | `{ id, threadId, status, comment }` |
 | `artifact_comment_resolve` | `id`, `threadId`, and `status` (`"open"` or `"resolved"`) or the older boolean `resolved` | `{ id, threadId, status }` |
 
+Hosts that want exactly the comment tools can mount `only: TOOL_GROUPS.comment`; unlisted tools are also refused in `call()`.
+
 `artifact_comment_resolve` has existed since 0.10 behind `resolveComments`. It is now listed when either
 `resolveComments` or `agentComments` is on, and it accepts `status` as well as `resolved` (if both are sent they
 must agree).
