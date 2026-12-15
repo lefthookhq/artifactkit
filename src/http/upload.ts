@@ -10,6 +10,7 @@
 
 import { invalid, quotaExceeded } from '../domain/errors.ts';
 import { redeemUpload } from '../application/upload.ts';
+import { noteFields } from '../application/page-policy.ts';
 import type { Deps } from '../application/artifacts.ts';
 import type { ArtifactMeta } from '../domain/artifact/artifact.ts';
 import { errorResponse, fail, json } from './json.ts';
@@ -59,7 +60,7 @@ export async function handleUpload(
       declaredBytes: length !== null && /^\d{1,12}$/.test(length) ? Number(length) : null,
       read: (maxBytes) => readBounded(request, maxBytes),
     });
-    return json({ operation: result.operation, ...render(result.meta) }, result.operation === 'publish' ? 201 : 200);
+    return json({ operation: result.operation, ...render(result.meta), ...noteFields(result.notes) }, result.operation === 'publish' ? 201 : 200);
   } catch (error) {
     return errorResponse(error);
   }

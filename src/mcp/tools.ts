@@ -13,19 +13,22 @@ import {
   publishArtifact,
   shareArtifact,
   unshareArtifactResult,
-  updateArtifact,
+  updateArtifactDetailed,
   toCode,
   type Deps,
 } from '../application/artifacts.ts';
+import { noteFields, type PageNote } from '../application/page-policy.ts';
 import { createStateService } from '../application/state.ts';
 import { searchVersions, validateQuery, validateLimit, validateArtifactId, REGEX_UNSUPPORTED, SEARCH_BOUNDS } from '../application/search.ts';
 import { mintUploadTicket } from '../application/upload.ts';
 import { withDefaultActivity } from '../application/events.ts';
+import { resolveSharePasswordHashers } from '../application/share-password.ts';
 import { createCapabilityService } from '../application/capabilities/service.ts';
 import { dbActorOf } from '../application/capabilities/db.ts';
 import { isLevel } from '../domain/level/level.ts';
 import { DEFAULT_LIMITS, type Limits } from '../domain/policy/contract.ts';
 import { DomainError, type DomainErrorCode } from '../domain/errors.ts';
+import { assertWritesOpen, type WriteOp } from '../application/write-gate.ts';
 import type { ArtifactMeta } from '../domain/artifact/artifact.ts';
 import { readUsage, type UsageProvider } from './usage.ts';
 import { restoreVersion, resolveReviewThread, getReviewSnapshot, getReviewComments, postReviewReply, pollReviewEvents, addReviewComment } from '../application/review.ts';
@@ -99,6 +102,8 @@ export interface ToolSuccessContext {
   readonly payload: Record<string, unknown>;
   /** The artifact this call acted on, when it has one (publish, update, get, share, unshare). */
   readonly meta?: ArtifactMeta;
+  /** The page-policy notes this call produced (publish and update); empty for every other tool. */
+  readonly notes: readonly PageNote[];
 }
 
 /** What a host's `responses.failure` is told about a call that failed. */
@@ -608,6 +613,24 @@ export const TOOL_GROUPS = Object.freeze({
   webhook: Object.freeze(['webhook_subscribe', 'webhook_list', 'webhook_delete']),
 }) satisfies Readonly<Record<string, readonly string[]>>;
 
+/** The gate operation each mutating tool is checked as. Reads, usage and `artifact_review` are not here. */
+const TOOL_WRITE_OPS: Readonly<Record<string, WriteOp>> = Object.freeze({
+  artifact_publish: 'publish',
+  artifact_update: 'update',
+  artifact_upload_url: 'upload_mint',
+  artifact_share: 'share',
+  artifact_unshare: 'unshare',
+  artifact_delete: 'delete',
+  artifact_restore: 'restore',
+  artifact_state_set: 'state_write',
+  webhook_subscribe: 'webhook_write',
+  webhook_delete: 'webhook_write',
+  artifact_comment_reply: 'comment_write',
+  artifact_comment_add: 'comment_write',
+  artifact_comment_resolve: 'comment_write',
+});
+const DATA_WRITE_ACTIONS: ReadonlySet<string> = new Set(['set', 'update', 'str_replace', 'delete', 'batch']);
+
 const KNOWN_TOOLS: ReadonlySet<string> = new Set([...SPECS, ...AGENT_COMMENT_SPECS].map((spec) => spec.name));
 
 function checkedNames(label: 'only' | 'except', names: readonly string[] | undefined): ReadonlySet<string> | undefined {
@@ -621,6 +644,7 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
   const only = checkedNames('only', options.only);
   const except = checkedNames('except', options.except);
   const deps = withDefaultActivity(input);
+  resolveSharePasswordHashers(deps); // a malformed hasher configuration fails here, not on the first share
   const fallbackUrls = defaultUrlBuilder(options.baseUrl);
   const urls: UrlBuilder = {
     view: options.urls?.view ?? fallbackUrls.view,
@@ -665,8 +689,15 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
     name: string,
     args: Record<string, unknown>,
     principal: Principal,
-    seen: { meta?: ArtifactMeta },
+    seen: { meta?: ArtifactMeta; notes?: readonly PageNote[] },
   ): Promise<unknown> => {
+    // Authentication already happened in `call`; the gate comes next, before any argument is read or any store touched.
+    const writeOp: WriteOp | undefined = name === 'artifact_data' && DATA_WRITE_ACTIONS.has(String(args.action))
+      ? 'data_write'
+      : TOOL_WRITE_OPS[name];
+    if (writeOp !== undefined && (writeOp !== 'comment_write' || deps.gateComments === true)) {
+      await assertWritesOpen(deps, writeOp, principal.id);
+    }
     switch (name) {
       case 'artifact_upgrade':
       case 'artifact_usage':
@@ -688,7 +719,7 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
         return resolveReviewThread(deps, str(args, 'id'), principal.id, str(args, 'threadId'), resolved);
       }
       case 'artifact_publish': {
-        const { meta } = await publishArtifact(deps, {
+        const { meta, notes } = await publishArtifact(deps, {
           title: str(args, 'title'),
           html: str(args, 'html'),
           ...(typeof args.description === 'string' ? { description: args.description } : {}),
@@ -699,10 +730,11 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
           ...(principal.org === undefined ? {} : { ownerOrg: principal.org }),
         });
         seen.meta = meta;
-        return view(meta);
+        seen.notes = notes ?? [];
+        return { ...view(meta), ...noteFields(notes) };
       }
       case 'artifact_update': {
-        const meta = await updateArtifact(deps, {
+        const { meta, notes } = await updateArtifactDetailed(deps, {
           id: str(args, 'id'),
           by: principal.id,
           expectedVersion: num(args, 'expectedVersion'),
@@ -715,7 +747,8 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
           ...(args.normalize === true ? { normalize: true } : {}),
         });
         seen.meta = meta;
-        return view(meta);
+        seen.notes = notes ?? [];
+        return { ...view(meta), ...noteFields(notes) };
       }
       case 'artifact_upload_url': {
         const minted = await mintUploadTicket(deps, {
@@ -1011,7 +1044,7 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
       try {
         if (!listed.has(name)) throw new DomainError('invalid', `Unknown tool: ${name}`);
         const principal = await options.auth.authenticate(context);
-        const seen: { meta?: ArtifactMeta } = {};
+        const seen: { meta?: ArtifactMeta; notes?: readonly PageNote[] } = {};
         /** The host's last word on an object payload; anything else (a bare null, an array) is left alone. */
         const finish = async <T>(raw: T): Promise<T> => {
           const hook = options.responses?.success;
@@ -1021,6 +1054,7 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
             principal,
             args,
             payload: raw as Record<string, unknown>,
+            notes: seen.notes ?? [],
             ...(seen.meta === undefined ? {} : { meta: seen.meta }),
           })) as T;
         };

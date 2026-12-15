@@ -25,6 +25,7 @@ import { atLeast, levelRank, maxLevel, narrowLevel, type Level } from '../../dom
 import type { Principal } from '../../domain/principal.ts';
 import { getArtifactMeta, type Deps } from '../artifacts.ts';
 import { createDbService, type DbService } from '../db.ts';
+import { assertWritesOpen, type WriteOp } from '../write-gate.ts';
 import { artifactModule } from './artifact.ts';
 import { commentsModule } from './comments.ts';
 import { dbModule } from './db.ts';
@@ -60,6 +61,25 @@ export interface CapabilityService {
 export interface CapabilityServiceOptions extends PermissionsOptions, Tier3Options {
   /** Extra modules, keyed by capability name: how `assets`, `files`, `room` and the rest plug in. */
   readonly modules?: readonly CapabilityModule[];
+}
+
+/** The gate operation a capability call is, or `undefined` for a read or an ephemeral call. */
+function writeOpOfCapability(cap: string, op: string): WriteOp | undefined {
+  switch (cap) {
+    case 'storage':
+      return op === 'set' || op === 'delete' ? 'state_write' : undefined;
+    case 'db':
+      return op === 'set' || op === 'update' || op === 'delete' || op === 'acquire' ? 'data_write' : undefined;
+    case 'artifact':
+    case 'self':
+      return op === 'publish' ? 'update' : undefined;
+    case 'assets':
+      return op === 'upload' || op === 'delete' ? 'asset_write' : undefined;
+    case 'comments':
+      return op === 'create' || op === 'reply' || op === 'resolve' ? 'comment_write' : undefined;
+    default:
+      return undefined;
+  }
 }
 
 export function createCapabilityService(deps: Deps, options: CapabilityServiceOptions = {}): CapabilityService {
@@ -141,8 +161,21 @@ export function createCapabilityService(deps: Deps, options: CapabilityServiceOp
     },
 
     async call(ctx, cap, op, args = {}) {
+      // The caller has been resolved and the capability checked as available before the gate speaks, so a visitor
+      // the page would refuse anyway learns nothing about the pause.
+      const gated = async () => {
+        const writeOp = writeOpOfCapability(cap, op);
+        // Every gated operation refuses an anonymous caller (and a viewer who may not comment or upload) in its own
+        // module. Those refusals come first, so an anonymous visitor cannot use the gate to learn the pause state.
+        const mayAttempt = ctx.principal !== null &&
+          (writeOp !== 'comment_write' || ctx.comment) && (writeOp !== 'asset_write' || atLeast(ctx.level, 'admin'));
+        if (mayAttempt && writeOp !== undefined && (writeOp !== 'comment_write' || deps.gateComments === true)) {
+          await assertWritesOpen(deps, writeOp, ctx.principal?.id);
+        }
+      };
       if (cap === 'storage') {
         if (!deps.state || !ctx.principal) throw forbidden('Capability not available');
+        await gated();
         return storageModule.call({ ...ctx, config: {}, db }, op, args);
       }
       const descriptor = describeCapability(cap);
@@ -151,6 +184,7 @@ export function createCapabilityService(deps: Deps, options: CapabilityServiceOp
       if (!available(ctx, descriptor.name)) throw forbidden('Capability not available');
       const module = modules.get(descriptor.name);
       if (!module) throw forbidden('Capability not available');
+      await gated();
       const context: CapabilityContext = { ...ctx, config: ctx.declared[descriptor.name] ?? {}, db };
       return module.call(context, op, args);
     },

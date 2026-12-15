@@ -169,7 +169,7 @@ const tools = createArtifactTools(deps, {
   first share or a rotation; `false` when it returned the live one), `revoked` (on `artifact_unshare`: there was
   a live link and this call killed it), `bytes` (on every artifact view: the size of the current version's HTML) and
   `viewerUrl` (on every artifact view: an alias of `url`, built by `urls.view`).
-- **`responses.success`** receives `{ tool, principal, args, payload, meta? }` and returns the payload to
+- **`responses.success`** receives `{ tool, principal, args, payload, meta?, notes }` and returns the payload to
   serialise (the same object or a new one; it may be async). `meta` is present when the call acted on one
   artifact (publish, update, get, share, unshare). It runs for every tool whose payload is an object, including
   `artifact_review`, whose summary is also its `structuredContent`; a bare `null` or an array is left alone. A
@@ -180,7 +180,7 @@ const tools = createArtifactTools(deps, {
   type into wire errors. (The kit's own handler-level errors are still caught and passed to the hook; only what the
   hook throws escapes.)
 
-Not part of this change: redacting share URLs, and page-contract notes in results.
+`notes` is the page-policy notes the call produced (publish and update; an empty list for every other tool). An `allowed` set of actions is not offered: the kit has no authorization policy yet. Not part of this change: redacting share URLs.
 
 ### Owner organisation
 

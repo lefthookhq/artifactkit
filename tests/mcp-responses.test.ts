@@ -438,3 +438,15 @@ test('scenarioDeps is deterministic, so the baseline stays comparable', async ()
   assert.deepEqual(a, b);
   assert.ok(scenarioDeps());
 });
+
+test('responses.success receives the page-policy notes of a publish, and an empty list elsewhere', async () => {
+  const got: Record<string, number> = {};
+  const { tools } = await mount({
+    responses: { success: ({ tool, notes, payload }) => { got[tool] = notes.length; return payload; } },
+  });
+  const fragment = '<title>F</title><h1>Hi</h1>';
+  const published = body(await tools.call('artifact_publish', { title: 'F', html: fragment, normalize: true }));
+  assert.equal(published.notes?.[0]?.code, 'wrapped_fragment');
+  await tools.call('artifact_list', {});
+  assert.deepEqual(got, { artifact_publish: 1, artifact_list: 0 });
+});

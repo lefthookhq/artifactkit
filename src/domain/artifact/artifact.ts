@@ -5,7 +5,7 @@
  */
 
 import { conflict, forbidden, invalid } from '../errors.ts';
-import { validatePage, type Limits } from '../policy/contract.ts';
+import { validatePage, type Limits, type PageReport } from '../policy/contract.ts';
 import {
   CONTRACT,
   EMPTY_DECLARATION,
@@ -168,6 +168,11 @@ export interface CreateInput {
   readonly contract?: unknown;
   /** Advisory owner organisation (ADR 0011); the application layer passes it only to a store that keeps it. */
   readonly ownerOrg?: string;
+  /**
+   * Replaces the kit's page validator (`validatePage`). Injected by the application layer from the host's
+   * page policy, never read from a request; omitted means today's validator.
+   */
+  readonly validate?: (html: string, limits: Limits) => PageReport;
 }
 
 export interface UpdateInput {
@@ -194,6 +199,8 @@ export interface UpdateInput {
    * owner rule applies.
    */
   readonly authorised?: boolean;
+  /** As on `CreateInput`: the host's page validator, applied to the page AFTER any `edits` are applied. */
+  readonly validate?: (html: string, limits: Limits) => PageReport;
 }
 
 interface ArtifactState extends Omit<ArtifactMeta, 'versions'> {
@@ -214,7 +221,7 @@ export class Artifact {
 
   static create(input: CreateInput): Artifact {
     const title = normaliseTitle(input.title);
-    const page = validatePage(input.html, input.limits);
+    const page = (input.validate ?? validatePage)(input.html, input.limits);
     const now = input.now.toISOString();
     const declared = mergeDeclaration(EMPTY_DECLARATION, {
       ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
@@ -293,7 +300,7 @@ export class Artifact {
     }
 
     const html = input.html !== undefined ? input.html : applyEdits(this.htmlAt(), input.edits ?? []);
-    const page = validatePage(html, input.limits);
+    const page = (input.validate ?? validatePage)(html, input.limits);
     const now = input.now.toISOString();
     const declared =
       input.capabilities === undefined && input.contract === undefined

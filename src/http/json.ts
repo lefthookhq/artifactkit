@@ -14,6 +14,13 @@ export const fail = (status: number, error: string, message: string, extra: Reco
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
+/** `Retry-After` for a 503: the host's own estimate when it gave a usable one, else the default of 30 seconds. */
+export const DEFAULT_RETRY_AFTER_SECONDS = 30;
+const retryAfterOf = (detail: Record<string, unknown>): number => {
+  const given = detail.retryAfterSeconds;
+  return typeof given === 'number' && Number.isFinite(given) && given >= 0 ? Math.ceil(given) : DEFAULT_RETRY_AFTER_SECONDS;
+};
+
 /** The one mapping from a thrown error to a response. Anything unrecognised is a 500 that leaks nothing. */
 export function errorResponse(error: unknown): Response {
   const code = toCode(error);
@@ -35,6 +42,11 @@ export function errorResponse(error: unknown): Response {
       return fail(413, 'quota_exceeded', messageOf(error), detail);
     case 'resource_exhausted':
       return fail(429, 'resource_exhausted', messageOf(error), detail);
+    case 'unavailable': {
+      const response = fail(503, 'unavailable', messageOf(error), detail);
+      response.headers.set('retry-after', String(retryAfterOf(detail)));
+      return response;
+    }
     default:
       console.error('[artifactkit api]', error);
       return fail(500, 'internal', 'Unexpected error');

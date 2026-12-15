@@ -25,6 +25,20 @@ export function buildDocument(base: string, { embeds = true }: { embeds?: boolea
     },
   };
 
+  // Present on a publish or update answer only when the page policy said something about the page (ADR 0011).
+  const pageNotes = {
+    type: 'object',
+    properties: {
+      notes: {
+        type: 'array',
+        description: 'What the kit or the host did to the page, for example wrapping a fragment. Absent when nothing was said.',
+        items: { type: 'object', required: ['code', 'message'], properties: { code: { type: 'string', example: 'wrapped_fragment' }, message: { type: 'string' } } },
+      },
+      note: { type: 'string', description: 'The message of the one note, when there is exactly one.' },
+    },
+  };
+  const withNotes = { allOf: [{ $ref: '#/components/schemas/Artifact' }, pageNotes] };
+
   const error = {
     type: 'object',
     required: ['error', 'message'],
@@ -123,7 +137,7 @@ export function buildDocument(base: string, { embeds = true }: { embeds?: boolea
             },
           },
           responses: {
-            '201': { description: 'Published', content: { 'application/json': { schema: { $ref: '#/components/schemas/Artifact' } } } },
+            '201': { description: 'Published', content: { 'application/json': { schema: withNotes } } },
             ...replies(),
           },
         },
@@ -268,7 +282,7 @@ export function buildDocument(base: string, { embeds = true }: { embeds?: boolea
             },
           },
           responses: {
-            '200': { description: 'New version', content: { 'application/json': { schema: { $ref: '#/components/schemas/Artifact' } } } },
+            '200': { description: 'New version', content: { 'application/json': { schema: withNotes } } },
             ...replies(),
           },
         },
@@ -730,7 +744,7 @@ export function buildDocument(base: string, { embeds = true }: { embeds?: boolea
             'size limit, 403 for an expired, spent, forged or wrong-artifact ticket, 409 for a stale version.',
           security: [],
           requestBody: { required: true, content: { 'text/html': { schema: { type: 'string' } } } },
-          responses: { '200': { description: 'Updated' }, '201': { description: 'Published' }, '413': { description: 'Over the size limit' }, ...replies() },
+          responses: { '200': { description: 'Updated', content: { 'application/json': { schema: withNotes } } }, '201': { description: 'Published', content: { 'application/json': { schema: withNotes } } }, '413': { description: 'Over the size limit' }, ...replies() },
         },
       },
       '/api/artifacts/{id}/cap': {
