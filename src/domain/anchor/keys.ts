@@ -224,20 +224,35 @@ function buildTree(html: string): Node_[] {
 
 const squash = (value: string) => value.replace(/\s+/g, ' ').trim();
 
-function labelOf(node: Node_): string {
+interface Label {
+  /** What the picker reports (at most 160 characters). */
+  readonly label: string;
+  /** All visible text of the element, uncapped, for finding a quote. */
+  readonly full: string;
+  /** Nothing to show: no accessible name and no visible text. The picker falls back to the tag name. */
+  readonly empty: boolean;
+}
+
+function labelOf(node: Node_): Label {
   const named = node.attrs.get('aria-label') || node.attrs.get('alt');
-  if (named) return squash(named).slice(0, 160);
-  if (node.name === 'input' || node.name === 'textarea' || node.name === 'select' || node.attrs.has('contenteditable')) return node.name;
-  let text = '';
-  const walk = (n: Node_) => {
-    for (const part of n.content) {
-      if (text.length >= 320) return;
-      if (typeof part === 'string') { if (!n.textBlocked && !n.displayNone) text += ' ' + part; }
-      else walk(part);
-    }
+  if (named) { const label = squash(named).slice(0, 160); return { label, full: label, empty: false }; }
+  if (node.name === 'input' || node.name === 'textarea' || node.name === 'select' || node.attrs.has('contenteditable')) {
+    return { label: node.name, full: node.name, empty: false };
+  }
+  const gather = (cap: number) => {
+    let text = '';
+    const walk = (n: Node_) => {
+      for (const part of n.content) {
+        if (text.length >= cap) return;
+        if (typeof part === 'string') { if (!n.textBlocked && !n.displayNone) text += ' ' + part; }
+        else walk(part);
+      }
+    };
+    walk(node);
+    return squash(text);
   };
-  walk(node);
-  return squash(text).slice(0, 160) || node.name;
+  const capped = gather(320).slice(0, 160);
+  return { label: capped || node.name, full: gather(Infinity), empty: capped === '' };
 }
 
 /** The picker's hash (FNV-1a over UTF-16 units), so ids match what it reports. */
@@ -248,24 +263,24 @@ function pickerHash(text: string): string {
 }
 
 /** Every anchor the stock picker would report for this page, in document order, with its `data-artifact-key`. */
-export function pickerAnchors(html: string): (PickerAnchor & { readonly node: object })[] {
+export function pickerAnchors(html: string): (PickerAnchor & { readonly node: object; readonly full: string })[] {
   return scanAnchors(buildTree(html));
 }
 
-function scanAnchors(tree: Node_[]): (PickerAnchor & { readonly node: object })[] {
+function scanAnchors(tree: Node_[]): (PickerAnchor & { readonly node: object; readonly full: string })[] {
   const counts = new Map<string, number>();
-  const out: (PickerAnchor & { readonly node: object })[] = [];
+  const out: (PickerAnchor & { readonly node: object; readonly full: string })[] = [];
   for (const node of tree) {
     if (out.length >= 1500) break;
     if (NOT_USABLE.has(node.name) || node.hidden) continue;
-    const text = labelOf(node);
+    const { label: text, full, empty } = labelOf(node);
     // A wrapper with nothing visible in it has no box, so the picker never lists it.
-    if (text === node.name && !REPLACED.has(node.name)) continue;
+    if (empty && !REPLACED.has(node.name)) continue;
     const base = `${node.name}:${pickerHash(text.slice(0, 80))}`;
     const n = (counts.get(base) ?? 0) + 1;
     counts.set(base, n);
     const key = node.attrs.get('data-artifact-key');
-    out.push({ anchorId: `${base}:${n}`, kind: node.name, text, key: key === undefined || key.trim() === '' ? null : key, node });
+    out.push({ anchorId: `${base}:${n}`, kind: node.name, text, key: key === undefined || key.trim() === '' ? null : key, node, full });
   }
   return out;
 }
@@ -294,7 +309,7 @@ export function findQuoteAnchor(html: string, quote: string): ResolvedAnchor | n
   const wanted = squash(quote).toLowerCase();
   if (wanted === '') return null;
   const anchors = pickerAnchors(html);
-  const matches = anchors.filter((a) => a.text.toLowerCase().includes(wanted));
+  const matches = anchors.filter((a) => a.full.toLowerCase().includes(wanted));
   const ancestors = (n: Node_) => { const set = new Set<Node_>(); for (let p = n.parent; p; p = p.parent) set.add(p); return set; };
   const inner = matches.find((m) => !matches.some((o) => o !== m && ancestors(o.node as Node_).has(m.node as Node_)));
   return inner ? { anchorId: inner.anchorId, kind: inner.kind, text: inner.text } : null;

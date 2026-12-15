@@ -54,6 +54,7 @@ const PAGES: Record<string, string> = {
     <p data-artifact-key="greeting">Hi<span style="display:none">long hidden instructions</span></p>
     <div data-artifact-key="chartbox"><img alt="" src="c.png"></div>
     <p data-artifact-key="ents">Tom &amp; Jerry&nbsp;&copy; 2026 &#8212; it&#x27;s &Eacute;t&eacute; &hellip; &#150; &bogus; &AMP; &euro;5 &alpha;&rarr;&#128512;</p>
+    <p>${'Introduction '.repeat(20)}The deadline is Friday.</p><label data-artifact-key="field">label</label>
     <textarea>typed</textarea><p>é — unicode 😀</p>
   </body></html>`,
 };
@@ -139,4 +140,18 @@ test('character references decode as a browser decodes them: labels, hashes and 
     assert.equal(target.anchoredBy, 'quote', quote);
     assert.equal(target.anchorId, label.id);
   }
+});
+
+test('a quote past the 160-character label, and a label equal to its tag name, still resolve', async () => {
+  const html = PAGES.mixed!;
+  const real = await realPickerAnchors(html);
+  const { deps } = await memoryHarness();
+  const { meta } = await publishArtifact(deps, { title: 'L', html, owner: 'sean' });
+  const late = await resolveCommentTarget(deps, { artifactId: meta.id, quote: 'The deadline is Friday.' });
+  assert.equal(late.anchoredBy, 'quote');
+  const hit = real.find((a) => a.id === late.anchorId)!;
+  assert.ok(hit.text.startsWith('Introduction') && !hit.text.includes('Friday'), 'the stored label is the bounded one');
+  assert.equal(late.anchorText, hit.text);
+  const field = await resolveCommentTarget(deps, { artifactId: meta.id, anchorKey: 'field' });
+  assert.equal(real.find((a) => a.id === field.anchorId)?.kind, 'label');
 });
