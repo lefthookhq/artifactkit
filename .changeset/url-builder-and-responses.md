@@ -1,5 +1,0 @@
----
-"@artifactkitdev/core": minor
----
-
-MCP tools: host hooks for links, descriptions and results, and an owner organisation (ADR 0011, 2 of 6). `createArtifactTools` and `registerArtifactTools` take `urls` (a `UrlBuilder` with `view`, `share` and `upload`, partial allowed; `defaultUrlBuilder(baseUrl)` returns the defaults), `describe` (adjust each tool's spec before it is listed), `responses` (`success` decorates every payload, `failure` maps an error, or throws a host error that propagates out of `call()`) and `resultFields` (opt-in `created` on share, `revoked` on unshare, `bytes` and `viewerUrl` on artifact views). `Principal.org` is stored as `ArtifactMeta.ownerOrg` at publish by a store created with `{ keepsOwnerOrg: true }` (memory, fs, Cloudflare KV, Postgres, Supabase; `StoreCapabilities.keepsOwnerOrg`) and dropped without error by any other store. Postgres and Supabase schemas gain a nullable `owner_org` column; run the idempotent schema before enabling the flag. `shareArtifact` also returns `created`, and `unshareArtifactResult` returns `revoked`. Every option is off by default and an unconfigured mount answers byte for byte as before.
