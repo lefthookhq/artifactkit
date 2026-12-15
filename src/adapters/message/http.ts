@@ -2,7 +2,7 @@
  * A host's own notification service as a `MessageSender`.
  *
  * The point of this adapter is the topology, not the protocol: an app that already owns a sender
- * — left Hook's unified API, a task manager's mail route — keeps the provider key there and the
+ * — a host's unified API, a task manager's mail route — keeps the provider key there and the
  * artifact platform calls it. One holder of the credential, one place to see every message the
  * business sends, and an artifact install never needs a provider SDK.
  *

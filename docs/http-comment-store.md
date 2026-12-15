@@ -9,7 +9,7 @@ The kit's comment store is a port, so a host can swap storage without touching t
 Use it when **one app owns the comments database**, and the process you are wiring has no database
 of its own:
 
-- an internal MCP server that publishes and serves artifacts but keeps no Postgres connection;
+- an existing MCP server that publishes and serves artifacts but keeps no Postgres connection;
 - a CLI or worker that reads threads from the same deployment;
 - a second service that must not be given the database credentials.
 

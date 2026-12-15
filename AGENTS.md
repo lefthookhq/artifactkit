@@ -12,13 +12,13 @@ Read `CONTRIBUTING.md` and `docs/releases.md` before changing package/release be
 - Agents may create package changes, release PRs and monitoring reports. They may not publish,
   dispatch the publishing workflow, approve a release environment, claim a scope, create npm trust,
   change registry permissions/tags or unpublish without explicit approval for that operation.
-  Acting through Sean's account does not turn an agent action into a human approval.
+  Acting through a maintainer's account does not turn an agent action into a human approval.
 - Before proposing another package, document its users/dependencies/compatibility and why a subpath
   is insufficient. Keep new workspace packages private until publication is explicitly approved.
   Every new npm package needs its own approved bootstrap and trusted publisher.
 - Monitor with `gh run list/view` and `npm view`, checking the exact version, tag, integrity and
   provenance. Report registry success separately from GitHub release-record failures.
-- Never add dependencies on Left Hook/Frigg infrastructure to the public package or release path.
+- Never add dependencies on the maintainers' private or hosted infrastructure to the public package or release path.
 
 The approved and bootstrapped npm package is `@artifactkitdev/core`. Its existing trusted publisher
 uses `publish.yml` and the protected `npm-release` environment. This setup does not authorize any

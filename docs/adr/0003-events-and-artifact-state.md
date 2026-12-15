@@ -17,7 +17,7 @@ Two related asks, both about giving an artifact something to talk to after it is
    artifact's activity (state changes, comments), and related surfaces — as webhooks, not as polling
    from inside a page.
 
-Left Hook's artifacts today have neither. A page is served with
+The original internal deployment has neither. A page is served with
 `Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline' …` and
 `connect-src 'none'`, from an opaque origin, with no network of any kind; it cannot even reach its
 own host. Comments live in the trusted viewer chrome and reach the server by `postMessage` through
@@ -44,7 +44,7 @@ const keys = await artifactkit.storage.list('quiz:');          // [{ key, bytes,
   bridge refuses to run unless `event.source === window.parent` and the nonce matches — the same
   discipline the comment bridge uses.
 - **Where it lands:** a `Storage` port in the kit → `memory` (tests), `kv` (Cloudflare), `postgres`
-  (admin app). One row per `(artifactId, scope, key)`: `value text`, `bytes int`, `rev int`,
+  (the host application's database). One row per `(artifactId, scope, key)`: `value text`, `bytes int`, `rev int`,
   `updated_at`. `scope` is `personal:<principal>` or `shared`.
 - **Semantics:** last-write-wins by default (that is what `window.storage` does); an optional
   `If-Match: rev` gives compare-and-set for anything that needs it. Quotas: 20 MB per artifact, 256
@@ -120,8 +120,8 @@ Delivery rules, because this is the part that goes wrong:
   untrusted HTML. The bridge keeps one connection in trusted code.
 - **Websockets for activity.** Rejected for v1: cursor polling survives proxies, serverless and
   sleep. SSE is the upgrade path, and it uses the same cursor.
-- **Store state in Blobs only.** Rejected: anything that needs a comment/thread join, a quota check
-  or a scan by artifact wants a table. Blobs stays valid as a `Storage` adapter for small
+- **Store state in a blob store only.** Rejected: anything that needs a comment/thread join, a quota check
+  or a scan by artifact wants a table. A blob store stays valid as a `Storage` adapter for small
   deployments.
 - **Webhooks before the cursor.** Rejected: the cursor is a prerequisite (webhooks read the outbox),
   and it is independently useful.

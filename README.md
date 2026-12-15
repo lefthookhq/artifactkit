@@ -15,8 +15,7 @@
 Connect an agent through MCP, HTTP, or the CLI to publish HTML, then let another agent update
 the same artifact. You control the share link, the stored versions, and the policy that serves the page.
 
-Left Hook runs this shape in production for its staff. `artifactkit` is the same idea, rebuilt as a
-hexagonal core you can extend: swap the store, the signer, the event sink, or the comment backend
+`artifactkit` is a hexagonal core you can extend: swap the store, the signer, the event sink, or the comment backend
 without touching the domain.
 
 ```
@@ -452,7 +451,7 @@ picker protocol. See [`docs/component-comments.md`](docs/component-comments.md).
 
 The npm package is `@artifactkitdev/core`; its executable remains `artifactkit`.
 Changesets opens version PRs. Publication is a separate manual GitHub Actions workflow using npm
-trusted publishing (OIDC), provenance, and Sean's approval through the `npm-release` environment.
+trusted publishing (OIDC), provenance, and maintainer approval through the `npm-release` environment.
 `main` releases to `latest`; Changesets prereleases on `next` release to `next`.
 
 ```bash
@@ -463,7 +462,7 @@ npm run test:package   # actual packed install, public exports/types and CLI
 ```
 
 Stable and prerelease versions of `@artifactkitdev/core` use npm trusted publishing with GitHub
-Actions. A Changesets version PR prepares a release. Sean reviews the packed tarball and approves
+Actions. A Changesets version PR prepares a release. A maintainer reviews the packed tarball and approves
 the protected publishing job. See the [release runbook](docs/releases.md) and [agent instructions](AGENTS.md).
 
 ## Status
@@ -480,6 +479,6 @@ fan-out for comments, notifications. Drafted and next, in that order.
 
 Enable automatic element selection with the host's `comments: true` serving option, then mount the optional framework-independent `@artifactkitdev/core/browser/comments` chrome in your trusted viewer. It provides a quiet top-right comment button, an on-demand drawer, replies/resolution, version-aware anchors and configurable document/mockup/presentation/sales-room defaults. No agent-authored instrumentation is needed. See [the integration guide](docs/comments.md) and run `npm run demo:comments` for a local example. Publishing permissions and credentials stay on the host.
 
-A source-checkout [presentation starter](docs/presentation-template.md) extracts stable slides, reveal steps and separate presenter data from the supplied InSite reference. Build it with `npm run example:presentation`; publish only its public HTML if desired.
+A source-checkout [presentation starter](docs/presentation-template.md) extracts stable slides, reveal steps and separate presenter data from a supplied reference presentation. Build it with `npm run example:presentation`; publish only its public HTML if desired.
 
 MIT · © Left Hook

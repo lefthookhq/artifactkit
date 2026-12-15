@@ -1,42 +1,38 @@
-# Combining artifactkit's use cases into internal-mcp
+# Integrating the kit into an existing MCP server that has its own store and auth
 
-Short version: internal-mcp keeps its server, its OAuth, its view tokens and its routing. What changes
-is *which code answers* the artifact tools and *which store* holds the pages. artifactkit contributes
-the domain, the use cases and a Postgres adapter; nothing else of it is used internally.
+Short version: your server keeps its transport, its OAuth, its view tokens and its routing. What changes
+is *which code answers* the artifact tools and *which store* holds the pages. artifactkit contributes the
+domain, the use cases and a Postgres adapter; nothing else of it has to be used.
 
-## First, a correction on storage
+This guide assumes the server already publishes and serves HTML artifacts through its own code, with a
+blob or key-value store, and that you want to move onto the kit's use cases without changing what agents
+see.
 
-Artifacts in `apps/internal-mcp` are **not** on Postgres. `@netlify/blobs` is that app's only storage
-dependency (`apps/internal-mcp/package.json`), and `serve.ts` / `tools.ts` both build
-`createBlobsArtifactRepository()` from it. There is no `PrismaClient` anywhere in
-`apps/internal-mcp/src`.
+## Decide the destination store first
 
-The Postgres/Supabase+Prisma story is `apps/admin-dashboard`, a different app and a different
-database concern. Its only model with "artifact" in the name is `ScorecardEvidenceArtifact`
-(`evidence_artifacts`), which is unrelated to HTML artifacts. So the Blobs adapter I mentioned was
-not an assumption — it is what the code does today. It is also the wrong destination, which is why
-this page proposes Postgres instead.
-
-Netlify Blobs is not weak, for the record: v10 has conditional writes (`onlyIfNew`, `onlyIfMatch`)
-over etags, and the current repository uses them. It simply cannot participate in the things the
-rest of this work needs — comment threads joined to staff users, RLS, moderation queries, one backup
-story next to the app's other data.
+Check what the server stores artifacts in today. A blob store with conditional writes (etags,
+`onlyIfMatch`) can enforce the version guard, and a repository built on one is correct. It simply cannot
+participate in the things the rest of the kit assumes: comment threads joined to users, row-level
+security, moderation queries, and one backup story next to the application's other data. That is the
+reason to move to Postgres (or a Supabase-flavoured pool). If you stay on a blob store, write a
+`Storage`/`ArtifactStore` adapter that declares its [store capabilities](adr/0002-store-capabilities.md)
+honestly instead.
 
 ## What changes, file by file
 
-| In `apps/internal-mcp` | Becomes |
+| In your server | Becomes |
 |---|---|
-| `src/artifacts/tools.ts` | The tool handlers stay, but each one calls `publishArtifact`, `updateArtifact`, `getArtifact`, `listArtifacts`, `shareArtifact`, `unshareArtifact`, `deleteArtifact` from `artifactkit`. Names, schemas and descriptions unchanged, so no agent config changes. |
-| `src/artifacts/repository.ts`, `blobs-repository.ts` | Deleted. Replaced by `createPostgresAdapter(pool)` (or a Supabase-flavoured pool) sharing the admin database. |
-| `src/artifacts/serve.ts`, `views.ts` | Keep the routing, host check and headers; read the body via `getArtifact(deps, id, version)` instead of `repo.getHtml(key)`. |
-| `src/artifacts/view-token.ts` | Unchanged. Keep minting and verifying their own format — see "Compatibility". |
-| `src/artifacts/validate.ts` | Can stay as the publish-time courtesy, or delegate to `validatePage`. Same limits (512 KB, same CDN hosts); keeping the existing one avoids changing agent-visible errors mid-migration. |
-| `src/registry/*`, `src/auth/*` | Unchanged. Ownership still comes from the verified `sub`. |
+| tool handlers (`artifacts/tools.ts`) | The handlers stay, but each one calls `publishArtifact`, `updateArtifact`, `getArtifact`, `listArtifacts`, `shareArtifact`, `unshareArtifact`, `deleteArtifact` from `artifactkit`. Names, schemas and descriptions unchanged, so no agent config changes. |
+| repository / blob store module | Deleted. Replaced by `createPostgresAdapter(pool)` (or a Supabase-flavoured pool) sharing the application's database. |
+| view and routing (`serve.ts`, `views.ts`) | Keep the routing, host check and headers; read the body via `getArtifact(deps, id, version)` instead of the old repository call. |
+| view-token module | Unchanged. Keep minting and verifying your own format; see "Compatibility". |
+| publish-time validation | Can stay as the publish-time courtesy, or delegate to `validatePage`. Same limits (512 KB, same CDN hosts); keeping the existing one avoids changing agent-visible errors mid-migration. |
+| registry and auth modules | Unchanged. Ownership still comes from the verified subject of the request. |
 
 ## The wiring
 
 ```ts
-// apps/internal-mcp/src/artifacts/deps.ts  (new)
+// artifacts/deps.ts  (new)
 import { Pool } from 'pg';
 import { createPostgresAdapter } from '@artifactkitdev/core/adapters/postgres';
 import { nodeRuntime } from '@artifactkitdev/core';
@@ -61,14 +57,14 @@ export const artifactDeps: Deps = {
 export const artifactTools = createArtifactTools(artifactDeps, {
   auth: {
     name: 'delegated',
-    // internal-mcp already authenticated; the principal is the tool's caller
-    authenticate: async () => ({ id: /* principal.sub from the request context */ 'unknown' }),
+    // the server already authenticated; the principal is the tool's caller
+    authenticate: async () => ({ id: /* subject from the request context */ 'unknown' }),
   },
 });
 ```
 
-Because the tool surface wants a `Principal`, the cleanest seam in your code is a tiny adapter that
-turns the existing `ToolPrincipal` into one:
+Because the tool surface wants a `Principal`, the cleanest seam in your code is a tiny adapter that turns
+the principal type you already have into one:
 
 ```ts
 // tools.ts — one function, seven cases
@@ -79,12 +75,15 @@ const call = (name: string) => async (args: Record<string, unknown>, toolPrincip
 ```
 
 `artifactTools.call` returns `{ content: [{ type: 'text', text }] }` or `{ isError: true }`, which is
-already the MCP result shape — no translation layer.
+already the MCP result shape, so there is no translation layer.
 
 ## Data migration (one pass, reversible)
 
+The example below reads from a blob store with `meta/` and `<id>/<version>.html` keys; adjust the reads
+to your layout.
+
 ```ts
-// scripts/migrate-artifacts-to-postgres.ts — run once, keep the Blobs store read-only afterwards
+// scripts/migrate-artifacts-to-postgres.ts — run once, keep the old store read-only afterwards
 const store = getStore({ name: 'artifacts', consistency: 'strong' });
 for await (const { blobs } of store.list({ prefix: 'meta/' })) {
   const meta = JSON.parse(await (await store.get(blobs[0].key)).text());
@@ -98,33 +97,33 @@ for await (const { blobs } of store.list({ prefix: 'meta/' })) {
 ```
 
 Ids and share tokens are copied verbatim, so `/s/<token>` links that are already out in the world keep
-working, and the legacy 22-character ids are accepted by the domain (added for exactly this reason).
+working, and legacy 22-character ids are accepted by the domain (added for exactly this reason).
 
 ## Compatibility notes
 
-- **Ids.** artifactkit mints `art_` + 16 base36; it *accepts* your 22-character base64url form, so no
-  key rewriting. New artifacts can keep using your generator if you prefer — the domain treats ids as
-  opaque.
-- **View tokens.** Your format (`b64url(JSON{id,exp}).b64url(HMAC("lh-artifact-view.v1."+payload))`)
-  differs from artifactkit's (`v1.<id>.<exp>.<hex>`). Do not switch: keep minting and verifying yours,
-  because `apps/admin-dashboard` has a duplicated copy pinned by a shared test vector. artifactkit's
-  signer stays unused internally. If you ever want one implementation, add a `TokenSigner` that
-  implements your scheme — the port is three lines.
+- **Ids.** artifactkit mints `art_` + 16 base36; it *accepts* a 22-character base64url form, so no key
+  rewriting. New artifacts can keep using your generator if you prefer; the domain treats ids as opaque.
+- **View tokens.** If your server already signs view tokens in its own format (for example
+  `b64url(JSON{id,exp}).b64url(HMAC(domain-separator + payload))`), it will differ from artifactkit's
+  (`v1.<id>.<exp>.<hex>`). Do not switch if anything else verifies your format: keep minting and
+  verifying yours. artifactkit's signer stays unused. If you ever want one implementation, add a
+  `TokenSigner` that implements your scheme; the port is three lines.
 - **Share tokens.** Both are 43-character base64url. Same pattern, same guarantees.
-- **Page contract.** Same 512 KB, same CDN allowlist, same CSP. The port of `validate.ts` is optional
-  and should land *after* the store swap so agent-visible errors do not change in the same release.
+- **Page contract.** Same 512 KB, same CDN allowlist, same CSP. Porting the old validator is optional and
+  should land *after* the store swap so agent-visible errors do not change in the same release.
 
 ## Order of work, with rollback at each step
 
-1. **Schema only.** Apply `SCHEMA_SQL` (exported by the adapter) to the app's database. Nothing reads it.
-2. **Copy.** Run the migration; verify counts: `select count(*) from artifact_meta` equals the Blobs
-   `meta/` listing, and every artifact reads back with the same byte length.
-3. **Read path.** Point `serve.ts` at `getArtifact`. Rollback: flip an env flag back to the Blobs read
-   path for one release.
-4. **Write path.** Point the tool handlers at the use cases. Rollback: the Blobs store is still there,
+1. **Schema only.** Apply `SCHEMA_SQL` (exported by the adapter) to the application's database. Nothing
+   reads it.
+2. **Copy.** Run the migration; verify counts: `select count(*) from artifact_meta` equals the old
+   store's `meta/` listing, and every artifact reads back with the same byte length.
+3. **Read path.** Point the serving code at `getArtifact`. Rollback: flip an env flag back to the old
+   read path for one release.
+4. **Write path.** Point the tool handlers at the use cases. Rollback: the old store is still there,
    untouched, until step 5.
-5. **Delete.** Remove `repository.ts`, `blobs-repository.ts` and the `@netlify/blobs` dependency, and
-   drop the Blobs store after a week of clean reads.
+5. **Delete.** Remove the old repository modules and the old store's dependency, and drop the old store
+   after a week of clean reads.
 
 ## What this unlocks immediately
 
