@@ -1,5 +1,19 @@
 # @artifactkitdev/core
 
+## 0.12.0
+
+### Minor Changes
+
+- c0c33b4: Deleting an artifact now leaves no orphan data. `deleteArtifact` sweeps comment threads, access settings, access requests, verification codes, invites and their views, leads, analytics views and artifact state (previously only bodies, grants, docs, assets and embed grants), and runs host-registered `removalHooks` for data the kit cannot see. Sweeps run after the metadata is removed, are best-effort and idempotent, and report failures as `partial` on the result; the new `purgeArtifactRemnants` re-runs them. The memory, filesystem, KV and Postgres adapters implement the new optional `removeArtifact` methods (state was previously never swept on them), and the Postgres `store.remove` also deletes comment threads. Postgres now persists bodies whose key is not `<artifactId>/<version>` in a new `artifact_blob` table (added to `adapter.schema`; hosts that own their tables add that one table), and Supabase throws `unsupported` for such keys instead of silently dropping them. Minor rather than patch because it adds public ports, a Deps field, an exported function, a result field and one table.
+- 1d755f0: Add opt-in margin widgets for anchored comments. `mountCommentViewer({ widgets: true })` draws a compact marker beside each block that has a thread, expanding to the full thread with a reply box, plus a page card and a "Not on this version" card, and adds `show()`, `hide()`, `toggle()`, `isShown()`, `isOpen()` and an `onChange({ shown, openCount })` callback. The in-frame picker gains `track` and `highlight` commands and an `anchor-rects` message so hosts can place their own markers. Nothing changes unless `widgets` is set.
+- 1588f77: Add a `schema` option to the Postgres adapter: `createPostgresAdapter(pool, { schema: 'artifactkit' })` puts every table, index and function in a schema of its own, so the adapter can share a database with tables that already use its names. The schema name is validated and quoted; with no option the SQL is unchanged. `postgresSchemaSql({ schema })` renders the migration for a host's own tooling, the sub-stores accept `{ schema }`, and the docs cover pooled (transaction-mode) connections.
+- 4fc08c3: Add an opt-in browser viewer toolbar, mobile bottom bar and animated version history shelf. Hosts choose the actions they authorize and supply version metadata. The comment viewer can use the same controls.
+- a5a20d6: Add tool selection to the MCP tool surface: `only`, `except` and `hideUnwired` on `createArtifactTools` and `registerArtifactTools`, plus an exported `TOOL_GROUPS` (`read`, `comment`, `write`, `share`, `state`, `webhook`). A tool that is not listed is also refused in `call()` with the same "Unknown tool" answer as an unknown name. All options are additive; default listings are unchanged.
+
+### Patch Changes
+
+- e47a012: Fix the version history shelf re-enabling an artifact frame that another component had made inert. Closing the shelf now hands back `inert` and `aria-hidden` once, at close time, and only where its own value is still in place; the delayed cleanup only clears the shelf's close-animation transition. Malformed host author or summary values no longer break the shelf, and standalone viewer controls apply `styleNonce` to a `styleHref` stylesheet.
+
 ## 0.11.0
 
 ### Minor Changes
