@@ -5,7 +5,7 @@
 ## Context
 
 Comments are how people react to an artifact. Agents already read them (`artifact_comments`) and answer them
-(`artifact_comment_reply`), and a host such as seanspeaks.me has gone further and lets an agent *start* a
+(`artifact_comment_reply`), and a host can go further and lets an agent *start* a
 thread and resolve one. The kit's MCP surface stops short of that: there is no way for an agent to open a
 thread on a block, and no way to say who, in a sense that matters, is speaking.
 
@@ -156,7 +156,7 @@ above say.
 - **Anchor ids are the stock picker's, not the component bridge's.** `comments: true` injects `comment-picker.ts`,
   which lists every visible element as `<tag>:<fnv1a(label[0..80])>:<ordinal>` and never reads
   `data-artifact-key`; `mountCommentViewer` binds against that list. The separate `component-bridge.ts` (opt-in,
-  `<tag>:key:<key>:<n>`) is a different scheme. Left Hook's staff viewer takes the picker path. The tool therefore
+  `<tag>:key:<key>:<n>`) is a different scheme. A host viewer that installs the picker takes the picker path. The tool therefore
   resolves a key to the picker's id for that element (a wrapper with nothing visible resolves to its first visible
   descendant, or fails with `anchor_not_found`) and stores the picker's label as `anchorText`, which lets a
   bridge-scheme host rebind by text instead of orphaning. This is done by rebuilding the picker's scan from markup
