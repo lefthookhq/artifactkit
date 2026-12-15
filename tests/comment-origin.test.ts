@@ -10,8 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { validateOrigin, readOrigin, ORIGIN_LIMITS } from '../src/domain/comment/origin.ts';
 import { CommentThread, asThreadId, normalizeThread, type ThreadState } from '../src/domain/comment/thread.ts';
-import { anchorIdForKey, contentAnchorId, extractAnchorKeys, findQuoteAnchor } from '../src/domain/anchor/keys.ts';
-import { commentAnchorId } from '../src/browser/component-bridge.ts';
+import { extractAnchorKeys, findQuoteAnchor, resolveKeyAnchor } from '../src/domain/anchor/keys.ts';
 import { listThreads, openThread, replyToThread, resolveCommentTarget } from '../src/application/comments.ts';
 import { publishArtifact, updateArtifact, type Deps } from '../src/application/artifacts.ts';
 import { createMemoryAdapter } from '../src/adapters/memory/index.ts';
@@ -172,20 +171,16 @@ test('anchor keys are read from real attributes only, in order, deduplicated', (
   assert.deepEqual(extractAnchorKeys('<p>none</p>'), []);
 });
 
-test('ids match the in-page bridge, so a thread opened here binds to the element a person would pick', () => {
-  for (const [kind, text, ordinal] of [['h2', 'Launch plan', 1], ['li', 'Second & third item', 2], ['p', 'é 😀 text', 1]] as const) {
-    assert.equal(contentAnchorId(kind, text, ordinal), commentAnchorId(kind, text, ordinal));
-  }
-  assert.equal(anchorIdForKey('section', 'pricing'), commentAnchorId('section', 'ignored', 1, 'pricing'));
-  assert.equal(anchorIdForKey('div', 'a b/c'), commentAnchorId('div', 'ignored', 1, 'a b/c'));
-});
-
-test('a quote finds its text block, with the bridge ordinal for repeated text', () => {
-  assert.deepEqual(findQuoteAnchor(KEYED, 'Second & third'), { anchorId: contentAnchorId('li', 'Second & third item', 1), kind: 'li' });
-  // The two identical paragraphs are distinct anchors by ordinal; the first match wins.
-  assert.equal(findQuoteAnchor(KEYED, 'pricing  is   simple')?.anchorId, contentAnchorId('p', 'Pricing is simple.', 1));
+test('quotes and keys resolve to picker-style ids; unmatched text and empty wrappers do not', () => {
+  const quoted = findQuoteAnchor(KEYED, 'Second & third');
+  assert.equal(quoted?.kind, 'li');
+  assert.match(quoted!.anchorId, /^li:[a-z0-9]+:1$/);
+  assert.equal(quoted?.text, 'Second & third item');
   assert.equal(findQuoteAnchor(KEYED, 'text that is nowhere'), null);
   assert.equal(findQuoteAnchor(KEYED, '   '), null);
+  assert.match(resolveKeyAnchor(KEYED, 'pricing')!.anchorId, /^section:[a-z0-9]+:1$/);
+  assert.equal(resolveKeyAnchor('<div data-artifact-key="empty"></div><p>x</p>', 'empty'), null);
+  assert.equal(resolveKeyAnchor(KEYED, 'nope'), null);
 });
 
 async function artifactWith(html: string) {
@@ -197,12 +192,12 @@ async function artifactWith(html: string) {
 test('resolveCommentTarget: key, quote, neither, and a version that defaults to the latest', async () => {
   const { deps, id } = await artifactWith(KEYED);
   assert.deepEqual(await resolveCommentTarget(deps, { artifactId: id, anchorKey: 'pricing' }), {
-    version: 1, anchorId: anchorIdForKey('section', 'pricing'), anchorText: null, anchoredBy: 'key',
+    version: 1, anchorId: resolveKeyAnchor(KEYED, 'pricing')!.anchorId, anchorText: 'Pricing is simple. Pricing is simple.', anchoredBy: 'key',
   });
   assert.equal((await resolveCommentTarget(deps, { artifactId: id, anchorKey: 'pricing', quote: 'Pricing is simple.' })).anchorText, 'Pricing is simple.');
   const quoted = await resolveCommentTarget(deps, { artifactId: id, quote: 'First item' });
   assert.equal(quoted.anchoredBy, 'quote');
-  assert.equal(quoted.anchorId, contentAnchorId('li', 'First item', 1));
+  assert.equal(quoted.anchorId, findQuoteAnchor(KEYED, 'First item')!.anchorId);
   const unmatched = await resolveCommentTarget(deps, { artifactId: id, quote: 'not on the page' });
   assert.equal(unmatched.anchoredBy, 'quote_unmatched');
   assert.match(unmatched.anchorId!, /^text:[a-z0-9]+:1$/);

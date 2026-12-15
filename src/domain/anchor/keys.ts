@@ -6,9 +6,13 @@
  * pin that points at nothing is worse than no comment. Reading is done with the same tag scanner the
  * serving path uses, so a key mentioned inside a comment, a `<script>` string or a `<textarea>` is not a key.
  *
- * Ids are computed exactly as the in-page bridge computes them (`commentAnchorId` in
- * `browser/component-bridge.ts`; a test holds the two together), so a thread opened here binds to the same
- * element a person would have picked.
+ * Ids are the ones the STOCK picker reports (`browser/comment-picker.ts`, injected by `comments: true` and bound by
+ * `mountCommentViewer`): `<tag>:<fnv(label)>:<ordinal>` over every visible element, label = aria-label/alt or the
+ * element's visible text. The picker never reads `data-artifact-key`, so a key is only a way to NAME a block; the
+ * thread is stored under the id the picker will report for that block. Layout is not available here, so visibility is
+ * approximated from markup (hidden, aria-hidden, inline display/visibility, content-less wrappers); `tests/anchor-parity`
+ * runs the real picker over the same HTML. The separate artifact-side bridge (`component-bridge.ts`) uses another id
+ * scheme; threads written here reach it through rebinding by text, because every anchor carries its label as anchorText.
  */
 
 import { scanTags, type ScannedTag } from '../policy/html-scan.ts';
@@ -27,6 +31,13 @@ export interface AnchorKey {
 export interface ResolvedAnchor {
   readonly anchorId: string;
   readonly kind: string;
+  /** The picker's label for the element (at most 160 characters), stored as the thread's anchor text. */
+  readonly text: string;
+}
+
+export interface PickerAnchor extends ResolvedAnchor {
+  /** The element's `data-artifact-key`, when it has one. */
+  readonly key: string | null;
 }
 
 const NAMED_ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
@@ -86,52 +97,161 @@ export function extractAnchorKeys(html: string): AnchorKey[] {
   return [...seen.values()];
 }
 
-/** The id the in-page bridge gives the first element of `kind` carrying `key`. */
-export function anchorIdForKey(kind: string, key: string): string {
-  return `${kind}:key:${encodeURIComponent(key).slice(0, 200)}:1`;
+// ── The stock picker's anchors, reproduced from markup ────────────────────────
+
+interface Node_ {
+  readonly name: string;
+  readonly attrs: Map<string, string>;
+  readonly parent: Node_ | null;
+  readonly content: (string | Node_)[];
+  /** Hidden by attribute, or inside something that is. */
+  readonly hidden: boolean;
+  /** Text under this element is ignored by the picker's label walker. */
+  readonly textBlocked: boolean;
 }
 
-/** Must stay identical to `commentAnchorId` in `browser/component-bridge.ts` (tests/anchor-keys.test.ts). */
-export function contentAnchorId(kind: string, text: string, ordinal: number): string {
-  let hash = 5381;
-  for (const ch of text.slice(0, 80)) hash = ((hash << 5) + hash + ch.charCodeAt(0)) | 0;
-  return `${kind}:${(hash >>> 0).toString(36)}:${ordinal}`;
+const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
+const NOT_USABLE = new Set(['html', 'body', 'script', 'style', 'head', 'meta', 'link', 'template', 'noscript', 'option', 'br', 'iframe', 'title']);
+const TEXT_BLOCKERS = new Set(['script', 'style', 'textarea', 'select', 'input']);
+/** Elements with a box even when they hold no text, so the picker lists them under their tag-name label. */
+const REPLACED = new Set(['img', 'svg', 'canvas', 'video', 'audio', 'hr', 'input', 'textarea', 'select', 'object', 'embed', 'picture']);
+const BLOCKS_CLOSING_P = new Set(['address', 'article', 'aside', 'blockquote', 'div', 'dl', 'fieldset', 'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hr', 'main', 'nav', 'ol', 'p', 'pre', 'section', 'table', 'ul', 'figure']);
+
+function buildTree(html: string): Node_[] {
+  const tags = scanTags(html);
+  const all: Node_[] = [];
+  const root: Node_ = { name: '#root', attrs: new Map(), parent: null, content: [], hidden: false, textBlocked: false };
+  let top = root;
+  const stack: Node_[] = [root];
+  let cursor = 0;
+  let inHead = false;
+  const addText = (to: number) => {
+    const raw = html.slice(cursor, to);
+    cursor = to;
+    if (inHead || TEXT_BLOCKERS.has(top.name) || top.name === 'title') return;
+    const text = decodeEntities(raw.replace(/<!--[\s\S]*?-->/g, '').replace(/<[!?][^>]*>/g, ''));
+    if (text !== '') top.content.push(text);
+  };
+  const popTo = (name: string) => {
+    for (let i = stack.length - 1; i > 0; i--) if ((stack[i] as Node_).name === name) { stack.length = i; top = stack[i - 1] as Node_; return true; }
+    return false;
+  };
+  const implicitClose = (name: string) => {
+    const closeTop = (names: string[]) => { while (names.includes(top.name)) { stack.pop(); top = stack[stack.length - 1] as Node_; } };
+    if (BLOCKS_CLOSING_P.has(name)) closeTop(['p']);
+    if (name === 'li') { const li = stack.findLastIndex((n) => n.name === 'li'); const list = stack.findLastIndex((n) => n.name === 'ul' || n.name === 'ol'); if (li > list && li > 0) { stack.length = li; top = stack[li - 1] as Node_; } }
+    if (name === 'td' || name === 'th') closeTop(['td', 'th']);
+    if (name === 'tr') closeTop(['td', 'th', 'tr']);
+    if (name === 'dt' || name === 'dd') closeTop(['dt', 'dd']);
+    if (name === 'option') closeTop(['option']);
+  };
+  for (const tag of tags) {
+    addText(tag.start);
+    cursor = tag.end;
+    if (tag.name === '!doctype') continue;
+    if (tag.closing) {
+      if (tag.name === 'head') inHead = false;
+      if (tag.name === 'table') popTo('tbody');
+      if (!VOID.has(tag.name)) popTo(tag.name);
+      continue;
+    }
+    if (tag.name === 'head') { inHead = true; continue; }
+    if (tag.name === 'html') continue;
+    if (inHead) continue;
+    implicitClose(tag.name);
+    if (tag.name === 'tr' && top.name === 'table') {
+      // The HTML parser puts rows in an implicit <tbody>; the picker sees that element, so it must be counted.
+      const body: Node_ = { name: 'tbody', attrs: new Map(), parent: top, content: [], hidden: top.hidden, textBlocked: top.textBlocked };
+      top.content.push(body); all.push(body); stack.push(body); top = body;
+    }
+    const source = html.slice(tag.start, tag.end);
+    const attrs = attributesOf(source, tag.name.length);
+    const style = (attrs.get('style') ?? '').toLowerCase();
+    const own = attrs.has('hidden') || attrs.get('aria-hidden') === 'true' || /display\s*:\s*none/.test(style) || /visibility\s*:\s*hidden/.test(style) ||
+      attrs.get('type') === 'hidden' || attrs.get('type') === 'password' || tag.name === 'template' || tag.name === 'noscript';
+    const node: Node_ = {
+      name: tag.name, attrs, parent: top, content: [],
+      hidden: top.hidden || own,
+      textBlocked: top.textBlocked || TEXT_BLOCKERS.has(tag.name) || attrs.has('contenteditable') || attrs.has('hidden') || attrs.get('aria-hidden') === 'true',
+    };
+    top.content.push(node);
+    all.push(node);
+    if (!VOID.has(tag.name) && !source.endsWith('/>')) { stack.push(node); top = node; }
+  }
+  addText(html.length);
+  return all;
 }
 
-const normalize = (value: string) => value.replace(/\s+/g, ' ').trim();
+const squash = (value: string) => value.replace(/\s+/g, ' ').trim();
 
-/** Elements whose text is their own and which the bridge discovers by default. */
-const TEXT_BLOCKS: ReadonlySet<string> = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'li', 'blockquote', 'pre']);
-/** Tags whose start implicitly closes an open `p` or `li`, so text never runs on into the next item. */
-const SAME_BLOCK_STARTS: ReadonlySet<string> = new Set(['p', 'li']);
+function labelOf(node: Node_): string {
+  const named = node.attrs.get('aria-label') || node.attrs.get('alt');
+  if (named) return squash(named).slice(0, 160);
+  if (node.name === 'input' || node.name === 'textarea' || node.name === 'select' || node.attrs.has('contenteditable')) return node.name;
+  let text = '';
+  const walk = (n: Node_) => {
+    for (const part of n.content) {
+      if (text.length >= 320) return;
+      if (typeof part === 'string') { if (!n.textBlocked) text += ' ' + part; }
+      else walk(part);
+    }
+  };
+  walk(node);
+  return squash(text).slice(0, 160) || node.name;
+}
+
+/** The picker's hash (FNV-1a over UTF-16 units), so ids match what it reports. */
+function pickerHash(text: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+  return (h >>> 0).toString(36);
+}
+
+/** Every anchor the stock picker would report for this page, in document order, with its `data-artifact-key`. */
+export function pickerAnchors(html: string): (PickerAnchor & { readonly node: object })[] {
+  const counts = new Map<string, number>();
+  const out: (PickerAnchor & { readonly node: object })[] = [];
+  for (const node of buildTree(html)) {
+    if (out.length >= 1500) break;
+    if (NOT_USABLE.has(node.name) || node.hidden) continue;
+    const text = labelOf(node);
+    // A wrapper with nothing visible in it has no box, so the picker never lists it.
+    if (text === node.name && !REPLACED.has(node.name)) continue;
+    const base = `${node.name}:${pickerHash(text.slice(0, 80))}`;
+    const n = (counts.get(base) ?? 0) + 1;
+    counts.set(base, n);
+    const key = node.attrs.get('data-artifact-key');
+    out.push({ anchorId: `${base}:${n}`, kind: node.name, text, key: key === undefined || key.trim() === '' ? null : key, node });
+  }
+  return out;
+}
 
 /**
- * Find the first text block whose visible text contains `quote` (whitespace and case ignored), and return the id the bridge would give it.
- * Best effort: it covers headings, paragraphs, list items, quotes and preformatted blocks. Returns `null` when
- * no block matches, which the caller reports instead of pretending the pin will bind.
+ * The id the stock picker gives the element carrying `key`. A key on a wrapper with nothing visible of its own
+ * resolves to its first visible descendant; with none at all it resolves to `null`.
+ */
+export function resolveKeyAnchor(html: string, key: string): ResolvedAnchor | null {
+  const anchors = pickerAnchors(html);
+  const direct = anchors.find((a) => a.key === key);
+  if (direct) return { anchorId: direct.anchorId, kind: direct.kind, text: direct.text };
+  const tree = buildTree(html);
+  const keyed = tree.find((n) => n.attrs.get('data-artifact-key') === key);
+  if (!keyed) return null;
+  const within = (n: Node_): boolean => { for (let p: Node_ | null = n; p; p = p.parent) if (p === keyed) return true; return false; };
+  const inner = anchors.find((a) => within(a.node as Node_));
+  return inner ? { anchorId: inner.anchorId, kind: inner.kind, text: inner.text } : null;
+}
+
+/**
+ * The innermost visible element whose picker label contains `quote` (whitespace and case ignored): the block a person
+ * would have clicked. Returns `null` when none does, which the caller reports instead of pretending the pin will bind.
  */
 export function findQuoteAnchor(html: string, quote: string): ResolvedAnchor | null {
-  const wanted = normalize(quote).toLowerCase();
+  const wanted = squash(quote).toLowerCase();
   if (wanted === '') return null;
-  const tags = scanTags(html);
-  const seen = new Map<string, number>();
-  for (let i = 0; i < tags.length; i++) {
-    const tag = tags[i] as ScannedTag;
-    if (tag.closing || !TEXT_BLOCKS.has(tag.name)) continue;
-    let stop = html.length;
-    for (let j = i + 1; j < tags.length; j++) {
-      const next = tags[j] as ScannedTag;
-      if ((next.closing && next.name === tag.name) || (!next.closing && next.name === tag.name && SAME_BLOCK_STARTS.has(tag.name))) {
-        stop = next.start;
-        break;
-      }
-    }
-    const text = normalize(decodeEntities(html.slice(tag.end, stop).replace(/<[^>]*>/g, ''))).slice(0, 500);
-    if (text === '') continue;
-    const base = contentAnchorId(tag.name, text, 0);
-    const ordinal = (seen.get(base) ?? 0) + 1;
-    seen.set(base, ordinal);
-    if (text.toLowerCase().includes(wanted)) return { anchorId: contentAnchorId(tag.name, text, ordinal), kind: tag.name };
-  }
-  return null;
+  const anchors = pickerAnchors(html);
+  const matches = anchors.filter((a) => a.text.toLowerCase().includes(wanted));
+  const ancestors = (n: Node_) => { const set = new Set<Node_>(); for (let p = n.parent; p; p = p.parent) set.add(p); return set; };
+  const inner = matches.find((m) => !matches.some((o) => o !== m && ancestors(o.node as Node_).has(m.node as Node_)));
+  return inner ? { anchorId: inner.anchorId, kind: inner.kind, text: inner.text } : null;
 }

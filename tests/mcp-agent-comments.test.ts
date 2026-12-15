@@ -76,7 +76,8 @@ test('add pins to a data-artifact-key; the author is the principal, the byline n
   assert.equal(result.isError, undefined);
   const added = payload(result);
   assert.equal(added.anchoredBy, 'key');
-  assert.equal(added.anchor.anchorId, 'section:key:pricing:1');
+  assert.match(added.anchor.anchorId, /^section:[a-z0-9]+:1$/);
+  assert.equal(added.anchor.anchorText, 'Pricing is simple.');
   assert.equal(added.version, 1);
   assert.equal(added.comment.authorName, 'Claude Fable 5.2 for Sean Matthews');
   assert.deepEqual(added.comment.origin, ORIGIN);
@@ -116,7 +117,7 @@ test('quote only anchors by text; neither anchors the whole page; version defaul
   const quoted = payload(await tools.call('artifact_comment_add', { id, body: 'Which item?', quote: 'first ITEM' }, sean));
   assert.equal(quoted.anchoredBy, 'quote');
   assert.match(quoted.anchor.anchorId, /^li:[a-z0-9]+:1$/);
-  assert.equal(quoted.anchor.anchorText, 'first ITEM');
+  assert.equal(quoted.anchor.anchorText, 'First item', 'the picker label of the block, so it binds like a picked one');
   assert.equal(quoted.comment.authorName, 'Sean Matthews', 'no origin declared: the principal speaks as themselves');
   assert.equal('origin' in quoted.comment, false);
 

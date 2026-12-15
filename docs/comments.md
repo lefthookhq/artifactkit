@@ -130,9 +130,16 @@ is; a host can replace the former with `agentAuthorName`.
 - `anchorKey` must match a `data-artifact-key` that exists in that version. If it does not, the call fails with
   `anchor_not_found` and returns `existingKeys` (at most 25) and `totalKeys`, so an agent that guessed can correct
   itself instead of pinning a comment to nothing.
-- `quote` alone anchors by text. When a heading, paragraph, list item, quote or preformatted block of that version
-  holds the text, the thread binds to it (`anchoredBy: "quote"`). When none does, the comment is still written and
+- `quote` alone anchors by text. When a visible element of that version holds the text (the innermost one, as a
+  person would click it), the thread binds to it (`anchoredBy: "quote"`). When none does, the comment is still written and
   reported as `anchoredBy: "quote_unmatched"`; it will show as orphaned, like any text anchor whose block is gone.
+- Ids are the ones the **stock picker** reports (`comments: true` with `mountCommentViewer`): `<tag>:<hash of the
+  element's label>:<ordinal>`. The picker never reads `data-artifact-key`; the key only names the block, and the
+  thread is stored under the picker's id for it, with the picker's label as `anchorText`. The server derives that
+  from the stored HTML without layout, so it approximates what is visible (hidden and `aria-hidden` subtrees,
+  inline `display:none`, wrappers with no content); a page whose CSS hides or sizes elements in ways the markup does
+  not show can shift an ordinal. Hosts that install the separate artifact-side bridge (`installCommentBridge`, ids
+  `<tag>:key:<key>:<n>`) will not match exactly; those threads rebind by text instead, since the label is stored.
 - with neither, it is a document thread (`anchoredBy: "document"`).
 - `version` defaults to the latest. A version that does not exist is `not_found`.
 

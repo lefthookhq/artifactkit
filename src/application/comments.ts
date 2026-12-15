@@ -7,7 +7,7 @@ import { CommentThread, asThreadId, normalizeThread, type ThreadState } from '..
 import type { CommentOrigin } from '../domain/comment/origin.ts';
 import { bindAnchor, type AnchorRef, type Binding } from '../domain/anchor/binding.ts';
 import { anchorNotFound, invalid, notFound } from '../domain/errors.ts';
-import { anchorIdForKey, extractAnchorKeys, findQuoteAnchor, MAX_KEYS_IN_ERROR, MAX_QUOTE_CHARS } from '../domain/anchor/keys.ts';
+import { extractAnchorKeys, findQuoteAnchor, resolveKeyAnchor, MAX_KEYS_IN_ERROR, MAX_QUOTE_CHARS } from '../domain/anchor/keys.ts';
 import { asArtifactId, bodyKey } from '../domain/artifact/artifact.ts';
 import { commitMutation } from './events.ts';
 import type { Deps } from './artifacts.ts';
@@ -189,12 +189,19 @@ export async function resolveCommentTarget(
         totalKeys: keys.length,
       });
     }
-    return { version, anchorId: anchorIdForKey(found.kind, found.key), anchorText: quote ?? null, anchoredBy: 'key' };
+    const resolved = resolveKeyAnchor(html, found.key);
+    if (!resolved) {
+      throw anchorNotFound(`The element with data-artifact-key ${JSON.stringify(input.anchorKey)} has no visible content to pin a comment to`, {
+        anchorKey: input.anchorKey, version, existingKeys: keys.slice(0, MAX_KEYS_IN_ERROR).map((entry) => entry.key), totalKeys: keys.length,
+      });
+    }
+    // The picker's own id and label, so the thread binds in the stock viewer; the label also lets other binders rebind by text.
+    return { version, anchorId: resolved.anchorId, anchorText: quote ?? resolved.text, anchoredBy: 'key' };
   }
 
   const block = findQuoteAnchor(html, quote as string);
   return block
-    ? { version, anchorId: block.anchorId, anchorText: quote as string, anchoredBy: 'quote' }
+    ? { version, anchorId: block.anchorId, anchorText: block.text, anchoredBy: 'quote' }
     : {
         version,
         anchorId: `text:${contentHash(quote as string)}:1`,

@@ -153,15 +153,23 @@ above say.
   wording.
 - **A new error code, `anchor_not_found`,** joins `DomainErrorCode` (and maps to 404 in the HTTP error mapper).
   The error detail carries `anchorKey`, `version`, `existingKeys` (25 at most) and `totalKeys`.
-- **Quote-only anchors are best effort.** The tool looks for a heading, paragraph, list item, quote or
-  preformatted block holding the quote (whitespace and case ignored) and computes the same anchor id the in-page
-  bridge would, so the thread binds. When no block matches, the comment is still written, as the ADR allows
-  ("will bind or orphan"), and the result says `anchoredBy: "quote_unmatched"` so the agent knows the pin will
-  orphan. The key path never produces an orphan.
+- **Anchor ids are the stock picker's, not the component bridge's.** `comments: true` injects `comment-picker.ts`,
+  which lists every visible element as `<tag>:<fnv1a(label[0..80])>:<ordinal>` and never reads
+  `data-artifact-key`; `mountCommentViewer` binds against that list. The separate `component-bridge.ts` (opt-in,
+  `<tag>:key:<key>:<n>`) is a different scheme. Left Hook's staff viewer takes the picker path. The tool therefore
+  resolves a key to the picker's id for that element (a wrapper with nothing visible resolves to its first visible
+  descendant, or fails with `anchor_not_found`) and stores the picker's label as `anchorText`, which lets a
+  bridge-scheme host rebind by text instead of orphaning. This is done by rebuilding the picker's scan from markup
+  (`domain/anchor/keys.ts`), since there is no layout server-side: visibility is approximated, and
+  `tests/anchor-parity.test.ts` runs the real picker in jsdom over the same pages and asserts the ids are equal, that
+  keys and quotes resolve to ids the picker reports, and that the thread binds exactly, including after a republish
+  with unchanged content.
+- **Quote-only anchors are best effort.** The tool picks the innermost visible element whose label holds the quote
+  (whitespace and case ignored) and stores its picker id. When none matches, the comment is still written, as the ADR
+  allows ("will bind or orphan"), and the result says `anchoredBy: "quote_unmatched"` so the agent knows the pin
+  will orphan. The key path never orphans on an unchanged version.
 - **Anchor keys are read with the repo's tag scanner and an attribute tokeniser,** not a regex over the page, so
-  a key named in a comment, a `<script>`, a `<textarea>` or another attribute's value is not a key. The anchor id
-  for a key is `<tag>:key:<encoded key>:1`, the bridge's id for the first such element; a test keeps the two
-  computations equal.
+  a key named in a comment, a `<script>`, a `<textarea>` or another attribute's value is not a key.
 - **Origin is validated strictly on write and leniently on read.** Writes reject unknown fields, control,
   line-separator, zero-width and bidi-override characters as well as the length and pattern bounds. The Postgres and Supabase
   stores and the viewer turn a malformed stored origin into `null`, so a thread never becomes unreadable because of
