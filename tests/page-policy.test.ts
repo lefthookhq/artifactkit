@@ -228,3 +228,15 @@ test('through the tools a failing validator is an invalid answer, not an interna
   assert.equal(body.error, 'invalid');
   assert.doesNotMatch(JSON.stringify(body), /secret detail/);
 });
+
+test('a class-based policy keeps its receiver for both hooks', async () => {
+  class Host implements PagePolicy {
+    calls = 0;
+    normalize({ html }: { html: string }) { this.calls += 1; return { html, notes: [] }; }
+    validate(html: string, limits: typeof DEFAULT_LIMITS) { this.calls += 1; return validatePage(html, limits); }
+  }
+  const host = new Host();
+  const { deps } = await setup(host);
+  await publishArtifact(deps, { title: 'T', html: PAGE, owner: 'alex' });
+  assert.equal(host.calls, 2);
+});

@@ -99,12 +99,12 @@ export function normalizePage(
  * still may not exceed `limits.maxBytes`, which is a storage contract and not a style choice.
  */
 export function pageValidator(policy: PagePolicy | undefined): ((html: string, limits: Limits) => PageReport) | undefined {
-  const host = policy?.validate;
-  if (!host) return undefined;
+  if (!policy?.validate) return undefined;
+  const host = policy;
   return (html, limits) => {
     let report: unknown;
     try {
-      report = host(html, limits);
+      report = host.validate?.(html, limits); // called on the policy, so a class-based policy keeps its `this`
     } catch (error) {
       if (error instanceof DomainError) throw error;
       throw refused('the page validator failed');
