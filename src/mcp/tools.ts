@@ -79,6 +79,21 @@ export interface ToolOptions {
    */
   readonly agentAuthorName?: (input: { readonly origin: CommentOrigin; readonly principal: Principal }) => string;
   readonly usage?: UsageProvider;
+  /**
+   * List and answer only these tools (see `TOOL_GROUPS` for named sets). A name this kit has never had
+   * throws at construction. A tool that is not listed is also refused in `call()`, with the same
+   * "Unknown tool" answer as a name that does not exist, so the two cannot be told apart.
+   */
+  readonly only?: readonly string[];
+  /** List and answer everything except these. `only` wins if both are given. Unknown names throw. */
+  readonly except?: readonly string[];
+  /**
+   * Do not list, and refuse in `call()`, a tool whose dependency is not wired: `webhook_*` without
+   * `deps.webhooks`, `artifact_state_*` without `deps.state`, `artifact_data` without `deps.caps.docs`,
+   * `artifact_upload_url` without `deps.caps.tickets`. Default false: today those tools are listed and answer
+   * `unsupported`.
+   */
+  readonly hideUnwired?: boolean;
 }
 
 const ARTIFACT_ID = { type: 'string', description: 'Artifact id, e.g. art_1a2b3c4d5e6f7g8h' } as const;
@@ -484,7 +499,38 @@ const SPECS: readonly ToolSpec[] = [
   },
 ];
 
+/**
+ * Named tool sets for `only` and `except`. `artifact_upgrade` and `artifact_usage` (the allowance tools) belong to
+ * no group; name them directly. Names that are opt-in (`artifact_restore`, `artifact_comment_add`, ...) are listed
+ * here too, and still appear only where the mount has opted in.
+ */
+export const TOOL_GROUPS = Object.freeze({
+  /** Fetch artifacts and what happened to them. */
+  read: Object.freeze(['artifact_get', 'artifact_list', 'artifact_search', 'artifact_review', 'artifact_events']),
+  /** Read and write comment threads. */
+  comment: Object.freeze(['artifact_comments', 'artifact_comment_reply', 'artifact_comment_add', 'artifact_comment_resolve']),
+  /** Create, change, restore and delete artifacts. */
+  write: Object.freeze(['artifact_publish', 'artifact_update', 'artifact_upload_url', 'artifact_restore', 'artifact_delete']),
+  /** Share links. */
+  share: Object.freeze(['artifact_share', 'artifact_unshare']),
+  /** Per-artifact state and the document store. */
+  state: Object.freeze(['artifact_state_get', 'artifact_state_set', 'artifact_state_list', 'artifact_data']),
+  /** Webhook subscriptions. */
+  webhook: Object.freeze(['webhook_subscribe', 'webhook_list', 'webhook_delete']),
+}) satisfies Readonly<Record<string, readonly string[]>>;
+
+const KNOWN_TOOLS: ReadonlySet<string> = new Set([...SPECS, ...AGENT_COMMENT_SPECS].map((spec) => spec.name));
+
+function checkedNames(label: 'only' | 'except', names: readonly string[] | undefined): ReadonlySet<string> | undefined {
+  if (names === undefined) return undefined;
+  const unknown = names.filter((name) => !KNOWN_TOOLS.has(name));
+  if (unknown.length > 0) throw new Error(`Unknown artifact tool(s) in ${label}: ${unknown.join(', ')}`);
+  return new Set(names);
+}
+
 export function createArtifactTools(input: Deps, options: ToolOptions): ArtifactTools {
+  const only = checkedNames('only', options.only);
+  const except = checkedNames('except', options.except);
   const deps = withDefaultActivity(input);
   const base = (options.baseUrl ?? '').replace(/\/$/, '');
   const link = (path: string) => (base ? `${base}${path}` : path);
@@ -807,6 +853,17 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
     }
   };
 
+  /** Host selection, then (opt-in) hiding what this deployment cannot serve. */
+  const selected = (name: string): boolean => {
+    if (only ? !only.has(name) : except?.has(name)) return false;
+    if (!options.hideUnwired) return true;
+    if (name.startsWith('webhook_')) return Boolean(deps.webhooks);
+    if (name.startsWith('artifact_state_')) return Boolean(deps.state);
+    if (name === 'artifact_data') return Boolean(deps.caps?.docs);
+    if (name === 'artifact_upload_url') return Boolean(deps.caps?.tickets);
+    return true;
+  };
+
   const specs = SPECS.filter(({ name }) =>
     (name !== 'artifact_events' || deps.events) &&
     (name !== 'artifact_usage' || options.usage) &&
@@ -814,6 +871,7 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
     (name !== 'artifact_restore' || options.restore) &&
     (name !== 'artifact_comment_resolve' || options.resolveComments || options.agentComments))
     .concat(options.agentComments ? AGENT_COMMENT_SPECS : [])
+    .filter(({ name }) => selected(name))
     .map((spec) => {
       if (options.reviewApp && spec.name === 'artifact_review') return { ...spec, _meta: { ui: { resourceUri: ARTIFACT_REVIEW_URI } } };
       // The reply tool only advertises `origin` where the mount has opted in.
@@ -823,11 +881,13 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
       }
       return spec;
     });
+  // `call` answers exactly what `specs` lists, so an unlisted tool and an unknown name get the same refusal.
+  const listed: ReadonlySet<string> = new Set(specs.map((spec) => spec.name));
   return {
     specs,
     async call(name, args, context = {}) {
       try {
-        if (!specs.some((spec) => spec.name === name)) throw new DomainError('invalid', `Unknown tool: ${name}`);
+        if (!listed.has(name)) throw new DomainError('invalid', `Unknown tool: ${name}`);
         const principal = await options.auth.authenticate(context);
         if (name === 'artifact_review') {
           const { summary, html } = await getReviewSnapshot(deps, str(args, 'id'), principal.id,
@@ -879,8 +939,6 @@ export interface RegisterOptions extends ToolOptions {
    * Left unset, the raw JSON Schema is handed over (fine for hosts that accept it).
    */
   readonly schemaAdapter?: (jsonSchema: Record<string, unknown>) => unknown;
-  /** Mount only these tool names; throws if one is unknown. Default: every tool. */
-  readonly only?: readonly string[];
 }
 
 export function registerArtifactTools(host: ToolHost, deps: Deps, options: RegisterOptions): ArtifactTools {
@@ -889,11 +947,9 @@ export function registerArtifactTools(host: ToolHost, deps: Deps, options: Regis
   const known = new Set(tools.specs.map((s) => s.name));
   const unknown = (options.only ?? []).filter((name) => !known.has(name));
   if (unknown.length > 0) throw new Error(`Unknown artifact tool(s): ${unknown.join(', ')}`);
-  const wanted = options.only ? new Set(options.only) : undefined;
   const principalFrom = options.principalFrom ?? (() => ({ principal: { id: options.auth.name === 'anonymous' ? 'local' : 'auto' } }));
 
   for (const spec of tools.specs) {
-    if (wanted && !wanted.has(spec.name)) continue;
     const handler = async (args: Record<string, unknown>, extra?: unknown) => tools.call(spec.name, args, principalFrom(extra));
     if (host.registerTool) {
       const { name, inputSchema, ...metadata } = spec;
