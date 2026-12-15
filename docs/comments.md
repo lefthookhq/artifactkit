@@ -62,7 +62,7 @@ The stock client follows the artifact activity cursor while the comment viewer i
 
 ## Customize or replace the chrome
 
-The returned controller exposes `open`, `close`, `startSelection`, `refresh`, `setPermissions`, `hasDraft`, `destroy`, and its host `element`.
+The returned controller exposes `open`, `close`, `show`, `hide`, `toggle`, `isShown`, `isOpen`, `startSelection`, `refresh`, `setPermissions`, `hasDraft`, `destroy`, and its host `element`.
 
 - Override inherited `--ak-comment-ink`, `--ak-comment-paper`, `--ak-comment-muted`, `--ak-comment-line`, `--ak-comment-accent` and `--ak-comment-width` properties on `viewer.element` or an ancestor.
 - Style the open shadow-root parts: `trigger`, `panel`, `stream`, `thread`, `composer`, `input`, `submit`. Example: `[data-artifactkit-comments]::part(trigger) { top: 12px; right: 12px; }`.
@@ -70,6 +70,51 @@ The returned controller exposes `open`, `close`, `startSelection`, `refresh`, `s
 - Use `createCommentHost` and `CommentClient` directly to build a React, Vue or other frontend. They are the headless integration boundary; no framework ships in this entry.
 
 Drafts survive panel close and failed requests. Before replacing the artifact or displayed version, consult `hasDraft()`, obtain the reader's decision about discarding it, then destroy and remount with the new context. Do not reuse a mounted controller after silently changing the iframe's artifact/version.
+
+## Margin widgets and show/hide
+
+By default the viewer is one floating panel. Pass `widgets` to also show comments in the margin, next to the block each thread is about, with a single switch for all of them.
+
+```ts
+const viewer = mountCommentViewer({
+  frame, version: displayedVersion, client, canComment: permissions.comment,
+  widgets: true, // or { side: 'left', shown: false }
+  onChange: ({ shown, openCount }) => { headerButton.setAttribute('aria-pressed', String(shown)); headerBadge.textContent = String(openCount); },
+});
+headerButton.addEventListener('click', () => viewer.toggle());
+```
+
+What is drawn, all inside the viewer's shadow root and never inside the artifact frame:
+
+- A compact marker beside each block that has threads, on the margin side, with the thread count. Markers that would overlap stack downward. A marker is a `<button>` with `aria-expanded`, `aria-controls` and a label that includes the block's text.
+- A card that opens on click, hover or keyboard focus: the whole thread, a reply box, Resolve, the agent badge from ADR 0010, and an "Open in discussion" button for the panel. One card is open at a time. A click pins it; Escape, a press elsewhere or the close button closes it, and Escape returns focus to the marker. The block is outlined in the frame while its card is open.
+- A "Page comments" card for threads on the whole page and a "Not on this version" card for threads whose block is gone, at the top of the margin.
+- Under 700px wide there are no markers. The panel is the only surface and becomes a modal bottom sheet. Card animation is off under `prefers-reduced-motion: reduce`.
+
+Anchored threads are placed once the picker has reported anchors; before that they are only in the panel. Resolved threads follow the panel's filter, so by default only open threads get markers.
+
+| Option | Meaning |
+| --- | --- |
+| `widgets` | `false` (default) draws nothing new. `true` or `{ side?: 'right' \| 'left', shown?: boolean }`. `shown` is the initial state, default `true`. |
+| `onChange({ shown, openCount })` | Called when either value changes: the first value after mount, `show`/`hide`/`toggle`, and thread refreshes. `openCount` is the number of open threads. |
+
+| Method | Meaning |
+| --- | --- |
+| `show()`, `hide()`, `toggle()` | Show or hide every widget. `hide()` also stops the frame measuring and clears the highlight. With `widgets` off they open and close the Discussion panel instead, so one header button works in both modes. |
+| `isShown()` | Whether the comments layer is visible: the widgets, or the panel when `widgets` is off. |
+| `isOpen()` | Whether the Discussion panel is open. |
+
+Open-shadow-root parts for styling, in addition to the ones above: `widget-layer`, `marker` and `widget` (the card). They use the same `--ak-comment-*` properties. Example: `[data-artifactkit-comments]::part(marker) { border-radius: 50%; }`.
+
+### The in-frame protocol behind it
+
+Hosts that build their own frontend on `createCommentHost` get the same geometry:
+
+- `host.track(ids)` asks the picker to measure those anchor ids (at most 1500; `[]` stops). It is re-sent automatically after the frame reconnects.
+- `onRects(map)` receives `Map<anchorId, { x, y, width, height }>` in the frame's viewport coordinates, re-measured on scroll, resize and DOM change (one measurement per animation frame, sent only when something moved) and limited to ids you tracked.
+- `host.highlight(id | null)` outlines one block in the frame without scrolling.
+
+The picker sends nothing new until `track` is called. Messages are validated on both sides: ids must be picker ids, at most 1500 entries, finite numbers under 100000 in magnitude, and the same origin, source and session checks apply as for every other picker message. See [ADR 0014](adr/0014-margin-widgets-for-anchored-comments.md).
 
 ## Experience presets, not separate products
 

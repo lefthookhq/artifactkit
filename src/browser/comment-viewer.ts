@@ -13,6 +13,15 @@ export const COMMENT_EXPERIENCES = {
   presentation: { title: 'Questions', selection: false },
   'sales-room': { title: 'Questions', selection: true },
 } as const;
+/** Options for margin widgets: small markers beside each block that has comments. Opt-in with `widgets`. */
+export interface CommentWidgetOptions {
+  /** Margin the markers sit toward. Default 'right'. */
+  side?: 'right' | 'left';
+  /** Whether widgets are visible when mounted. Default true. Change later with show(), hide() or toggle(). */
+  shown?: boolean;
+}
+/** What `onChange` reports: whether the comments layer is shown, and how many threads are open. */
+export interface CommentViewerState { shown: boolean; openCount: number }
 export interface CommentViewerOptions {
   frame: HTMLIFrameElement;
   version: number;
@@ -28,7 +37,16 @@ export interface CommentViewerOptions {
   styles?: boolean;
   /** Host-owned actions added to the floating viewer menu. The comments action is managed here. */
   viewerActions?: Omit<ViewerControlActions, 'comments'>;
+  /**
+   * Show a compact marker beside each block that has a thread, a page card for document threads, and a
+   * "Not on this version" card for threads whose block is gone. The Discussion panel stays available.
+   * Off unless set. Under 700px wide the panel is the only surface (a bottom sheet).
+   */
+  widgets?: boolean | CommentWidgetOptions;
+  /** Called when `shown` or the open-thread count changes, so a host can drive its own header button. */
+  onChange?: (state: CommentViewerState) => void;
 }
+const WIDGET_SIZE = 28, WIDGET_GAP = 4, WIDGET_MARGIN = 6;
 /** Imperative, framework-independent chrome. Call destroy before replacing the artifact/version. */
 export function mountCommentViewer(options: CommentViewerOptions) {
   if (!Number.isSafeInteger(options.version) || options.version < 1) throw new Error('A displayed artifact version is required');
@@ -57,8 +75,16 @@ export function mountCommentViewer(options: CommentViewerOptions) {
   let canComment = options.canComment, anchors: readonly CommentAnchor[] = [], threads: readonly ThreadView[] = [];
   let target: CommentAnchor | null = null, targetRect: AnchorRect | null = null, replyId: string | null = null, generation = 0, anchorSignature = '';
   const drafts = new Map<string, string>();
+  let rects: ReadonlyMap<string, AnchorRect> = new Map();
+  let anchorsReady = false, resetting = false;
   const wasInert = options.frame.inert;
-  const mobile = win.matchMedia?.('(max-width: 600px)');
+  const widgetOptions = options.widgets === true ? {} : options.widgets || null;
+  const widgetsOn = widgetOptions !== null;
+  const side = widgetOptions?.side === 'left' ? 'left' : 'right';
+  let shown = widgetsOn && widgetOptions.shown !== false;
+  // With widgets on, the panel becomes a bottom sheet at the same width the markers give way.
+  const mobile = win.matchMedia?.(widgetsOn ? '(max-width: 700px)' : '(max-width: 600px)');
+  if (widgetsOn) root.dataset.widgets = '';
   const key = () => replyId ? `reply:${replyId}` : target?.id ?? 'document';
   const badge = element('span', '', 'badge');
   const trigger = button('', () => { if (picking) cancelSelection(); else setOpen(!opened); }, 'trigger icon');
@@ -112,7 +138,8 @@ export function mountCommentViewer(options: CommentViewerOptions) {
   const inlineError = element('p', '', 'error'); inlineError.hidden = true;
   inline.append(inlineTarget, inlineInput, inlineError, inlineRow);
   panel.append(header, tools, filterLabel, errorBox, stream, form, shortcuts, readOnly);
-  shadow.append(panel, inline, live);
+  const layer = element('div', '', 'widget-layer'); layer.setAttribute('part', 'widget-layer'); layer.hidden = true;
+  shadow.append(...(widgetsOn ? [layer] : []), panel, inline, live);
   if (usePill) {
     controls = mountViewerControls({
       container: shadow, label: 'View',
@@ -125,10 +152,13 @@ export function mountCommentViewer(options: CommentViewerOptions) {
   const host = createCommentHost({
     frame: () => options.frame.contentWindow,
     onAnchors(next) {
-      const signature = JSON.stringify(next);
+      const signature = JSON.stringify(next), wasReady = anchorsReady;
       anchors = next;
-      if (signature !== anchorSignature) { anchorSignature = signature; renderThreads(); renderComposer(); }
+      // The host also calls this with [] when it resets for a new document; only a message from the picker counts.
+      if (!resetting) anchorsReady = true;
+      if (signature !== anchorSignature || wasReady !== anchorsReady) { anchorSignature = signature; renderThreads(); renderComposer(); }
     },
+    onRects(next) { rects = next; placeWidgets(); },
     onSelect(anchor, rect) {
       saveDraft(); target = anchor; targetRect = rect ?? null; replyId = null; picking = false;
       if (controls) { controls.setLauncherAction(undefined); controls.setLabel('View'); }
@@ -164,6 +194,7 @@ export function mountCommentViewer(options: CommentViewerOptions) {
     if (value) { close.focus(); if (loading) void refresh(); }
     else if (controls) controls.focus();
     else trigger.focus();
+    emitChange();
   }
   function syncModal() {
     const modal = opened && mobile?.matches === true;
@@ -255,6 +286,17 @@ export function mountCommentViewer(options: CommentViewerOptions) {
     badgeButton.addEventListener('click', () => { pinned = !pinned; if (!pinned) { hovering = false; focused = false; } sync(); });
     return wrap;
   }
+  /** Every field is text content. Shared by the panel and the margin widgets. */
+  function commentNodes(thread: ThreadView['thread']): HTMLElement[] {
+    const nodes: HTMLElement[] = [];
+    for (const comment of thread.comments) {
+      const byline = element('div', '', 'byline'); byline.append(element('strong', comment.authorName));
+      const origin = readOrigin(comment.origin);
+      if (origin) byline.append(originBadge(origin));
+      nodes.push(byline, element('p', comment.body));
+    }
+    return nodes;
+  }
   function renderThreads() {
     if (!alive) return;
     dismissOrigin();
@@ -277,12 +319,7 @@ export function mountCommentViewer(options: CommentViewerOptions) {
         if (binding.status === 'orphaned') article.append(element('p', 'Element no longer found. Original comment kept.', 'meta'));
         else if (binding.status === 'rebound') article.append(element('p', 'Matched to an updated element.', 'meta'));
       }
-      for (const comment of thread.comments) {
-        const byline = element('div', '', 'byline'); byline.append(element('strong', comment.authorName));
-        const origin = readOrigin(comment.origin);
-        if (origin) byline.append(originBadge(origin));
-        article.append(byline, element('p', comment.body));
-      }
+      article.append(...commentNodes(thread));
       const actions = element('div', '', 'actions');
       if (canComment && thread.status === 'open') actions.append(button('Reply', () => { saveDraft(); replyId = thread.id; target = null; renderComposer(); textarea.focus(); }));
       if (canComment && options.canResolve?.(thread)) actions.append(button(thread.status === 'open' ? 'Resolve' : 'Reopen', () => {
@@ -291,7 +328,210 @@ export function mountCommentViewer(options: CommentViewerOptions) {
       for (const control of Array.from(actions.querySelectorAll('button'))) control.disabled = busy;
       article.append(actions); stream.append(article);
     }
+    renderWidgets(); emitChange();
   }
+
+  // ---- Margin widgets (opt-in) -------------------------------------------------------------------------------
+  // A marker per block that has threads, placed from rectangles the picker reports for the ids passed to host.track.
+  // Markers, cards and every comment field live in this shadow root as text content; the frame only supplies numbers.
+  interface WidgetItem {
+    key: string; kind: 'block' | 'page' | 'orphan'; anchorId: string | null;
+    wrap: HTMLElement; marker: HTMLButtonElement; card: HTMLElement; x: number; y: number;
+  }
+  let items: WidgetItem[] = [], placeFrame = 0, highlightId: string | null = null, lastState = '';
+  const active = { key: '', hover: false, focus: false, pinned: false, suppressed: false };
+  const narrow = () => mobile?.matches === true;
+  const isActive = (key: string) => active.key === key && (active.pinned || (!active.suppressed && (active.hover || active.focus)));
+  function engage(key: string) {
+    if (active.key !== key) Object.assign(active, { key, hover: false, focus: false, pinned: false, suppressed: false });
+  }
+  function emitChange() {
+    if (!options.onChange || !alive) return;
+    const state = { shown: widgetsOn ? shown : opened, openCount: threads.filter(t => t.thread.status === 'open').length };
+    const signature = `${state.shown}:${state.openCount}`;
+    if (signature !== lastState) { lastState = signature; options.onChange(state); }
+  }
+  function frameBox() {
+    const box = options.frame.getBoundingClientRect();
+    return box.width > 0 && box.height > 0 ? box : { left: 0, top: 0, width: win.innerWidth, height: win.innerHeight };
+  }
+  function widgetThread(row: ThreadView): HTMLElement {
+    const thread = row.thread;
+    const article = element('article', '', 'wthread');
+    article.append(element('span', `${thread.status === 'resolved' ? 'Resolved' : 'Open'} · Version ${thread.anchor.version}`, 'meta'));
+    article.append(...commentNodes(thread));
+    const actions = element('div', '', 'actions');
+    if (canComment && options.canResolve?.(thread)) actions.append(button(thread.status === 'open' ? 'Resolve' : 'Reopen', () => {
+      void mutate(() => options.client.setStatus(thread.id, thread.status === 'open' ? 'resolved' : 'open'));
+    }));
+    if (canComment && thread.status === 'open') {
+      const replyKey = `widget:${thread.id}`;
+      const reply = element('form', '', 'wreply');
+      const input = element('textarea'); input.maxLength = 4000; input.rows = 2; input.value = drafts.get(replyKey) ?? ''; input.disabled = busy;
+      input.setAttribute('aria-label', 'Reply to thread'); input.setAttribute('part', 'input'); input.dataset.thread = thread.id;
+      const post = element('button', busy ? 'Posting…' : 'Reply', 'submit'); post.type = 'submit'; post.disabled = busy || !input.value.trim();
+      input.addEventListener('input', () => { drafts.set(replyKey, input.value); post.disabled = busy || !input.value.trim(); });
+      reply.addEventListener('submit', event => {
+        event.preventDefault(); const body = input.value.trim(); if (!body || body.length > 4000) return;
+        drafts.set(replyKey, input.value);
+        void mutate(() => options.client.reply(thread.id, body), () => { drafts.delete(replyKey); });
+      });
+      input.addEventListener('keydown', event => { if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') { event.preventDefault(); reply.requestSubmit(); } });
+      reply.append(input, post); article.append(actions, reply);
+    } else article.append(actions);
+    for (const control of Array.from(actions.querySelectorAll('button'))) control.disabled = busy;
+    return article;
+  }
+  function buildWidget(kind: WidgetItem['kind'], key: string, anchorId: string | null, quote: string, rows: ThreadView[]): WidgetItem {
+    const wrap = element('div', '', 'wg'); wrap.dataset.kind = kind;
+    const count = rows.length, noun = count === 1 ? 'thread' : 'threads';
+    const title = kind === 'page' ? 'Page comments' : kind === 'orphan' ? 'Not on this version' : quote || 'Selected element';
+    const cardId = `ak-widget-${crypto.randomUUID()}`;
+    const marker = element('button', '', 'marker'); marker.type = 'button'; marker.setAttribute('part', 'marker');
+    marker.append(element('span', String(count)));
+    marker.setAttribute('aria-expanded', 'false'); marker.setAttribute('aria-controls', cardId);
+    marker.setAttribute('aria-label', kind === 'block' ? `${count} comment ${noun} on ${title}` : `${count} ${kind === 'page' ? 'page comment' : 'comment'} ${noun}${kind === 'orphan' ? ', not on this version' : ''}`);
+    const card = element('section', '', 'wcard'); card.id = cardId; card.hidden = true; card.tabIndex = -1; card.setAttribute('part', 'widget');
+    card.setAttribute('aria-label', kind === 'block' ? `Comments on ${title}` : title);
+    const head = element('div', '', 'wcard-head'); head.append(element('h3', title));
+    const closeCard = button('', () => dismissWidget(), 'icon'); closeCard.setAttribute('aria-label', 'Close comments'); closeCard.append(icon('M6 6l12 12M18 6 6 18'));
+    head.append(closeCard); card.append(head);
+    // A failed reply or status change must be visible where it was made, even with the panel closed.
+    if (error) { const failure = element('p', error, 'error'); failure.setAttribute('role', 'alert'); failure.setAttribute('part', 'widget-error'); card.append(failure); }
+    for (const row of rows) card.append(widgetThread(row));
+    card.append(button('Open in discussion', () => { dismissWidget(false); setOpen(true); }, 'wlink'));
+    wrap.append(marker, card);
+    const item: WidgetItem = { key, kind, anchorId, wrap, marker, card, x: 0, y: 0 };
+    wrap.addEventListener('pointerenter', (event: PointerEvent) => { if (event.pointerType === 'touch') return; engage(key); active.hover = true; applyExpansion(); });
+    // A dismissed card stays dismissed until both the pointer and focus have left, or the marker is pressed again.
+    const settle = () => { if (!active.hover && !active.focus) active.suppressed = false; };
+    wrap.addEventListener('pointerleave', () => { if (active.key !== key) return; active.hover = false; settle(); applyExpansion(); });
+    wrap.addEventListener('focusin', () => { engage(key); active.focus = true; applyExpansion(); });
+    wrap.addEventListener('focusout', (event: FocusEvent) => {
+      if (event.relatedTarget instanceof win.Node && wrap.contains(event.relatedTarget)) return;
+      if (active.key !== key) return;
+      active.focus = false; active.pinned = false; settle(); applyExpansion();
+    });
+    marker.addEventListener('click', () => {
+      engage(key); active.pinned = !active.pinned; active.suppressed = !active.pinned; applyExpansion();
+      if (active.pinned) card.focus({ preventScroll: true });
+    });
+    return item;
+  }
+  function renderWidgets() {
+    if (!widgetsOn || !alive) return;
+    const focused = items.find(item => item.wrap.contains(shadow.activeElement));
+    const focusKey = focused?.key, inCard = focused?.card.contains(shadow.activeElement) === true;
+    const field = inCard && shadow.activeElement instanceof win.HTMLTextAreaElement ? shadow.activeElement : null;
+    const typing = field ? { thread: field.dataset.thread, start: field.selectionStart, end: field.selectionEnd } : null;
+    layer.replaceChildren(); items = [];
+    if (!shown || narrow() || loading) { layer.hidden = true; host.track([]); setHighlight(null); return; }
+    const page: ThreadView[] = [], orphans: ThreadView[] = [], blocks = new Map<string, ThreadView[]>();
+    for (const row of threads.filter(t => filter.value === 'all' || t.thread.status === filter.value)) {
+      const binding = bindAnchor(row.thread.anchor, anchors);
+      // Until the picker has reported (an empty inventory counts), an anchored thread can be neither placed nor
+      // judged gone: leave it to the panel.
+      if (binding.status !== 'document' && !anchorsReady) continue;
+      if (binding.status === 'document') page.push(row);
+      else if (binding.status === 'orphaned') orphans.push(row);
+      else blocks.set(binding.anchorId, [...(blocks.get(binding.anchorId) ?? []), row]);
+    }
+    if (page.length) items.push(buildWidget('page', 'page', null, '', page));
+    if (orphans.length) items.push(buildWidget('orphan', 'orphan', null, '', orphans));
+    for (const anchor of anchors) { const rows = blocks.get(anchor.id); if (rows) items.push(buildWidget('block', anchor.id, anchor.id, anchor.text, rows)); }
+    layer.append(...items.map(item => item.wrap)); layer.hidden = !items.length;
+    host.track(items.flatMap(item => item.anchorId ? [item.anchorId] : []));
+    applyExpansion(); placeWidgets();
+    const again = focusKey ? items.find(item => item.key === focusKey) : undefined;
+    if (again && typing) {
+      // Same thread, same caret: a refresh must not move what the reader is typing into another reply box.
+      const next = Array.from(again.card.querySelectorAll('textarea')).find(el => el.dataset.thread === typing.thread);
+      if (next && !next.disabled) { next.focus({ preventScroll: true }); try { next.setSelectionRange(typing.start ?? next.value.length, typing.end ?? next.value.length); } catch { /* not selectable */ } }
+      else again.card.focus({ preventScroll: true });
+    } else if (again) (inCard ? again.card : again.marker).focus({ preventScroll: true });
+  }
+  function setHighlight(id: string | null) { if (id !== highlightId) { highlightId = id; host.highlight(id); } }
+  function applyExpansion() {
+    let open: WidgetItem | undefined;
+    for (const item of items) {
+      const on = isActive(item.key); item.marker.setAttribute('aria-expanded', String(on));
+      item.wrap.dataset.open = on ? 'true' : 'false';
+      if (on) open = item;
+      if (item.card.hidden === on) item.card.hidden = !on;
+    }
+    if (open) placeCard(open);
+    setHighlight(open?.anchorId ?? null);
+  }
+  function placeCard(item: WidgetItem) {
+    const width = Math.min(320, win.innerWidth - 24);
+    item.card.style.width = `${width}px`;
+    const height = item.card.offsetHeight || 180;
+    const left = side === 'right' ? item.x - width : item.x + WIDGET_SIZE;
+    item.card.style.left = `${Math.min(Math.max(8, left), Math.max(8, win.innerWidth - width - 8))}px`;
+    item.card.style.top = `${Math.min(Math.max(8, item.y), Math.max(8, win.innerHeight - height - 8))}px`;
+  }
+  /** Position only: runs on every rectangle update, scroll and resize, and never rebuilds the DOM. */
+  function placeWidgets() {
+    if (!widgetsOn || !alive || layer.hidden || !items.length) return;
+    const box = frameBox(), step = WIDGET_SIZE + WIDGET_GAP;
+    const minX = box.left + WIDGET_MARGIN, maxX = box.left + box.width - WIDGET_SIZE - WIDGET_MARGIN;
+    const placed: { item: WidgetItem; x: number; y: number }[] = [];
+    let fixedTop = box.top + WIDGET_MARGIN;
+    for (const item of items) {
+      if (item.kind === 'block') continue;
+      placed.push({ item, x: side === 'right' ? maxX : minX, y: fixedTop }); fixedTop += step;
+    }
+    const wanted: { item: WidgetItem; x: number; y: number }[] = [];
+    for (const item of items) {
+      const rect = item.kind === 'block' && item.anchorId ? rects.get(item.anchorId) : undefined;
+      if (item.kind === 'block') {
+        if (!rect || rect.y + rect.height < 0 || rect.y > box.height) { item.wrap.hidden = true; continue; }
+        const x = side === 'right' ? box.left + rect.x + rect.width + WIDGET_GAP : box.left + rect.x - WIDGET_SIZE - WIDGET_GAP;
+        wanted.push({ item, x: Math.min(Math.max(minX, x), Math.max(minX, maxX)), y: box.top + rect.y });
+      }
+    }
+    // Reading order, then push each marker below any it overlaps. Positions only move down, so this settles.
+    wanted.sort((a, b) => a.y - b.y);
+    for (const entry of wanted) {
+      for (let pass = 0, moved = true; moved && pass < 400; pass++) {
+        moved = false;
+        for (const other of placed) {
+          if (Math.abs(entry.x - other.x) < step && entry.y < other.y + step && entry.y + step > other.y) { entry.y = other.y + step; moved = true; }
+        }
+      }
+      placed.push(entry);
+    }
+    for (const { item, x, y } of placed) {
+      const visible = item.kind !== 'block' || (y + WIDGET_SIZE >= box.top && y <= box.top + box.height - WIDGET_SIZE && y <= win.innerHeight);
+      item.wrap.hidden = !visible; item.x = x; item.y = y;
+      item.marker.style.left = `${Math.round(x)}px`; item.marker.style.top = `${Math.round(y)}px`;
+    }
+    const open = items.find(item => isActive(item.key) && !item.wrap.hidden);
+    if (open) placeCard(open);
+  }
+  function schedulePlace() {
+    if (!widgetsOn || placeFrame || !alive) return;
+    const run = () => { placeFrame = 0; placeWidgets(); };
+    placeFrame = win.requestAnimationFrame ? win.requestAnimationFrame(run) : win.setTimeout(run, 16);
+  }
+  /** Escape or the card's close button. Returns focus to the marker when it was inside the card. */
+  function dismissWidget(refocus = true): boolean {
+    const item = items.find(entry => isActive(entry.key));
+    if (!item) return false;
+    const inside = item.wrap.contains(shadow.activeElement);
+    active.pinned = false; active.suppressed = true; applyExpansion();
+    if (inside && refocus) item.marker.focus({ preventScroll: true });
+    return true;
+  }
+  function setShown(value: boolean) {
+    if (!alive) return;
+    if (!widgetsOn) { setOpen(value); return; }
+    if (shown === value) return;
+    shown = value;
+    if (!value) { dismissOrigin(); Object.assign(active, { key: '', hover: false, focus: false, pinned: false, suppressed: false }); }
+    renderWidgets(); emitChange();
+  }
+  const isShownNow = () => widgetsOn ? shown : opened;
   async function refresh() {
     const request = ++generation;
     try { const next = await options.client.list(); if (!alive || request !== generation) return; threads = next; error = ''; }
@@ -340,6 +580,7 @@ export function mountCommentViewer(options: CommentViewerOptions) {
   const onKey = (event: KeyboardEvent) => {
     // Escape closes an open agent card first and nothing else, so one press never closes both card and panel.
     if (event.key === 'Escape' && dismissOrigin()) { event.preventDefault(); event.stopPropagation(); return; }
+    if (event.key === 'Escape' && dismissWidget()) { event.preventDefault(); event.stopPropagation(); return; }
     if (event.key === 'Escape' && opened) { event.preventDefault(); setOpen(false); }
     if (event.key === 'Tab' && opened && mobile?.matches) {
       const controls = Array.from(panel.querySelectorAll<HTMLElement>('button:not(:disabled),textarea:not(:disabled),select')).filter(el => !el.closest('[hidden]'));
@@ -368,23 +609,37 @@ export function mountCommentViewer(options: CommentViewerOptions) {
       event.preventDefault(); cancelSelection();
     }
   };
-  const onLoad = () => { host.reset(); if (picking) cancelSelection(); };
+  const onLoad = () => { anchorsReady = false; resetting = true; try { host.reset(); } finally { resetting = false; } if (picking) cancelSelection(); };
   win.addEventListener('message', host.onMessage); shadow.addEventListener('keydown', onKey as EventListener); options.frame.addEventListener('load', onLoad);
   doc.addEventListener('keydown', onShortcut as EventListener, true);
   // A press anywhere outside the badge and its card closes the card (Safari does not focus a button on click).
-  const onPress = (event: Event) => { if (!event.composedPath().some(node => node instanceof win.HTMLElement && (node.classList.contains('agent-badge') || node.classList.contains('origin-card')))) dismissOrigin(); };
+  const onPress = (event: Event) => {
+    const path = event.composedPath();
+    if (!path.some(node => node instanceof win.HTMLElement && (node.classList.contains('agent-badge') || node.classList.contains('origin-card')))) dismissOrigin();
+    // A pinned widget closes on a press anywhere outside it.
+    const pinned = items.find(item => item.key === active.key && active.pinned);
+    if (pinned && !path.includes(pinned.wrap)) { active.pinned = false; active.suppressed = false; applyExpansion(); }
+  };
   doc.addEventListener('pointerdown', onPress, true);
-  const onEscape = (event: KeyboardEvent) => { if (event.key === 'Escape' && dismissOrigin()) event.preventDefault(); };
+  const onEscape = (event: KeyboardEvent) => { if (event.key === 'Escape' && (dismissOrigin() || dismissWidget())) event.preventDefault(); };
   doc.addEventListener('keydown', onEscape);
-  mobile?.addEventListener('change', syncModal);
+  const onNarrow = () => { syncModal(); renderWidgets(); };
+  mobile?.addEventListener('change', onNarrow);
+  if (widgetsOn) { win.addEventListener('resize', schedulePlace); win.addEventListener('scroll', schedulePlace, true); }
   host.connect(); renderComposer(); void refresh();
   const unsubscribe = options.client.subscribe?.(() => { void refresh(); });
   return {
     element: root, open: () => setOpen(true), close: () => setOpen(false), refresh, startSelection,
+    /** Show or hide the margin widgets. Without `widgets`, these open and close the Discussion panel. */
+    show: () => setShown(true), hide: () => setShown(false), toggle: () => setShown(!isShownNow()),
+    /** Whether the comments layer is visible: the widgets, or the panel when `widgets` is off. */
+    isShown: isShownNow,
+    /** Whether the Discussion panel is open. */
+    isOpen: () => opened,
     /** Open the inline composer at a known anchor and rectangle; used by hosts that draw their own picker. */
     commentInline(anchor: CommentAnchor, rect: AnchorRect) { openInline(anchor, rect); },
     hasDraft: () => [...drafts.values()].some(value => value.trim().length > 0),
     setPermissions(value: boolean) { canComment = value; if (!value && picking) cancelSelection(); renderComposer(); renderThreads(); },
-    destroy() { if (!alive) return; saveDraft(); host.destroy(); unsubscribe?.(); alive = false; generation++; win.removeEventListener('message', host.onMessage); doc.removeEventListener('keydown', onShortcut as EventListener, true); doc.removeEventListener('pointerdown', onPress, true); doc.removeEventListener('keydown', onEscape); options.frame.removeEventListener('load', onLoad); mobile?.removeEventListener('change', syncModal); controls?.destroy(); options.frame.inert = wasInert; root.remove(); },
+    destroy() { if (!alive) return; saveDraft(); host.destroy(); unsubscribe?.(); alive = false; generation++; win.removeEventListener('message', host.onMessage); doc.removeEventListener('keydown', onShortcut as EventListener, true); doc.removeEventListener('pointerdown', onPress, true); doc.removeEventListener('keydown', onEscape); options.frame.removeEventListener('load', onLoad); mobile?.removeEventListener('change', onNarrow); win.removeEventListener('resize', schedulePlace); win.removeEventListener('scroll', schedulePlace, true); if (placeFrame) { win.cancelAnimationFrame?.(placeFrame); placeFrame = 0; } controls?.destroy(); options.frame.inert = wasInert; root.remove(); },
   };
 }
