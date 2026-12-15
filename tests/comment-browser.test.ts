@@ -7,6 +7,8 @@ import { createCommentHost } from '../src/browser/comment-host.ts';
 import { mountCommentViewer } from '../src/browser/comment-viewer.ts';
 import { createCommentClient, type CommentClient, type NewComment } from '../src/browser/comment-client.ts';
 import type { CommentAnchor } from '../src/browser/comment-protocol.ts';
+import type { ThreadView } from '../src/application/comments.ts';
+import type { ThreadId } from '../src/domain/comment/thread.ts';
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 20));
 const anchor = { id: 'h2:hello:1', kind: 'h2', text: 'Launch plan' };
@@ -105,4 +107,136 @@ test('the standard comment client invalidates changed threads by default and sup
   assert.equal(refreshes, 1, 'refresh once for the whole batch');
   assert.deepEqual(calls, [0, 2]);
   assert.equal(createCommentClient({ ...options, live: false }).subscribe, undefined);
+});
+
+// ── ADR 0010: the agent badge ─────────────────────────────────────────────────
+
+const AGENT_ORIGIN = { kind: 'agent', agent: 'Claude Fable 5.2', client: 'Claude Code', session: 'sess_01.abc', context: 'Reviewing the Q3 plan' } as const;
+
+function threadWith(comments: { authorName: string; body: string; origin?: unknown }[]): ThreadView {
+  return {
+    binding: { status: 'document' },
+    thread: {
+      id: 'thr_aaaaaaaaaaaaaaaa' as ThreadId, artifactId: 'art_1', anchor: { anchorId: null, anchorText: null, version: 3 }, status: 'open',
+      comments: comments.map((c, i) => ({ id: `thr_aaaaaaaaaaaaaaaa_c${i + 1}`, authorId: 'u', createdAt: '2026-01-01T00:00:00.000Z', origin: null, ...c })) as never,
+      createdAt: '2026-01-01T00:00:00.000Z', resolvedAt: null,
+    },
+  };
+}
+
+async function openViewer(comments: Parameters<typeof threadWith>[0]) {
+  const f = viewer({ list: async () => [threadWith(comments)] });
+  f.ui.open(); await tick();
+  const badges = () => Array.from(f.shadow.querySelectorAll<HTMLButtonElement>('button.agent-badge'));
+  const cards = () => Array.from(f.shadow.querySelectorAll<HTMLElement>('.origin-card'));
+  const fire = (el: Element, type: string, init: EventInit = {}) => el.dispatchEvent(new f.dom.window.Event(type, { bubbles: true, composed: true, ...init }));
+  const key = (el: Element, name: string) => el.dispatchEvent(new f.dom.window.KeyboardEvent('keydown', { key: name, bubbles: true, composed: true, cancelable: true }));
+  return { ...f, badges, cards, fire, key };
+}
+
+test('a comment without an origin renders no badge and no card', async () => {
+  const f = await openViewer([{ authorName: 'Sean', body: 'Human note' }]);
+  assert.equal(f.badges().length, 0);
+  assert.equal(f.cards().length, 0);
+  assert.match(f.shadow.textContent!, /Human note/);
+  assert.doesNotMatch(f.shadow.textContent!, /Reported by the agent/);
+  f.ui.destroy(); f.dom.window.close();
+});
+
+test('an origin adds a real button beside the byline, with a labelled, described, hidden card', async () => {
+  const f = await openViewer([{ authorName: 'Claude Fable 5.2 for Sean', body: 'Agent note', origin: AGENT_ORIGIN }, { authorName: 'Sean', body: 'Human reply' }]);
+  assert.equal(f.badges().length, 1, 'only the agent comment gets one');
+  const badge = f.badges()[0]!, card = f.cards()[0]!;
+  assert.equal(badge.tagName, 'BUTTON');
+  assert.equal(badge.type, 'button');
+  assert.equal(badge.getAttribute('part'), 'agent-badge');
+  assert.equal(badge.parentElement?.previousElementSibling?.tagName, 'STRONG', 'it sits beside the byline');
+  assert.equal(badge.getAttribute('aria-describedby'), card.id);
+  assert.equal(badge.getAttribute('aria-expanded'), 'false');
+  assert.equal(card.hidden, true);
+  assert.equal(card.getAttribute('aria-labelledby'), card.querySelector('.origin-title')!.id);
+  assert.equal(card.querySelector('.origin-title')!.textContent, 'Reported by the agent');
+  const fields = Array.from(card.querySelectorAll('dt, dd'), el => el.textContent);
+  assert.deepEqual(fields, ['Agent', 'Claude Fable 5.2', 'Client', 'Claude Code', 'Session', 'sess_01.abc', 'Context', 'Reviewing the Q3 plan']);
+  assert.match(card.textContent!, /not verified/);
+  f.ui.destroy(); f.dom.window.close();
+});
+
+test('absent optional fields are not listed', async () => {
+  const f = await openViewer([{ authorName: 'Bot for Sean', body: 'n', origin: { kind: 'agent', agent: 'Bot' } }]);
+  assert.deepEqual(Array.from(f.cards()[0]!.querySelectorAll('dt'), el => el.textContent), ['Agent']);
+  f.ui.destroy(); f.dom.window.close();
+});
+
+test('hover opens the card and leaving closes it', async () => {
+  const f = await openViewer([{ authorName: 'A', body: 'n', origin: AGENT_ORIGIN }]);
+  const badge = f.badges()[0]!, card = f.cards()[0]!;
+  f.fire(badge, 'pointerenter'); assert.equal(card.hidden, false); assert.equal(badge.getAttribute('aria-expanded'), 'true');
+  f.fire(badge, 'pointerleave'); assert.equal(card.hidden, true); assert.equal(badge.getAttribute('aria-expanded'), 'false');
+  f.fire(badge, 'pointerenter'); f.fire(badge, 'pointerleave'); f.fire(card, 'pointerenter');
+  assert.equal(card.hidden, false, 'the pointer can travel from the badge onto the card');
+  f.fire(card, 'pointerleave'); assert.equal(card.hidden, true);
+  f.ui.destroy(); f.dom.window.close();
+});
+
+test('keyboard focus opens the card, blur closes it, and Escape closes the card before the panel', async () => {
+  const f = await openViewer([{ authorName: 'A', body: 'n', origin: AGENT_ORIGIN }]);
+  const badge = f.badges()[0]!, card = f.cards()[0]!, panel = f.shadow.querySelector('aside')!;
+  badge.focus(); assert.equal(card.hidden, false, 'focus opens it');
+  badge.blur(); assert.equal(card.hidden, true, 'blur closes it');
+
+  badge.focus(); assert.equal(card.hidden, false);
+  f.key(badge, 'Escape');
+  assert.equal(card.hidden, true, 'Escape closes the card');
+  assert.equal(panel.hidden, false, 'and only the card');
+  f.key(panel, 'Escape');
+  assert.equal(panel.hidden, true, 'a second Escape closes the panel');
+  f.ui.destroy(); f.dom.window.close();
+});
+
+test('a tap (click) pins the card, a second tap or an outside press dismisses it, one card at a time', async () => {
+  const f = await openViewer([{ authorName: 'A', body: 'one', origin: AGENT_ORIGIN }, { authorName: 'B', body: 'two', origin: { ...AGENT_ORIGIN, agent: 'Other agent' } }]);
+  const [first, second] = f.badges() as [HTMLButtonElement, HTMLButtonElement];
+  const [cardOne, cardTwo] = f.cards() as [HTMLElement, HTMLElement];
+  first.click(); assert.equal(cardOne.hidden, false);
+  f.fire(first, 'pointerleave'); assert.equal(cardOne.hidden, false, 'a tap stays open without the pointer');
+  first.click(); assert.equal(cardOne.hidden, true, 'tap again closes');
+
+  first.click(); second.click();
+  assert.equal(cardOne.hidden, true); assert.equal(cardTwo.hidden, false, 'opening another closes the first');
+  f.dom.window.document.body.dispatchEvent(new f.dom.window.Event('pointerdown', { bubbles: true }));
+  assert.equal(cardTwo.hidden, true, 'a press outside dismisses');
+  f.ui.destroy(); f.dom.window.close();
+});
+
+test('HTML in origin fields and bylines is inert text: no elements, no handlers, nothing parsed', async () => {
+  const hostile = { kind: 'agent', agent: '<img src=x onerror="window.pwned=1">', client: '<b>bold</b>', session: 'sess_1', context: '<script>window.pwned=1</script> &amp; <a href="javascript:1">x</a>' };
+  const f = await openViewer([{ authorName: '<img src=x onerror="window.pwned=1"> for Sean', body: '<b>body</b>', origin: hostile }]);
+  const card = f.cards()[0]!;
+  assert.equal(card.querySelector('img, b, script, a, svg, iframe'), null);
+  assert.equal(f.shadow.querySelector('stream img, .thread img, .thread b, .thread script'), null);
+  assert.equal(card.querySelectorAll('dd')[0]!.textContent, hostile.agent);
+  assert.equal(card.querySelectorAll('dd')[1]!.textContent, hostile.client);
+  assert.equal(card.querySelectorAll('dd')[3]!.textContent, hostile.context);
+  assert.equal((f.dom.window as unknown as { pwned?: number }).pwned, undefined);
+  f.ui.destroy(); f.dom.window.close();
+});
+
+test('a malformed origin from a server is ignored rather than rendered', async () => {
+  const f = await openViewer([
+    { authorName: 'A', body: 'too long', origin: { kind: 'agent', agent: 'x'.repeat(200) } },
+    { authorName: 'B', body: 'wrong kind', origin: { kind: 'human', agent: 'x' } },
+    { authorName: 'C', body: 'junk', origin: 'agent' },
+  ]);
+  assert.equal(f.badges().length, 0);
+  assert.equal(f.cards().length, 0);
+  f.ui.destroy(); f.dom.window.close();
+});
+
+test('a refresh closes an open card instead of leaving it stranded', async () => {
+  const f = await openViewer([{ authorName: 'A', body: 'n', origin: AGENT_ORIGIN }]);
+  f.badges()[0]!.click(); assert.equal(f.cards()[0]!.hidden, false);
+  await f.ui.refresh();
+  assert.equal(f.cards().every(card => card.hidden), true);
+  f.ui.destroy(); f.dom.window.close();
 });
