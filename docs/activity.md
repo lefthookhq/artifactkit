@@ -28,7 +28,7 @@ single artifact's numbers is normal.
 | `artifact.viewed` | a page was served — `{ version, channel }`, one per GET; HEAD is not a view |
 | `artifact.state.changed` | a state key was written — `{ scope, key, bytes }`, **never the value** |
 | `artifact.data.changed` | a `db` document was written or deleted — `{ path, version, deleted? }`, never the value (`version` is 0 on delete) |
-| `comment.thread.created` / `comment.thread.resolved` / `comment.created` | threads and replies |
+| `comment.thread.created` / `comment.thread.resolved` / `comment.created` | threads and replies; `via: "agent"` when the comment declares an agent origin (ADR 0010) |
 
 The payload is the domain event plus `seq`, `artifactId` and `at`. Nothing that could be large or
 sensitive (an HTML body, a state value) is ever in it: the event says what changed, and a consumer

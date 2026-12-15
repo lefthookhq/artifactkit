@@ -92,6 +92,8 @@ Use `artifact_list` to pick an owned artifact. `artifact_review` returns the sel
 an MCP Apps client, opens a private static preview with comments and a reply form. In any client,
 `artifact_comments` lists threads and the version each quote came from, and `artifact_comment_reply`
 posts with the signed-in identity. Agents can follow the [review skill](../assets/skills/artifactkit-review/SKILL.md).
+With the opt-in `agentComments: true` they can also start a thread on a block, resolve one, and declare which agent
+spoke; see [Agent-authored comments](comments.md#agent-authored-comments).
 
 For an MCP Apps host using the SDK above, register the resource and pass `reviewApp: true` to the tool
 adapter. For custom tool registries, forward both tool registration and tool result `_meta`.

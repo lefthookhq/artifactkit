@@ -1,6 +1,6 @@
 # ADR 0010 — Agent-authored comments, with declared origin
 
-**Status:** proposed · **Date:** 2026-12-15
+**Status:** accepted and implemented on `feat/agent-authored-comments` · **Date:** 2026-12-15
 
 ## Context
 
@@ -132,3 +132,49 @@ as text content. Without an origin nothing renders, so existing hosts see no cha
   additive column.
 - Browser: agent badge and card in the comment viewer; tests cover keyboard, Escape and no-origin rendering.
 - Release: a minor version (additive, opt-in), with a changeset.
+
+### As implemented
+
+The implementation follows the decision above. These are the places it differs from, or fills in, what the notes
+above say.
+
+- **`artifact_comment_resolve` already existed.** It shipped in 0.10 behind `resolveComments` with a boolean
+  `resolved`. Rather than add a second tool or break callers, the existing tool now also accepts `status`
+  (`"open"` or `"resolved"`, as in the table above), keeps `resolved`, and refuses the two when they disagree. It
+  is listed when `resolveComments` **or** `agentComments` is on. Hosts that only enabled `resolveComments` gain
+  nothing else.
+- **"The same comment permission check as `artifact_comment_reply`" is the owner check.** The MCP comment tools
+  are owner-scoped today (`requireOwner`), so `add` and `resolve` are too. A host with collaborators and a
+  finer permission model authorizes in its own mount, as `docs/agent-allowances.md` already says for resolve.
+- **`origin` on `artifact_comment_reply` appears only with `agentComments`.** Without the opt-in the schema
+  omits it and a call that sends one is refused (`invalid`), so enabling nothing changes nothing.
+- **Host-supplied byline.** The "unless the host supplies one" clause is the `agentAuthorName` option on
+  `createArtifactTools`. A comment with no origin is attributed to the principal's own name, with no agent
+  wording.
+- **A new error code, `anchor_not_found`,** joins `DomainErrorCode` (and maps to 404 in the HTTP error mapper).
+  The error detail carries `anchorKey`, `version`, `existingKeys` (25 at most) and `totalKeys`.
+- **Quote-only anchors are best effort.** The tool looks for a heading, paragraph, list item, quote or
+  preformatted block holding the quote (whitespace and case ignored) and computes the same anchor id the in-page
+  bridge would, so the thread binds. When no block matches, the comment is still written, as the ADR allows
+  ("will bind or orphan"), and the result says `anchoredBy: "quote_unmatched"` so the agent knows the pin will
+  orphan. The key path never produces an orphan.
+- **Anchor keys are read with the repo's tag scanner and an attribute tokeniser,** not a regex over the page, so
+  a key named in a comment, a `<script>`, a `<textarea>` or another attribute's value is not a key. The anchor id
+  for a key is `<tag>:key:<encoded key>:1`, the bridge's id for the first such element; a test keeps the two
+  computations equal.
+- **Origin is validated strictly on write and leniently on read.** Writes reject unknown fields, control,
+  line-separator, zero-width and bidi-override characters as well as the length and pattern bounds. The Postgres and Supabase
+  stores and the viewer turn a malformed stored origin into `null`, so a thread never becomes unreadable because of
+  one field. The JSON stores (memory, filesystem, KV) and the HTTP adapter return what was written, which the
+  domain validated, and only fill in `null` where the field is missing.
+- **The Supabase adapter was in scope too.** The ADR names memory, Postgres and HTTP; the filesystem, Workers KV
+  and Supabase stores carry the field as well (JSON stores need no migration; Supabase gets the additive column
+  and RPC change). The Supabase runtime schema version is deliberately not bumped. A host must re-run the
+  idempotent schema before enabling `agentComments`.
+- **The HTTP store forwards `origin` only when present.** The stock REST routes (`http/api.ts`) are the human
+  comment path and do not accept it. An owning app that wants agent comments through its own routes adds the field.
+- **No OpenAPI or registry artifact changes.** `docs/openapi.json` describes the REST routes, which are
+  unchanged, and `server.json` describes the hosted endpoint, not a tool list.
+- **Viewer details.** The card is `role="tooltip"` with `aria-labelledby` on its title, pointed to by the badge's
+  `aria-describedby`, and ends with "Declared by the agent, not verified." An open card closes on a refresh rather
+  than surviving a re-render. Parts `agent-badge` and `origin-card` are exposed.
