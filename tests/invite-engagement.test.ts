@@ -152,7 +152,7 @@ async function api() {
   const deps = { ...harness.deps, sender };
   const handler = createApiHandler({
     deps,
-    auth: bearerAuth({ 'tok-sean': 'sean' }),
+    auth: bearerAuth({ 'tok-alex': 'alex' }),
     baseUrl: 'https://artifactkit.dev',
     engagement: { brew: createBrewEngagementSource({ signingSecret: 'brew_whsec_1' }) },
   });
@@ -160,11 +160,11 @@ async function api() {
     handler(
       new Request(`https://artifactkit.dev${path}`, {
         method,
-        headers: { 'content-type': 'application/json', authorization: 'Bearer tok-sean' },
+        headers: { 'content-type': 'application/json', authorization: 'Bearer tok-alex' },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       }),
     );
-  const created = await call('POST', '/api/artifacts', { title: 'Clockwork proposal', html: PAGE });
+  const created = await call('POST', '/api/artifacts', { title: 'Acme proposal', html: PAGE });
   const { id } = (await created.json()) as { id: string };
   // An invite only reaches an address the artifact already admits.
   await call('PUT', `/api/artifacts/${id}/access`, {

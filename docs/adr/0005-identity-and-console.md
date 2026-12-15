@@ -2,7 +2,7 @@
 
 - Status: proposed
 - Date: 2026-12-01
-- Owners: Sean (product) / artifactkit maintainers
+- Owners: artifactkit maintainers
 - Supersedes: nothing. Extends ADR 0001 (hexagonal core) and 0002 (store capabilities).
 
 ## Reading this proposal
@@ -62,7 +62,7 @@ Everything else (artifact bodies, versions, share tokens) does not move.
 - Passkeys are a later slice; the session model does not change when they arrive.
 - Self-host stays single-binary: if `MailPort` is unset, the console prints the sign-in link to
   stdout — that is the "no email configured" story, not an error.
-- **Hosted profile uses Supabase Auth**, the same way lefthook.com and seanspeaks.me already do:
+- **Hosted profile uses Supabase Auth**:
   Supabase owns users, email verification, OAuth providers and sessions; the kit's `IdentityStore`
   adapter reads that session and maps `auth.users.id` to a principal. Self-host keeps our own
   magic-link implementation, so the kit never requires Supabase.

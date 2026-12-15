@@ -14,7 +14,7 @@ const FRAGMENT = '<title>Queue</title><style>b{}</style><h1>Hi</h1><script>var a
 async function cli() {
   const h = await memoryHarness();
   const deps = { ...h.deps, caps: { ...h.deps.caps, tickets: createMemoryTicketLedger() } };
-  const api = createApiHandler({ deps, auth: bearerAuth({ tok: 'sean' }), baseUrl: 'https://kit.test' });
+  const api = createApiHandler({ deps, auth: bearerAuth({ tok: 'alex' }), baseUrl: 'https://kit.test' });
   const files = new Map<string, string>([['page.html', PAGE], ['frag.html', FRAGMENT], ['caps.json', '{"db":{}}']]);
   const lines: string[] = [];
   const calls: string[] = [];
@@ -120,13 +120,13 @@ test('edit, share, unshare and rm still work, and a missing token is a clear 403
   assert.match(await run('share', id), /\/s\//);
   assert.match(await run('share', id, '--rotate'), /\/s\//);
   // A passphrase goes through the same API field the MCP tool uses, and says so in the output.
-  assert.match(await run('share', id, '--password', 'clockwork'), /password required/);
+  assert.match(await run('share', id, '--password', 'correct horse'), /password required/);
   assert.doesNotMatch(await run('share', id, '--no-password'), /password required/);
   assert.match(await run('unshare', id), /revoked/);
   assert.match(await run('rm', id), /deleted/);
 
   const h = await memoryHarness();
-  const api = createApiHandler({ deps: h.deps, auth: bearerAuth({ tok: 'sean' }) });
+  const api = createApiHandler({ deps: h.deps, auth: bearerAuth({ tok: 'alex' }) });
   await assert.rejects(
     () => runCli(['list'], { fetch: ((u: string, i: RequestInit) => api(new Request(u, i))) as unknown as typeof fetch, env: { ARTIFACTKIT_URL: 'https://kit.test' }, readFile: async () => '', writeFile: async () => {}, log: () => {} }),
     /Set ARTIFACTKIT_TOKEN/,

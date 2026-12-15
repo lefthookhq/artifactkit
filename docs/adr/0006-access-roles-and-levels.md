@@ -133,11 +133,11 @@ There is one stored document per artifact and it stays `AccessSettings` in `Acce
   permission, with `composer_only` unchanged.
 - `Artifact.update` with `editor` context (this branch's `editorAuthorized`): authorized exactly when the
   derived level is `admin` or higher, never for `interact`.
-- **seanspeaks.me sharing modal needs a Contributor option.** The modal offers the three collaboration roles
-  (viewer, commenter, editor; this branch's `AccessRole`). It must add **Contributor** between Commenter and Editor, with the
+- **Host sharing UIs need a Contributor option.** A typical sharing modal offers the three collaboration roles
+  (viewer, commenter, editor; this branch's `AccessRole`). It should add **Contributor** between Commenter and Editor, with the
   help text "Can use and add to the page (for example, tick items or add rows), but cannot change the page
-  itself". It must also stop offering link roles above Viewer when the deployment has no verified identity,
-  using the new `getAccessSettings` flag, and show Commenter as "View and comment". The Application Queue
+  itself". It should also stop offering link roles above Viewer when the deployment has no verified identity,
+  using the new `getAccessSettings` flag, and show Commenter as "View and comment". An application-queue
   page, which writes `db` documents as a signed-in non-owner, is the first user of Contributor.
 
 ## Alternatives considered

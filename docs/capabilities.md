@@ -614,7 +614,7 @@ conformance entry for every adapter; (7) run `npm run build:shim`, because the s
 | `ArtifactStore` keeps `capabilities`/`contract` | yes | yes | yes | yes (columns on the artifact row; run the migration first, see [native-stores](native-stores.md)) |
 | `GrantStore` | yes | yes | not yet | yes (`artifact_grant`) |
 | `DocStore` | state-backed | state-backed | state-backed (no conditional put) | native (`artifact_document`): SQL where/order/limit/cursor, atomic batch, atomic conditional write |
-| `PrincipalDirectory` | reference (tokens in config) | same | same | yours (seanspeaks.me supplies a Supabase-backed one) |
+| `PrincipalDirectory` | reference (tokens in config) | same | same | yours (for example a Supabase-backed one) |
 | `AssetStore` | yes (`adapter.assets`) | yes (`<root>/assets/<artifact>/<id>`) | not yet | not yet |
 | `FileSource` | memory, local directory, git (`artifactkit/adapters/files`) | same | same | same (a source is not a store) |
 | `RoomHub` | in-process (`adapters/room`) | same (in memory, one process) | same | same; a shared hub (Durable Object, Redis) is the cross-instance answer |

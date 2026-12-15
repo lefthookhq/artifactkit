@@ -70,7 +70,7 @@ for (const [name, html] of Object.entries(PAGES)) {
   test(`every key resolves to the id the real picker gives that element (${name})`, async () => {
     const real = new Map((await realPickerAnchors(html)).map((a) => [a.id, a]));
     const { deps } = await memoryHarness();
-    const { meta } = await publishArtifact(deps, { title: 'P', html, owner: 'sean' });
+    const { meta } = await publishArtifact(deps, { title: 'P', html, owner: 'alex' });
     for (const { key } of extractAnchorKeys(html)) {
       const target = await resolveCommentTarget(deps, { artifactId: meta.id, anchorKey: key });
       assert.ok(real.has(target.anchorId!), `${key} -> ${target.anchorId} is not a picker id`);
@@ -87,7 +87,7 @@ test('quotes resolve to a picker id whose element holds the quote, and the threa
   const html = PAGES.plain!;
   const real = await realPickerAnchors(html);
   const { deps } = await memoryHarness();
-  const { meta } = await publishArtifact(deps, { title: 'P', html, owner: 'sean' });
+  const { meta } = await publishArtifact(deps, { title: 'P', html, owner: 'alex' });
   for (const quote of ['First item', 'second & third', 'Nested text', 'Q3 plan']) {
     const target = await resolveCommentTarget(deps, { artifactId: meta.id, quote });
     assert.equal(target.anchoredBy, 'quote', quote);
@@ -101,18 +101,18 @@ test('quotes resolve to a picker id whose element holds the quote, and the threa
 test('a thread written by resolveCommentTarget binds exactly in the viewer, also after a republish with unchanged content', async () => {
   const html = PAGES.plain!;
   const { deps } = await memoryHarness();
-  const { meta } = await publishArtifact(deps, { title: 'P', html, owner: 'sean' });
+  const { meta } = await publishArtifact(deps, { title: 'P', html, owner: 'alex' });
   const target = await resolveCommentTarget(deps, { artifactId: meta.id, anchorKey: 'pricing' });
   const thread = await openThread(deps, {
     artifactId: meta.id, anchorId: target.anchorId, anchorText: target.anchorText, version: target.version,
-    authorId: 'sean', authorName: 'n', body: 'b',
+    authorId: 'alex', authorName: 'n', body: 'b',
   });
 
   const v1 = await realPickerAnchors(html);
   assert.deepEqual(bindAnchor(thread.anchor, v1), { status: 'bound', anchorId: target.anchorId, exact: true });
 
   // Republish with identical content: the same key resolves to the same id on v2, and the v1 thread still binds exactly.
-  await updateArtifact(deps, { id: meta.id, by: 'sean', expectedVersion: 1, html: html + '\n' });
+  await updateArtifact(deps, { id: meta.id, by: 'alex', expectedVersion: 1, html: html + '\n' });
   const again = await resolveCommentTarget(deps, { artifactId: meta.id, anchorKey: 'pricing' });
   assert.equal(again.version, 2);
   assert.equal(again.anchorId, target.anchorId);
@@ -131,7 +131,7 @@ test('character references decode as a browser decodes them: labels, hashes and 
   const label = real.find((a) => a.text.startsWith('Tom'))!;
   assert.ok(label.text.includes('©') && label.text.includes('\u2014') && label.text.includes("it's") && label.text.includes('&bogus;') && label.text.includes('€5'));
   const { deps } = await memoryHarness();
-  const { meta } = await publishArtifact(deps, { title: 'E', html, owner: 'sean' });
+  const { meta } = await publishArtifact(deps, { title: 'E', html, owner: 'alex' });
   const key = await resolveCommentTarget(deps, { artifactId: meta.id, anchorKey: 'ents' });
   assert.equal(key.anchorId, label.id);
   assert.equal(key.anchorText, label.text);
@@ -146,7 +146,7 @@ test('a quote past the 160-character label, and a label equal to its tag name, s
   const html = PAGES.mixed!;
   const real = await realPickerAnchors(html);
   const { deps } = await memoryHarness();
-  const { meta } = await publishArtifact(deps, { title: 'L', html, owner: 'sean' });
+  const { meta } = await publishArtifact(deps, { title: 'L', html, owner: 'alex' });
   const late = await resolveCommentTarget(deps, { artifactId: meta.id, quote: 'The deadline is Friday.' });
   assert.equal(late.anchoredBy, 'quote');
   const hit = real.find((a) => a.id === late.anchorId)!;
@@ -161,7 +161,7 @@ test('a head without </head> and a template inside a keyed block match the real 
   const real = await realPickerAnchors(html);
   assert.deepEqual(pickerAnchors(html).map(({ anchorId, kind, text }) => ({ id: anchorId, kind, text })), real);
   const { deps } = await memoryHarness();
-  const { meta } = await publishArtifact(deps, { title: 'H', html, owner: 'sean' });
+  const { meta } = await publishArtifact(deps, { title: 'H', html, owner: 'alex' });
   const target = await resolveCommentTarget(deps, { artifactId: meta.id, anchorKey: 'p' });
   assert.equal(real.find((a) => a.id === target.anchorId)?.text, 'Hi');
   assert.equal((await resolveCommentTarget(deps, { artifactId: meta.id, quote: 'After' })).anchoredBy, 'quote');

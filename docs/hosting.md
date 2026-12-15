@@ -70,7 +70,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { registerArtifactTools } from '@artifactkitdev/core/mcp';
 import { delegatedAuth } from '@artifactkitdev/core/mcp';
 
-const server = new McpServer({ name: 'internal-mcp', version: '1.0.0' });
+const server = new McpServer({ name: 'my-mcp-server', version: '1.0.0' });
 
 registerArtifactTools(server, deps, {
   auth: delegatedAuth(),
@@ -131,7 +131,7 @@ post a test reply from the review panel.
 | `delegated` | mounted inside a server that already authenticates | the host's principal, passed in |
 
 ```bash
-ARTIFACTKIT_AUTH=bearer ARTIFACTKIT_TOKENS="tok_a=sean,tok_b=priya"
+ARTIFACTKIT_AUTH=bearer ARTIFACTKIT_TOKENS="tok_a=alice,tok_b=priya"
 ```
 
 Ownership is always the authenticated principal — never an argument the model supplies. `artifact_list`

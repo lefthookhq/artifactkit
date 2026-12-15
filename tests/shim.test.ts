@@ -24,8 +24,8 @@ const count = (haystack: string, needle: string) => haystack.split(needle).lengt
 
 async function setup(options: { injectShim?: boolean; comments?: boolean } = {}) {
   const harness = await memoryHarness();
-  const plain = await publishArtifact(harness.deps, { title: 'Plain', html: PAGE, owner: 'sean' });
-  const capable = await publishArtifact(harness.deps, { title: 'Capable', html: PAGE, owner: 'sean', capabilities: { db: {} } });
+  const plain = await publishArtifact(harness.deps, { title: 'Plain', html: PAGE, owner: 'alex' });
+  const capable = await publishArtifact(harness.deps, { title: 'Capable', html: PAGE, owner: 'alex', capabilities: { db: {} } });
   const handler = createArtifactHandler({
     deps: harness.deps,
     artifactsHost: HOST,
@@ -69,7 +69,7 @@ test('a staff view of a page that declares capabilities carries the shim once, f
 
 test('a share link carries the shim too, with the share CSP', async () => {
   const { deps, capable, handler } = await setup();
-  const { token } = await shareArtifact(deps, { id: capable, by: 'sean' });
+  const { token } = await shareArtifact(deps, { id: capable, by: 'alex' });
   const response = await handler(req(`/s/${token}`));
   const html = await response.text();
   assert.equal(count(html, 'data-artifactkit-shim'), 1);
@@ -79,7 +79,7 @@ test('a share link carries the shim too, with the share CSP', async () => {
 test('a page that declares nothing is served byte for byte, on staff and share routes', async () => {
   const { deps, plain, handler, viewOf } = await setup();
   assert.equal(await (await viewOf(plain)).text(), PAGE);
-  const { token } = await shareArtifact(deps, { id: plain, by: 'sean' });
+  const { token } = await shareArtifact(deps, { id: plain, by: 'alex' });
   assert.equal(await (await handler(req(`/s/${token}`))).text(), PAGE);
 });
 

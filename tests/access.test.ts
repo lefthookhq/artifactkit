@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { accessFor, normaliseAccess, DEFAULT_ACCESS, withEmailGrant } from '../src/domain/access.ts';
-const base = { owner: 'sean', validLink: true, settings: DEFAULT_ACCESS };
+const base = { owner: 'alex', validLink: true, settings: DEFAULT_ACCESS };
 test('links default to view only; owner alone manages access', () => {
   assert.deepEqual(accessFor({ ...base, identity: {} }), { view: true, comment: false, edit: false, manage: false });
-  assert.equal(accessFor({ ...base, validLink: false, identity: { id: 'sean' } }).manage, true);
+  assert.equal(accessFor({ ...base, validLink: false, identity: { id: 'alex' } }).manage, true);
 });
 test('verified comments elevate a reader but never allow edits', () => {
   const settings = normaliseAccess({ ...DEFAULT_ACCESS, verifiedEmailComments: true });

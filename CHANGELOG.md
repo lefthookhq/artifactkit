@@ -92,8 +92,7 @@
   cache headers and the review preview are all untouched — and the unknown-version (`not_found`) and
   missing-body (`Artifact body is missing`) refusals still fire before anything is recorded.
   
-  Downstream hosts patching the built `dist/` to do this (lefthook.com's
-  `@artifactkitdev__core@0.6.0.patch`) can delete that patch.
+  Downstream hosts patching the built `dist/` to do this can delete that patch.
 
 ## 0.6.1
 

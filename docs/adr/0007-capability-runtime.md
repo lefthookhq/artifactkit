@@ -27,8 +27,8 @@ A publisher declares the set (`capabilities: {name: config}`) and may pin a runt
 Omitting `capabilities` on a republish carries the stored set forward; `{}` clears it; a non-empty
 object is the full set. Access is graded: `view` < `interact` < `admin` < `owner`.
 
-Left Hook now has pages written against this runtime that we want to run on our own host without
-rewriting them (the Application Queue is the first: it uses `db` and `user`). artifactkit has none of
+Existing pages are written against this runtime and we want to run them on our own host without
+rewriting them (an application-queue page is the first: it uses `db` and `user`). artifactkit has none of
 the above beyond storage, and it has only three kinds of reader: the owner, a short-lived staff view,
 and an anonymous share link.
 
@@ -81,7 +81,7 @@ Four levels, ordered: `view` < `interact` < `admin` < `owner`.
   the visitor. An anonymous visitor never gets `interact`: writes need a principal.
 - Identity stays outside the kit. New port **`PrincipalDirectory`**: `resolve(session) → Principal`,
   `profiles(ids)`, `search(q, scope)`. A principal is `{id, guest}`; names and emails are returned only
-  for the scopes the page declared (`profile`, `email`). seanspeaks supplies a Supabase-backed directory.
+  for the scopes the page declared (`profile`, `email`). a host can supply a Supabase-backed directory.
 - Every capability call is checked against the viewer's level *and* the capability's declared minimum
   (for example `assets` and `artifact.publish` are writer-only: `admin` and up). `claude.use` returns
   `null` for a capability the viewer's level cannot run.
@@ -179,11 +179,11 @@ Four levels, ordered: `view` < `interact` < `admin` < `owner`.
 1. **Foundation:** ADR, `capability` and `level` domain, `GrantStore`, `PrincipalDirectory`, the one
    channel and host/bridge, `claude.use` shim, contract pin, `capabilities` on publish/update.
 2. **Tier 1:** `user`, `db` + `DocStore` + state-backed adapter + `artifact_data`, `artifact`,
-   `permissions`, `downloads`, `comments`. Acceptance test: the Application Queue page runs unchanged.
+   `permissions`, `downloads`, `comments`. Acceptance test: the application-queue page runs unchanged.
 3. **Tier 2:** `assets` + `AssetStore`, `files` + `FileSource` (local, git).
 4. **Tier 3:** `room`, `sample`, `mcp`, `dictation`.
 5. **Native stores** for Postgres and Supabase (`documents`, `grants`, `assets`), then upgrade
-   seanspeaks.me to the new pin.
+   existing hosts to the new pin.
 
 Each step lands with its tests (domain rule, adapter in the conformance list, MCP case) and its
 declared limits; none changes a page-contract policy.

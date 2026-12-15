@@ -15,7 +15,7 @@ import { publishArtifact, shareArtifact, unshareArtifact } from '../src/applicat
 import { createMemoryLeadStore } from '../src/adapters/memory/lead.ts';
 import { mintUnlockProof, hashSharePassword, verifyUnlockProof } from '../src/application/share-password.ts';
 
-const PASSWORD = 'clockwork';
+const PASSWORD = 'correct horse';
 const NOW = 1_900_000_000;
 const DAY = 24 * 60 * 60;
 
@@ -42,8 +42,8 @@ async function host(options: { gate?: boolean; nowSeconds?: () => number } = {})
 
   /** Publish, share and protect in one step; returns the pieces an attacker would want. */
   const protectedArtifact = async (password = PASSWORD) => {
-    const { meta } = await publishArtifact(deps, { title: 'Clockwork proposal', html: PAGE, owner: 'sean' });
-    const shared = await shareArtifact(deps, { id: meta.id, by: 'sean', password });
+    const { meta } = await publishArtifact(deps, { title: 'Acme proposal', html: PAGE, owner: 'alex' });
+    const shared = await shareArtifact(deps, { id: meta.id, by: 'alex', password });
     const hash = (await deps.store.get(meta.id))!.sharePasswordHash as string;
     return { id: meta.id, token: shared.token, hash };
   };
@@ -78,7 +78,7 @@ test('changing the passphrase kills every unlock already handed out', async () =
   const location = unlocked.headers.get('Location') ?? '';
   assert.equal(await leaks(await call('GET', location)), true);
 
-  await shareArtifact(deps, { id, by: 'sean', password: 'something else entirely' });
+  await shareArtifact(deps, { id, by: 'alex', password: 'something else entirely' });
   assert.equal(await leaks(await call('GET', location)), false, 'the old proof must not survive a rotation of the secret');
 });
 
@@ -87,7 +87,7 @@ test('rotating the link leaves the old proof with nothing to open', async () => 
   const { id, token } = await protectedArtifact();
   const location = (await call('POST', `/s/${token}`, form(PASSWORD))).headers.get('Location') ?? '';
 
-  const rotated = await shareArtifact(deps, { id, by: 'sean', rotate: true });
+  const rotated = await shareArtifact(deps, { id, by: 'alex', rotate: true });
   assert.notEqual(rotated.token, token);
   assert.equal((await call('GET', location)).status, 404, 'the old link is gone');
   assert.equal((await call('GET', `/s/${rotated.token}?k=${location.split('k=')[1]}`)).status, 200);
@@ -99,7 +99,7 @@ test('unsharing closes the link before any proof is considered', async () => {
   const { id, token } = await protectedArtifact();
   const location = (await call('POST', `/s/${token}`, form(PASSWORD))).headers.get('Location') ?? '';
 
-  await unshareArtifact(deps, { id, by: 'sean' });
+  await unshareArtifact(deps, { id, by: 'alex' });
   assert.equal((await call('GET', location)).status, 404);
   assert.equal((await call('GET', `/s/${token}`)).status, 404);
 });

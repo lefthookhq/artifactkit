@@ -24,17 +24,17 @@ async function visitor() {
   const requests = createMemoryAccessRequestStore();
   const deps = { ...harness.deps, sender, codes, requests };
 
-  const { meta } = await publishArtifact(deps, { title: 'Clockwork proposal', html: PAGE, owner: 'sean' });
+  const { meta } = await publishArtifact(deps, { title: 'Acme proposal', html: PAGE, owner: 'alex' });
   await setAccessSettings(deps, {
     id: meta.id,
-    owner: 'sean',
+    owner: 'alex',
     expectRev: null,
     settings: {
       linkRole: null,
       verifiedEmailComments: false,
       requireVerifiedEmail: true,
       captureLeads: false,
-      grants: [{ email: 'jay@clockworkrecruiting.com', role: 'viewer' }],
+      grants: [{ email: 'jay@example.com', role: 'viewer' }],
     },
   });
 
@@ -42,7 +42,7 @@ async function visitor() {
     deps,
     artifactsHost: 'artifacts.test',
     frameAncestors: [],
-    access: { notify: 'sean@lefthook.com', requestTransaction: 'trg_access_requested' },
+    access: { notify: 'owner@example.com', requestTransaction: 'trg_access_requested' },
   });
 
   const call = (method: string, path: string, body?: string) =>
@@ -73,9 +73,9 @@ test('the page offers a code box and an ask form, and is not indexable or framea
 
 test('a correct code redirects to a short-lived view link for that one artifact', async () => {
   const { call, id, codes } = await visitor();
-  const issued = await codes.issue({ artifactId: id, email: 'jay@clockworkrecruiting.com', ttlSeconds: 900 });
+  const issued = await codes.issue({ artifactId: id, email: 'jay@example.com', ttlSeconds: 900 });
 
-  const res = await call('POST', `/a/${id}/code`, form({ email: 'Jay@ClockworkRecruiting.com', code: issued.code }));
+  const res = await call('POST', `/a/${id}/code`, form({ email: 'Jay@Example.com', code: issued.code }));
   assert.equal(res.status, 303);
   const location = res.headers.get('Location') ?? '';
   assert.match(location, new RegExp(`^/v/${id}\\?t=`));
@@ -84,7 +84,7 @@ test('a correct code redirects to a short-lived view link for that one artifact'
 
 test('a wrong code re-renders the page without saying whether the address exists', async () => {
   const { call, id } = await visitor();
-  const known = await call('POST', `/a/${id}/code`, form({ email: 'jay@clockworkrecruiting.com', code: '000000' }));
+  const known = await call('POST', `/a/${id}/code`, form({ email: 'jay@example.com', code: '000000' }));
   const unknown = await call('POST', `/a/${id}/code`, form({ email: 'nobody@example.com', code: '000000' }));
   assert.equal(known.status, 200);
   assert.equal(unknown.status, 200);
@@ -103,7 +103,7 @@ test('asking records a request, tells the owner, and redirects to a thanks page'
 
   const row = await deps.requests!.get(id, 'stranger@example.com');
   assert.equal(row?.status, 'pending');
-  assert.equal(sender.sent[0]?.to, 'sean@lefthook.com');
+  assert.equal(sender.sent[0]?.to, 'owner@example.com');
 
   const thanks = await call('GET', `/a/${id}?requested=1`);
   assert.match(await thanks.text(), /Your request is in/);
@@ -111,16 +111,16 @@ test('asking records a request, tells the owner, and redirects to a thanks page'
 
 test('asking for an artifact you already have access to does not reveal that you do', async () => {
   const { call, id, deps } = await visitor();
-  const res = await call('POST', `/a/${id}/request`, form({ email: 'jay@clockworkrecruiting.com' }));
+  const res = await call('POST', `/a/${id}/request`, form({ email: 'jay@example.com' }));
   // Same redirect as anyone else; nothing was recorded, because there was nothing to ask for.
   assert.equal(res.status, 303);
-  assert.equal(await deps.requests!.get(id, 'jay@clockworkrecruiting.com'), null);
+  assert.equal(await deps.requests!.get(id, 'jay@example.com'), null);
 });
 
 test('self-service codes honor named grants even with a viewer link and do not replace submitted codes', async () => {
   const { id, sender, deps } = await visitor();
   await setAccessSettings(deps, {
-    id, owner: 'sean', expectRev: 1,
+    id, owner: 'alex', expectRev: 1,
     settings: {
       linkRole: 'viewer', verifiedEmailComments: false, requireVerifiedEmail: false, captureLeads: false,
       grants: [{ email: 'reader@example.test', role: 'commenter' }],
@@ -152,10 +152,10 @@ test('self-service codes honor named grants even with a viewer link and do not r
 for (const onDemand of [false, true]) {
   test(`revocation prevents redemption of an outstanding code (on-demand ${onDemand})`, async () => {
     const { id, deps, codes } = await visitor();
-    const email = 'jay@clockworkrecruiting.com';
+    const email = 'jay@example.com';
     const { code } = await codes.issue({ artifactId: id, email, ttlSeconds: 900 });
     await setAccessSettings(deps, {
-      id, owner: 'sean', expectRev: 1,
+      id, owner: 'alex', expectRev: 1,
       settings: { linkRole: null, requireVerifiedEmail: true, verifiedEmailComments: false, captureLeads: false, grants: [] },
     });
     const serve = createArtifactHandler({

@@ -100,7 +100,7 @@ test('open and reply carry origin; a human comment has null', () => {
     comment: { authorId: 'u1', authorName: 'Claude for Sean', body: 'Note', origin: ORIGIN },
   });
   assert.deepEqual(thread.state.comments[0]?.origin, ORIGIN);
-  const human = thread.reply({ authorId: 'u1', authorName: 'Sean', body: 'Thanks', now });
+  const human = thread.reply({ authorId: 'u1', authorName: 'Alex', body: 'Thanks', now });
   assert.equal(human.origin, null);
   const agent = thread.reply({ authorId: 'u1', authorName: 'Claude for Sean', body: 'Fixed', origin: ORIGIN, now });
   assert.deepEqual(agent.origin, ORIGIN);
@@ -130,13 +130,13 @@ test('comments stored before origins existed read as null, through rehydrate and
 
 test('events carry via: agent only when an origin is present', async () => {
   const { deps, events } = await memoryHarness();
-  const { meta } = await publishArtifact(deps, { title: 'T', html: PAGE, owner: 'sean' });
-  const base = { artifactId: meta.id, anchorId: null, anchorText: null, version: 1, authorId: 'sean' };
+  const { meta } = await publishArtifact(deps, { title: 'T', html: PAGE, owner: 'alex' });
+  const base = { artifactId: meta.id, anchorId: null, anchorText: null, version: 1, authorId: 'alex' };
 
-  const human = await openThread(deps, { ...base, authorName: 'Sean', body: 'human' });
+  const human = await openThread(deps, { ...base, authorName: 'Alex', body: 'human' });
   const agent = await openThread(deps, { ...base, authorName: 'Claude for Sean', body: 'agent', origin: ORIGIN });
-  await replyToThread(deps, { threadId: human.id, authorId: 'sean', authorName: 'Sean', body: 'reply' });
-  await replyToThread(deps, { threadId: human.id, authorId: 'sean', authorName: 'Claude for Sean', body: 'agent reply', origin: ORIGIN });
+  await replyToThread(deps, { threadId: human.id, authorId: 'alex', authorName: 'Alex', body: 'reply' });
+  await replyToThread(deps, { threadId: human.id, authorId: 'alex', authorName: 'Claude for Sean', body: 'agent reply', origin: ORIGIN });
 
   const comment = events.seen.filter((e) => e.type.startsWith('comment.'));
   assert.deepEqual(comment.map((e) => [e.type, 'via' in e ? e.via : undefined]), [
@@ -185,7 +185,7 @@ test('quotes and keys resolve to picker-style ids; unmatched text and empty wrap
 
 async function artifactWith(html: string) {
   const harness = await memoryHarness();
-  const { meta } = await publishArtifact(harness.deps, { title: 'Keyed', html, owner: 'sean' });
+  const { meta } = await publishArtifact(harness.deps, { title: 'Keyed', html, owner: 'alex' });
   return { ...harness, id: meta.id };
 }
 
@@ -203,7 +203,7 @@ test('resolveCommentTarget: key, quote, neither, and a version that defaults to 
   assert.match(unmatched.anchorId!, /^text:[a-z0-9]+:1$/);
   assert.deepEqual(await resolveCommentTarget(deps, { artifactId: id }), { version: 1, anchorId: null, anchorText: null, anchoredBy: 'document' });
 
-  await updateArtifact(deps, { id, by: 'sean', expectedVersion: 1, html: '<!doctype html><html><body><h1 data-artifact-key="only-v2">Two</h1></body></html>' });
+  await updateArtifact(deps, { id, by: 'alex', expectedVersion: 1, html: '<!doctype html><html><body><h1 data-artifact-key="only-v2">Two</h1></body></html>' });
   assert.equal((await resolveCommentTarget(deps, { artifactId: id, anchorKey: 'only-v2' })).version, 2, 'latest by default');
   await assert.rejects(() => resolveCommentTarget(deps, { artifactId: id, version: 1, anchorKey: 'only-v2' }), (e: { code?: string }) => e.code === 'anchor_not_found');
   assert.equal((await resolveCommentTarget(deps, { artifactId: id, version: 1, anchorKey: 'pricing' })).version, 1);
@@ -248,11 +248,11 @@ for (const [name, make] of stores) {
     const id = asThreadId('thr_cccccccccccccccc');
     const thread = CommentThread.open({
       id, artifactId: 'art_origin', anchor: { anchorId: 'h1:key:title:1', anchorText: 'Plan', version: 1 }, now,
-      comment: { authorId: 'sean', authorName: 'Claude Fable 5.2 for Sean', body: 'Agent note', origin: ORIGIN },
+      comment: { authorId: 'alex', authorName: 'Claude for Alex', body: 'Agent note', origin: ORIGIN },
     });
-    thread.reply({ authorId: 'sean', authorName: 'Sean', body: 'Human reply', now: new Date('2026-01-01T00:01:00Z') });
+    thread.reply({ authorId: 'alex', authorName: 'Alex', body: 'Human reply', now: new Date('2026-01-01T00:01:00Z') });
     thread.reply({
-      authorId: 'sean', authorName: 'Claude for Sean', body: 'Minimal origin', now: new Date('2026-01-01T00:02:00Z'),
+      authorId: 'alex', authorName: 'Claude for Sean', body: 'Minimal origin', now: new Date('2026-01-01T00:02:00Z'),
       origin: { kind: 'agent', agent: '<b>bold</b>' },
     });
     await comments.putThread(thread.state);
@@ -277,7 +277,7 @@ test('postgres: rows written before the origin column existed read as null', asy
 test('the adapters do not widen what a hosted Deps needs: origin works through plain deps', async () => {
   const adapter = createMemoryAdapter();
   const deps: Deps = { store: adapter.store, bodies: adapter.bodies, comments: adapter.comments, runtime: nodeRuntime({ secret: 'test-secret-value-0123456789' }) };
-  const { meta } = await publishArtifact(deps, { title: 'T', html: PAGE, owner: 'sean' });
-  const thread = await openThread(deps, { artifactId: meta.id, anchorId: null, anchorText: null, version: 1, authorId: 'sean', authorName: 'n', body: 'b', origin: ORIGIN });
+  const { meta } = await publishArtifact(deps, { title: 'T', html: PAGE, owner: 'alex' });
+  const thread = await openThread(deps, { artifactId: meta.id, anchorId: null, anchorText: null, version: 1, authorId: 'alex', authorName: 'n', body: 'b', origin: ORIGIN });
   assert.deepEqual(thread.comments[0]?.origin, ORIGIN);
 });

@@ -21,7 +21,7 @@ async function setup(options: { maxBytes?: number; tickets?: boolean } = {}) {
     runtime: { ...h.deps.runtime, now: () => new Date(nowMs) },
     caps: { ...h.deps.caps, ...(options.tickets === false ? {} : { tickets: createMemoryTicketLedger() }) },
   };
-  const auth = bearerAuth({ tok_sean: 'sean', tok_other: 'other', tok_admin: 'admin' });
+  const auth = bearerAuth({ tok_sean: 'alex', tok_other: 'other', tok_admin: 'admin' });
   const api = createApiHandler({ deps, auth, baseUrl: BASE });
   const tools = createArtifactTools(deps, { auth, baseUrl: BASE });
   const as = (token: string) => ({ authorization: `Bearer ${token}` });
@@ -47,13 +47,13 @@ test('a publish ticket: mint, PUT the page with no credential, and the artifact 
   assert.equal(body.operation, 'publish');
   assert.deepEqual(Object.keys(body.capabilities), ['db']);
   const stored = await getArtifact(deps, body.id);
-  assert.equal(stored.meta.owner, 'sean');
+  assert.equal(stored.meta.owner, 'alex');
   assert.equal(stored.html, normalizeFragment(FRAGMENT));
 });
 
 test('an update ticket carries the version guard and the same checks; a stale version is a 409 and the ticket is spent', async () => {
   const { mint, put, deps } = await setup();
-  const { meta } = await publishArtifact(deps, { title: 'T', html: PAGE, owner: 'sean' });
+  const { meta } = await publishArtifact(deps, { title: 'T', html: PAGE, owner: 'alex' });
   const fresh = await mint('tok_sean', { operation: 'update', id: meta.id, expectedVersion: 1 });
   const ok = await put(fresh.body.url, PAGE.replace('Hello', 'Updated'));
   assert.equal(ok.status, 200);
@@ -98,8 +98,8 @@ test('the ttl is clamped: an hour is asked for, fifteen minutes is the most give
 
 test('wrong artifact: a ticket for one artifact is refused on another path, and is not burned by the attempt', async () => {
   const { mint, put, deps } = await setup();
-  const a = await publishArtifact(deps, { title: 'A', html: PAGE, owner: 'sean' });
-  const b = await publishArtifact(deps, { title: 'B', html: PAGE, owner: 'sean' });
+  const a = await publishArtifact(deps, { title: 'A', html: PAGE, owner: 'alex' });
+  const b = await publishArtifact(deps, { title: 'B', html: PAGE, owner: 'alex' });
   const ticketA = await mint('tok_sean', { operation: 'update', id: a.meta.id, expectedVersion: 1 });
   const onB = ticketA.body.url.replace(`/${a.meta.id}/`, `/${b.meta.id}/`);
   assert.equal((await put(onB, PAGE.replace('Hello', 'X'))).status, 403);
@@ -149,7 +149,7 @@ test('size: the cap counts bytes, not characters', async () => {
 
 test('levels: a stranger cannot mint an update; an admin grant can; a withdrawn grant fails at redeem', async () => {
   const { mint, put, deps } = await setup();
-  const { meta } = await publishArtifact(deps, { title: 'T', html: PAGE, owner: 'sean' });
+  const { meta } = await publishArtifact(deps, { title: 'T', html: PAGE, owner: 'alex' });
   assert.equal((await mint('tok_other', { operation: 'update', id: meta.id, expectedVersion: 1 })).status, 403);
 
   await deps.caps!.grants!.put({ artifactId: meta.id, subject: { kind: 'principal', id: 'admin' }, level: 'admin' } as never);
@@ -173,7 +173,7 @@ test('a deployment with no ledger says so instead of pretending', async () => {
 
 test('validation: operation, title, id and expectedVersion are required where they matter', async () => {
   const { mint, deps } = await setup();
-  const { meta } = await publishArtifact(deps, { title: 'T', html: PAGE, owner: 'sean' });
+  const { meta } = await publishArtifact(deps, { title: 'T', html: PAGE, owner: 'alex' });
   assert.equal((await mint('tok_sean', { operation: 'publish' })).status, 400);
   assert.equal((await mint('tok_sean', { operation: 'update', id: meta.id })).status, 400);
   assert.equal((await mint('tok_sean', { operation: 'update', expectedVersion: 1 })).status, 400);
@@ -211,7 +211,7 @@ test('MCP: artifact_upload_url returns a one-time URL and publish/update take no
 
 test('ledger: take is single-use and respects expiry', async () => {
   const ledger = createMemoryTicketLedger();
-  const record = { id: 'a', scope: 'new', operation: 'publish', owner: 'sean', expiresAt: 100, maxBytes: 10, params: {} } as const;
+  const record = { id: 'a', scope: 'new', operation: 'publish', owner: 'alex', expiresAt: 100, maxBytes: 10, params: {} } as const;
   await ledger.put(record);
   assert.equal((await ledger.take('a', 50))?.id, 'a');
   assert.equal(await ledger.take('a', 50), null);

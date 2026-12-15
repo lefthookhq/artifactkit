@@ -1,7 +1,7 @@
 /**
  * `storage` is built in, so the capability service does not gate it by a declared minimum level. The
  * module therefore owns the per-operation rule, and this file pins it (Codex finding P1 on the
- * seanspeaks.me runtime PR).
+ * host runtime PR).
  *
  * The rule, from ADR 0006 and `docs/collaboration.md`: personal state is for any principal who can use
  * storage; writing or deleting SHARED state needs the `admin` level (the editor role) or above. A

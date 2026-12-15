@@ -4,8 +4,8 @@
 
 ## Context
 
-The system started as an internal tool with a concrete stack: Netlify Blobs for storage, Supabase
-for identity, Next.js for the viewer. Every one of those is a reasonable choice and none of them is
+The system started as a single-tenant internal tool with a concrete stack: a hosted blob store for
+storage, a hosted auth provider for identity, a React framework for the viewer. Every one of those is a reasonable choice and none of them is
 universal. Publishing the same code would have made "self-hosted" mean "install our stack".
 
 Two forces push in opposite directions:

@@ -266,7 +266,7 @@ describe('view events', () => {
 
   async function served() {
     const harness = await memoryHarness();
-    const { meta } = await publishArtifact(harness.deps, { title: 'T', html: PAGE, owner: 'sean' });
+    const { meta } = await publishArtifact(harness.deps, { title: 'T', html: PAGE, owner: 'alex' });
     const handler = createArtifactHandler({
       deps: harness.deps,
       artifactsHost: '',
@@ -278,7 +278,7 @@ describe('view events', () => {
 
   it('emits exactly one view per share-link GET, with the channel and served version', async () => {
     const { deps, id, handler, views } = await served();
-    const { token } = await shareArtifact(deps, { id, by: 'sean' });
+    const { token } = await shareArtifact(deps, { id, by: 'alex' });
 
     const response = await handler(new Request(`https://artifacts.test/s/${token}`));
     assert.equal(response.status, 200);
@@ -291,7 +291,7 @@ describe('view events', () => {
 
   it('names the version actually rendered on a staff view', async () => {
     const { deps, id, handler, views } = await served();
-    await updateArtifact(deps, { id, by: 'sean', expectedVersion: 1, html: `${PAGE}\n<!-- v2 -->` });
+    await updateArtifact(deps, { id, by: 'alex', expectedVersion: 1, html: `${PAGE}\n<!-- v2 -->` });
     const token = await mintViewToken(deps, { id, exp: NOW + 300 });
 
     await handler(new Request(`https://artifacts.test/v/${id}?t=${encodeURIComponent(token)}&v=2`));
@@ -300,7 +300,7 @@ describe('view events', () => {
 
   it('does not count HEAD, an unserved link, or an explicitly unrecorded serve', async () => {
     const { deps, id, handler, views } = await served();
-    const { token } = await shareArtifact(deps, { id, by: 'sean' });
+    const { token } = await shareArtifact(deps, { id, by: 'alex' });
     const staff = await mintViewToken(deps, { id, exp: NOW + 300 });
 
     const head = await handler(new Request(`https://artifacts.test/v/${id}?t=${encodeURIComponent(staff)}`, { method: 'HEAD' }));

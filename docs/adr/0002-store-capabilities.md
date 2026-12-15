@@ -7,8 +7,8 @@
 Every storage backend a self-hoster might bring has different guarantees, and the differences are
 exactly where artifacts get corrupted:
 
-- **Netlify Blobs** (the original internal deployment): no compare-and-set, but a single writer in
-  practice.
+- **A hosted blob store without compare-and-set** (the original internal deployment used one): no
+  atomic conditional write, but a single writer in practice.
 - **S3 / R2**: read-after-write per key, but listings are eventually consistent; no conditional
   write except via object tags or DynamoDB locks.
 - **Postgres**: real transactions and `update … where version = $n`. Everything you want.

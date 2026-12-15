@@ -1,21 +1,20 @@
 # ADR 0008 — Artifactkit is an app you install, and an API you mount
 
-**Status:** proposed · **Date:** 2026-12-08 (revised after reading lefthook.com and seanspeaks.me)
+**Status:** proposed · **Date:** 2026-12-08 (revised after reading the two existing host applications)
 
 ## Context
 
 Artifactkit today is a domain layer (`domain/`, `application/`, `ports/`, `http/`, `browser/`) with no
-host, so both real deployments reimplement the same thing in their own shape.
+host, so both existing host applications reimplement the same thing in their own shape.
 
-- **lefthook.com.** Artifacts live inside `apps/internal-mcp` — a company-wide MCP server that also
-  carries Frigg, client, automation, registry and auth tooling — with three storage adapters (Blobs,
-  Postgres, admin-api). Rows live in the admin app's Postgres. The unified API is the admin app's
-  unversioned `/api/*` families (`/api/v1/*` is only a 308 sunset shim pointing at them);
-  `apps/api-gateway` is a separate read-only public edge at `api.lefthook.com` proxying `catalog` and
-  `graph` only.
-- **seanspeaks.me.** The same domain is Next routes under `app/api/artifacts/*` plus `src/artifacts/*`,
-  with its own tables. Its unified API is the task manager: `app/api/tm/*`, each route going through
-  `withAuth` into `createContainer(db, userId)`.
+- **A company-wide MCP server with an admin app.** Artifacts live inside a general-purpose MCP server
+  that also carries unrelated tooling (client, automation, registry and auth), with three storage
+  adapters (a blob store, Postgres, an admin-API proxy). Rows live in the admin app's Postgres. The
+  unified API is the admin app's unversioned `/api/*` families (a versioned prefix survives only as a
+  redirect shim); a separate read-only public gateway proxies two families.
+- **A task-manager app.** Artifacts are routes under `app/api/artifacts/*` plus `src/artifacts/*`,
+  with their own tables. Its unified API is the task manager's, each route going through an auth
+  wrapper into a per-request container, `createContainer(db, userId)`.
 
 Neither installs; neither shares a schema. A newcomer has to choose which half to copy.
 
@@ -40,13 +39,13 @@ reference app exists to prove the seam is real, not to be the only supported sha
 
 `@artifactkitdev/api` exports route handlers, not a server. Mounting is the adopter's call:
 
-- **lefthook.com** — mounted into the admin app's unified API (`/api/artifacts/*`, beside the existing
-  families), backed by Prisma adapters matched to the lefthook schema.
-- **seanspeaks.me** — mounted under `/api/tm/artifacts/*`, backed by adapters built in its
-  `createContainer(db, userId)` seam.
+- **An admin-app host** — mounted into the admin app's unified API (`/api/artifacts/*`, beside the
+  existing families), backed by ORM adapters matched to that app's schema.
+- **A task-manager host** — mounted under its own prefix (`/api/tm/artifacts/*`), backed by adapters
+  built in its `createContainer(db, userId)` seam.
 - **standalone** — the reference app serves them itself.
 
-Clients are symmetric: `@lefthook/api-client` (and the seanspeaks equivalent) generate from the same
+Clients are symmetric: each host's API client generates from the same
 OpenAPI document `@artifactkitdev/api` publishes, so host clients are not hand-written. Routes and
 clients are both adapters; the contract is the only thing that cannot vary.
 
@@ -76,7 +75,7 @@ not exist, so the 404 never confirms existence.
 `/mcp` mounts in-process and imports the application layer directly — no HTTP hop — but keeps its own
 auth (an OAuth resource at the app's own origin, own scopes, own rate limits). The distinction that
 matters is auth surface, not transport. A company-wide MCP server must not carry artifact tools: that is
-how `internal-mcp` ended up with nineteen artifact modules and an OAuth scope artifacts never needed. If
+how the company-wide server above ended up with nineteen artifact modules and an OAuth scope artifacts never needed. If
 such a server wants the tools, it calls the unified API as a client.
 
 ### 5. UI is an adapter, and it is not forked
@@ -86,7 +85,7 @@ primitives plus one default theme. An adopter themes and overrides components **
 published package stays upgradable. A web-component build is a later adapter over the same client —
 deliberately not now, because two chromes is two ways for them to drift.
 
-### 6. Email is a port, and Left Hook already implements the right shape
+### 6. Email is a port, and an existing host already implements the right shape
 
 The port is **trigger-first** — a named automation/template plus a payload and an idempotency key, not
 hand-built HTML:
@@ -100,7 +99,7 @@ Implemented as `src/ports/message-sender.ts`, with `src/adapters/message/brew.ts
 (tests). `skipped` is a first-class outcome — no key, no published flow — and only a transport or
 provider failure throws.
 
-`packages/email/src/brew.ts` already does exactly this: `POST
+One host's email package already does exactly this, and `src/adapters/message/brew.ts` follows it: `POST
 /v1/automations/triggers/{triggerEventId}/fire` with `{ payload }` and a stable `Idempotency-Key`, brand
 from `BREW_BRAND_ID`, key from `BREW_API_KEY`, fail-soft to `skipped` so a caller can fall back. Brew's
 MCP confirms the vocabulary: `fire_trigger_event`, `check_trigger`, `get_trigger_contract`,
@@ -108,7 +107,7 @@ MCP confirms the vocabulary: `fire_trigger_event`, `check_trigger`, `get_trigger
 and the host passes its own.
 
 Adapters: `artifactkit/email/brewnew`, `/resend`, `/sendgrid`, `/postmark`, and `/http` — the last points
-the port at a host's own notification endpoint, which is the Sean-Stack topology (artifactkit calls
+the port at a host's own notification endpoint, which is the host-owned-notification topology (artifactkit calls
 `POST <unified API>/email {transaction, to, data}`, and the unified API is the only holder of the key).
 
 **Where the credential lives.** The provider key belongs to the sending service, not to an MCP proxy or
@@ -120,9 +119,9 @@ two makes a send depend on who connected an agent and on their brand access surv
 
 - An install is: `@artifactkitdev/api` mounted somewhere, `@artifactkitdev/react` in the host UI, the
   schema (or adapters onto theirs), one email adapter, optional principal adapter.
-- Left Hook's migration is a subtraction: `internal-mcp` keeps its company tools and loses artifacts;
-  artifact routes land in the admin unified API; `artifacts.lefthook.com` becomes the artifactkit host.
-- seanspeaks gets the same shape in its task-manager API without adopting lefthook's schema.
+- The company-wide server's migration is a subtraction: it keeps its company tools and loses artifacts;
+  artifact routes land in the admin unified API; the artifacts subdomain becomes the artifactkit host.
+- The task-manager host gets the same shape in its own API without adopting the other host's schema.
 - Rules out: a schema that secretly requires another app's tables; artifact tools that exist only inside
   one company's MCP server; forked UI; a second email sender inside artifactkit.
 
@@ -136,4 +135,4 @@ two makes a send depend on who connected an agent and on their brand access surv
    /api/artifacts/{id}/access/codes` mints a single-use code for an address that already has one
    (`VerificationCodeStore`, memory adapter shipped). What is missing is the pending-request record and
    the owner notification.
-3. **Blobs → Postgres** for an existing install without a re-publish.
+3. **Blob store → Postgres** for an existing install without a re-publish.

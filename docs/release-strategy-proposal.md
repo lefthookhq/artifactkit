@@ -15,10 +15,10 @@ Registry setup and publishing remain unperformed.
 
 ## Recommendation
 
-Keep one package with subpath exports. Subject to scope ownership and Sean's decision,
+Keep one package with subpath exports. Subject to scope ownership and the maintainer's decision,
 rename it to `@artifactkit/core` before its first registry publication. Keep the `artifactkit`
 CLI binary. Retain Changesets and npm; do not introduce a monorepo, custom release engine,
-Frigg, or a dependency on Left Hook's hosted services.
+or a dependency on the maintainers' hosted services.
 
 Prepare versions and changelogs in reviewed PRs. Publish only a reviewed commit from `main`
 to `latest`, or from `next` to `next`, through a manually dispatched, environment-protected
@@ -94,7 +94,7 @@ needed merely to publish two packages.
 Pin third-party Actions to reviewed full commit SHAs and use Dependabot for updates. Use the
 installed Changesets binary through npm scripts, avoiding unpinned `npx` downloads in release jobs.
 Keep workflow logic and any small validation script in ArtifactKit, with no shared infrastructure
-or credentials from Frigg or Left Hook services. The GitHub repository can remain in `lefthookhq`;
+or credentials from the maintainers' other services. The GitHub repository can remain in `lefthookhq`;
 moving it is unnecessary and would require updating npm trust and repository metadata.
 
 Current [GitHub workflow-trigger documentation](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow)
