@@ -355,7 +355,7 @@ export function mountCommentViewer(options: CommentViewerOptions) {
     ));
   };
   const onShortcut = (event: KeyboardEvent) => {
-    const modalInPath = event.composedPath().some(node => node instanceof win.HTMLElement && node.getAttribute('role') === 'dialog' && node.getAttribute('aria-modal') === 'true');
+    const modalInPath = event.composedPath().some(node => node !== panel && node instanceof win.HTMLElement && node.getAttribute('role') === 'dialog' && node.getAttribute('aria-modal') === 'true');
     if (modalInPath || !canComment || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isTyping(event)) return;
     const key = event.key.toLowerCase();
     if (key === 'c') {

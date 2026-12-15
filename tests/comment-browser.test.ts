@@ -164,6 +164,12 @@ test('history modal suppresses comment shortcuts and the host cannot replace the
   controls.querySelector<HTMLButtonElement>('[data-action="comments"]')!.click();
   assert.equal(f.shadow.querySelector('aside')!.hidden, false, 'the internal comments callback wins');
   assert.equal(hostileCommentsCalled, false);
+  const panel = f.shadow.querySelector('aside')!;
+  panel.setAttribute('role', 'dialog');
+  panel.setAttribute('aria-modal', 'true');
+  const shortcut = new f.dom.window.KeyboardEvent('keydown', { key: 'm', bubbles: true, composed: true, cancelable: true });
+  panel.querySelector('button')!.dispatchEvent(shortcut);
+  assert.equal(shortcut.defaultPrevented, true, 'mobile comments retain their own shortcuts');
   f.ui.close();
   controls.querySelector<HTMLButtonElement>('[data-action="history"]')!.click();
   const shelfShadow = f.dom.window.document.querySelector('[data-artifactkit-version-shelf]')!.shadowRoot!;
