@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { mountVersionShelf, VERSION_SHELF_CSS, type VersionShelfEntry } from '../src/browser/version-shelf.ts';
+import { mountViewerControls } from '../src/browser/viewer-controls.ts';
 
 const versions: VersionShelfEntry[] = [
   { id: 'v3', version: 3, createdAt: '2026-03-03T12:00:00Z', author: { name: 'Verified Editor', confirmed: true }, summary: 'A useful summary', miniature: { accent: '#aa55cc', blocks: 7 } },
@@ -62,4 +63,75 @@ test('version shelf supports external triggers, Escape, live list updates and ho
   assert.equal(document.activeElement, trigger, 'close restores focus to the external opener');
   assert.match(VERSION_SHELF_CSS, /prefers-reduced-motion/);
   ui.destroy(); dom.window.close();
+});
+
+test('version shelf captures host frame state when opened and leaves unopened host state alone on destroy', () => {
+  const dom = new JSDOM('<!doctype html><button id="launcher">Open</button><main id="doc"></main>', { pretendToBeVisual: true });
+  const { document } = dom.window;
+  const frame = document.querySelector<HTMLElement>('#doc')!;
+  const launcher = document.querySelector<HTMLButtonElement>('#launcher')!;
+  const ui = mountVersionShelf({ frame, currentVersion: 4, versions, onSelect() {} });
+
+  frame.style.transform = 'rotate(5deg)'; frame.style.opacity = '0.6'; frame.style.transition = 'opacity 2s';
+  frame.style.filter = 'grayscale(1)'; frame.style.transformOrigin = 'left';
+  frame.setAttribute('inert', ''); frame.inert = true; frame.setAttribute('aria-hidden', 'false');
+  launcher.focus();
+  ui.open(); ui.close();
+  assert.equal(frame.style.transform, 'rotate(5deg)');
+  assert.equal(frame.style.opacity, '0.6');
+  assert.equal(frame.style.filter, 'grayscale(1)');
+  assert.equal(frame.style.transformOrigin, 'left');
+  assert.equal(frame.inert, true);
+  assert.equal(frame.hasAttribute('inert'), true);
+  assert.equal(frame.getAttribute('aria-hidden'), 'false');
+  ui.destroy();
+  assert.equal(frame.style.transition, 'opacity 2s');
+
+  const neverOpened = mountVersionShelf({ frame, currentVersion: 4, versions, onSelect() {} });
+  frame.style.transform = 'scale(.7)'; frame.setAttribute('aria-hidden', 'host-value');
+  neverOpened.destroy();
+  assert.equal(frame.style.transform, 'scale(0.7)');
+  assert.equal(frame.getAttribute('aria-hidden'), 'host-value');
+  dom.window.close();
+});
+
+test('version shelf restores focus to built-in and viewer-controls launchers across shadow roots', () => {
+  const dom = new JSDOM('<!doctype html><main id="doc"></main>', { pretendToBeVisual: true });
+  const { document } = dom.window;
+  const frame = document.querySelector<HTMLElement>('#doc')!;
+  const shelf = mountVersionShelf({ frame, currentVersion: 4, versions, onSelect() {} });
+  const shelfRoot = document.querySelector('[data-artifactkit-version-shelf]')!;
+  const builtInTrigger = shelfRoot.shadowRoot!.querySelector<HTMLButtonElement>('.trigger')!;
+  builtInTrigger.focus(); builtInTrigger.click(); shelf.close();
+  assert.equal(shelfRoot.shadowRoot!.activeElement, builtInTrigger);
+  shelf.destroy();
+
+  let controlledShelf: ReturnType<typeof mountVersionShelf>;
+  const controls = mountViewerControls({
+    container: document.body,
+    actions: { history: { label: 'History', onClick: () => controlledShelf.open() } },
+  });
+  controlledShelf = mountVersionShelf({ frame, currentVersion: 4, versions, trigger: false, onSelect() {} });
+  controls.expand();
+  const controlsRoot = controls.element.shadowRoot!;
+  const history = controlsRoot.querySelector<HTMLButtonElement>('[data-action="history"]')!;
+  const launcher = controlsRoot.querySelector<HTMLButtonElement>('.ak-viewer-launcher')!;
+  history.click(); controlledShelf.close();
+  assert.equal(controlsRoot.activeElement, launcher, 'returns to the actual launcher, not its shadow host');
+  controlledShelf.destroy(); controls.destroy(); dom.window.close();
+});
+
+test('live updates keep focus on the selected version or Close if removed', () => {
+  const dom = new JSDOM('<main></main>', { pretendToBeVisual: true });
+  const frame = dom.window.document.querySelector('main')!;
+  const ui = mountVersionShelf({ frame, currentVersion: 4, versions, onSelect() {} });
+  ui.open();
+  const shadow = dom.window.document.querySelector('[data-artifactkit-version-shelf]')!.shadowRoot!;
+  shadow.querySelectorAll<HTMLButtonElement>('.card')[1]!.focus();
+  ui.updateVersions([versions[1]!]);
+  assert.equal(shadow.activeElement, shadow.querySelector('.card'));
+  ui.updateVersions([]);
+  assert.equal(shadow.activeElement, shadow.querySelector('.close'));
+  ui.destroy();
+  dom.window.close();
 });

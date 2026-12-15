@@ -105,16 +105,17 @@ export function mountVersionShelf(options: VersionShelfOptions): VersionShelfCon
   let entries = validateEntries(options.versions, options.currentVersion);
   let open = false, destroyed = false;
   let restoreTarget: HTMLElement | null = null;
-  const original = {
-    transform: options.frame.style.transform,
-    transition: options.frame.style.transition,
-    opacity: options.frame.style.opacity,
-    filter: options.frame.style.filter,
-    transformOrigin: options.frame.style.transformOrigin,
-    inert: Boolean(options.frame.inert),
-    inertAttribute: options.frame.hasAttribute('inert'),
-    ariaHidden: options.frame.getAttribute('aria-hidden'),
+  type FrameState = {
+    transform: string;
+    transition: string;
+    opacity: string;
+    filter: string;
+    transformOrigin: string;
+    inert: boolean;
+    inertAttribute: boolean;
+    ariaHidden: string | null;
   };
+  let frameState: FrameState | null = null;
   let restoreTimer: ReturnType<typeof setTimeout> | undefined;
   const live = make('span', '', 'sr-only'); live.setAttribute('role', 'status'); live.setAttribute('aria-live', 'polite');
   const trigger = button('Version history', 'trigger', () => show());
@@ -167,6 +168,11 @@ export function mountVersionShelf(options: VersionShelfOptions): VersionShelfCon
     const date = new Date(value);
     return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date);
   }
+  function deepActiveElement(): HTMLElement | null {
+    let active: Element | null = doc.activeElement;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    return active instanceof win.HTMLElement ? active : null;
+  }
   function onKey(event: KeyboardEvent) {
     if (!open) return;
     if (event.key === 'Escape') {
@@ -182,6 +188,8 @@ export function mountVersionShelf(options: VersionShelfOptions): VersionShelfCon
     else if (!event.shiftKey && (active === last || active === root)) { event.preventDefault(); first.focus(); }
   }
   function restoreFrame() {
+    const original = frameState;
+    if (!original) return;
     if (restoreTimer !== undefined) { clearTimeout(restoreTimer); restoreTimer = undefined; }
     const style = options.frame.style;
     style.transform = original.transform; style.transition = original.transition; style.opacity = original.opacity;
@@ -189,11 +197,19 @@ export function mountVersionShelf(options: VersionShelfOptions): VersionShelfCon
     options.frame.inert = original.inert;
     if (original.inertAttribute) options.frame.setAttribute('inert', ''); else options.frame.removeAttribute('inert');
     if (original.ariaHidden === null) options.frame.removeAttribute('aria-hidden'); else options.frame.setAttribute('aria-hidden', original.ariaHidden);
+    frameState = null;
   }
   function show() {
     if (destroyed || open) return;
-    restoreFrame();
-    open = true; restoreTarget = doc.activeElement instanceof win.HTMLElement ? doc.activeElement : null;
+    // A second open during the close animation starts from the last host-owned baseline.
+    if (restoreTimer !== undefined) restoreFrame();
+    const style = options.frame.style;
+    frameState = {
+      transform: style.transform, transition: style.transition, opacity: style.opacity,
+      filter: style.filter, transformOrigin: style.transformOrigin, inert: Boolean(options.frame.inert),
+      inertAttribute: options.frame.hasAttribute('inert'), ariaHidden: options.frame.getAttribute('aria-hidden'),
+    };
+    open = true; restoreTarget = deepActiveElement();
     render(); veil.hidden = false; trigger.setAttribute('aria-expanded', 'true');
     options.frame.style.transition = win.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'none' : 'transform .44s cubic-bezier(.2,.8,.2,1), opacity .36s ease, filter .36s ease';
     options.frame.style.transformOrigin = 'top center';
@@ -209,6 +225,7 @@ export function mountVersionShelf(options: VersionShelfOptions): VersionShelfCon
     const reduceMotion = win.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
     if (reduceMotion) restoreFrame();
     else {
+      const original = frameState!;
       const style = options.frame.style;
       style.transition = 'transform .44s cubic-bezier(.2,.8,.2,1), opacity .36s ease, filter .36s ease';
       style.transform = original.transform; style.opacity = original.opacity; style.filter = original.filter; style.transformOrigin = original.transformOrigin;
@@ -225,10 +242,20 @@ export function mountVersionShelf(options: VersionShelfOptions): VersionShelfCon
   return {
     open: show,
     close: hide,
-    updateVersions(next) { entries = validateEntries(next, options.currentVersion); render(); },
+    updateVersions(next) {
+      const selected = entries[Array.from(list.children).findIndex(el => el === shadow.activeElement)];
+      entries = validateEntries(next, options.currentVersion);
+      render();
+      if (open && selected) {
+        const index = entries.findIndex(entry => identity(entry) === identity(selected));
+        (list.querySelectorAll('button')[index] ?? closeButton).focus();
+      }
+    },
     destroy() {
       if (destroyed) return;
-      hide(); destroyed = true; doc.removeEventListener('keydown', onKey, true); restoreFrame(); root.remove();
+      hide(); destroyed = true; doc.removeEventListener('keydown', onKey, true);
+      if (frameState) restoreFrame();
+      root.remove();
     },
   };
 }

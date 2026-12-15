@@ -118,7 +118,7 @@ export function mountCommentViewer(options: CommentViewerOptions) {
       container: shadow, label: 'View',
       ...(options.styleNonce !== undefined ? { styleNonce: options.styleNonce } : {}),
       ...(options.styles !== undefined ? { styles: options.styles } : {}),
-      actions: { comments: { label: 'Comments', onClick: () => { if (picking) cancelSelection(); else setOpen(true); } }, ...options.viewerActions },
+      actions: { ...options.viewerActions, comments: { label: 'Comments', onClick: () => { if (picking) cancelSelection(); else setOpen(true); } } },
     });
   } else shadow.append(trigger);
   (options.container ?? doc.body).append(root);
@@ -355,7 +355,8 @@ export function mountCommentViewer(options: CommentViewerOptions) {
     ));
   };
   const onShortcut = (event: KeyboardEvent) => {
-    if (!canComment || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isTyping(event)) return;
+    const modalInPath = event.composedPath().some(node => node instanceof win.HTMLElement && node.getAttribute('role') === 'dialog' && node.getAttribute('aria-modal') === 'true');
+    if (modalInPath || !canComment || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isTyping(event)) return;
     const key = event.key.toLowerCase();
     if (key === 'c') {
       event.preventDefault();

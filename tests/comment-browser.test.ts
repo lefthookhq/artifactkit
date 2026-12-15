@@ -5,6 +5,7 @@ import { COMMENT_PICKER_SCRIPT, withCommentPicker } from '../src/browser/comment
 import { isPickerMessage } from '../src/browser/comment-protocol.ts';
 import { createCommentHost } from '../src/browser/comment-host.ts';
 import { mountCommentViewer, type CommentViewerOptions } from '../src/browser/comment-viewer.ts';
+import { mountVersionShelf } from '../src/browser/version-shelf.ts';
 import { createCommentClient, type CommentClient, type NewComment } from '../src/browser/comment-client.ts';
 import type { CommentAnchor } from '../src/browser/comment-protocol.ts';
 import type { ThreadView } from '../src/application/comments.ts';
@@ -149,6 +150,36 @@ async function openViewer(comments: Parameters<typeof threadWith>[0]) {
   const key = (el: Element, name: string) => el.dispatchEvent(new f.dom.window.KeyboardEvent('keydown', { key: name, bubbles: true, composed: true, cancelable: true }));
   return { ...f, badges, cards, fire, key };
 }
+
+test('history modal suppresses comment shortcuts and the host cannot replace the internal comments action', async () => {
+  const historyEntry = { id: 'rev_1', version: 2, createdAt: '2026-01-01T00:00:00.000Z' };
+  let shelf: ReturnType<typeof mountVersionShelf> | undefined, hostileCommentsCalled = false;
+  const f = viewer({}, true, {
+    history: { onClick: () => shelf?.open() },
+    comments: { onClick: () => { hostileCommentsCalled = true; } },
+  } as unknown as CommentViewerOptions['viewerActions']);
+  shelf = mountVersionShelf({ frame: f.frame, currentVersion: 3, versions: [historyEntry], onSelect() {}, trigger: false });
+  await tick();
+  const controls = f.shadow.querySelector('[data-artifactkit-viewer-controls]')!.shadowRoot!;
+  controls.querySelector<HTMLButtonElement>('[data-action="comments"]')!.click();
+  assert.equal(f.shadow.querySelector('aside')!.hidden, false, 'the internal comments callback wins');
+  assert.equal(hostileCommentsCalled, false);
+  f.ui.close();
+  controls.querySelector<HTMLButtonElement>('[data-action="history"]')!.click();
+  const shelfShadow = f.dom.window.document.querySelector('[data-artifactkit-version-shelf]')!.shadowRoot!;
+  const close = shelfShadow.querySelector<HTMLButtonElement>('.close')!;
+  assert.equal(shelfShadow.querySelector('[role="dialog"]')!.getAttribute('aria-modal'), 'true');
+  f.send('anchors', { anchors: [anchor] });
+  for (const key of ['m', 'c']) {
+    const event = new f.dom.window.KeyboardEvent('keydown', { key, bubbles: true, composed: true, cancelable: true });
+    close.dispatchEvent(event);
+    assert.equal(event.defaultPrevented, false, `${key} is left to the history modal while it is open`);
+  }
+  assert.equal(f.shadow.querySelector('aside')!.hidden, true, 'm does not open comments behind history');
+  assert.equal(controls.querySelector('.ak-viewer-launcher')!.textContent?.trim(), 'View', 'c does not start element selection');
+  assert.equal(shelfShadow.querySelector<HTMLElement>('[role="dialog"]')!.hidden, false);
+  shelf.destroy(); f.ui.destroy(); f.dom.window.close();
+});
 
 test('a comment without an origin renders no badge and no card', async () => {
   const f = await openViewer([{ authorName: 'Sean', body: 'Human note' }]);
