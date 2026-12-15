@@ -403,12 +403,14 @@ export function mountCommentViewer(options: CommentViewerOptions) {
     wrap.append(marker, card);
     const item: WidgetItem = { key, kind, anchorId, wrap, marker, card, x: 0, y: 0 };
     wrap.addEventListener('pointerenter', (event: PointerEvent) => { if (event.pointerType === 'touch') return; engage(key); active.hover = true; applyExpansion(); });
-    wrap.addEventListener('pointerleave', () => { if (active.key !== key) return; active.hover = false; active.suppressed = false; applyExpansion(); });
+    // A dismissed card stays dismissed until both the pointer and focus have left, or the marker is pressed again.
+    const settle = () => { if (!active.hover && !active.focus) active.suppressed = false; };
+    wrap.addEventListener('pointerleave', () => { if (active.key !== key) return; active.hover = false; settle(); applyExpansion(); });
     wrap.addEventListener('focusin', () => { engage(key); active.focus = true; applyExpansion(); });
     wrap.addEventListener('focusout', (event: FocusEvent) => {
       if (event.relatedTarget instanceof win.Node && wrap.contains(event.relatedTarget)) return;
       if (active.key !== key) return;
-      active.focus = false; active.pinned = false; active.suppressed = false; applyExpansion();
+      active.focus = false; active.pinned = false; settle(); applyExpansion();
     });
     marker.addEventListener('click', () => {
       engage(key); active.pinned = !active.pinned; active.suppressed = !active.pinned; applyExpansion();

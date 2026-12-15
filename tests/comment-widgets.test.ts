@@ -453,3 +453,18 @@ test('a failed reply or status change shows in the card, even with the panel clo
   assert.equal(alert.textContent, 'Network down'); assert.equal(v.shadow.querySelector<HTMLTextAreaElement>('.wcard textarea')!.value, 'will fail', 'the draft is kept');
   v.ui.destroy(); v.dom.window.close();
 });
+
+test('a dismissed card stays closed while the pointer or focus is still on its marker', async () => {
+  const v = await widgetViewer([thread(ids.a, 'one')]);
+  v.rects({ [ids.a]: rect(10, 100) }); const marker = v.markers()[0]!, wrap = marker.closest('.wg')!;
+  const card = v.shadow.getElementById(marker.getAttribute('aria-controls')!)!;
+  marker.click(); assert.equal(card.hidden, false); card.querySelector<HTMLButtonElement>('.icon')!.click();
+  assert.equal(card.hidden, true); assert.equal(v.shadow.activeElement, marker);
+  wrap.dispatchEvent(new v.win.Event('pointerenter')); wrap.dispatchEvent(new v.win.Event('pointerleave'));
+  assert.equal(card.hidden, true, 'the pointer leaving does not reopen a card the reader closed while focus is on the marker');
+  wrap.dispatchEvent(new v.win.Event('pointerenter')); marker.click(); marker.click(); assert.equal(card.hidden, true);
+  (v.shadow.activeElement as HTMLElement).blur(); assert.equal(card.hidden, true, 'focus leaving does not reopen it while the pointer is over it');
+  wrap.dispatchEvent(new v.win.Event('pointerleave')); assert.equal(card.hidden, true);
+  wrap.dispatchEvent(new v.win.Event('pointerenter')); assert.equal(card.hidden, false, 'after both left, the next hover previews again');
+  v.ui.destroy(); v.dom.window.close();
+});
