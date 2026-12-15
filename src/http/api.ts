@@ -135,22 +135,24 @@ const EMBED_ROUTES = [
  * (an unknown path stays a 404 and is never reported as "paused"). Capability and data routes are gated where
  * they resolve the caller (`http/cap.ts`), and the upload redemption route inside `redeemUpload`.
  */
-export function writeOpFor(method: string, path: string): WriteOp | undefined {
-  if (method !== 'POST' && method !== 'PUT' && method !== 'PATCH' && method !== 'DELETE') return undefined;
-  if (path === '/api/artifacts') return method === 'POST' ? 'publish' : undefined;
-  if (path === '/api/uploads') return method === 'POST' ? 'upload_mint' : undefined;
-  if (path === '/api/webhooks' || path.startsWith('/api/webhooks/')) return 'webhook_write';
-  if (/^\/api\/comments\/[^/]+(\/replies)?$/.test(path)) return 'comment_write';
-  const artifact = /^\/api\/artifacts\/([^/]+)(?:\/(.+))?$/.exec(path);
-  if (!artifact) return undefined;
-  const sub = artifact[2];
-  if (sub === undefined) return method === 'PATCH' ? 'update' : method === 'DELETE' ? 'delete' : undefined;
-  if (sub === 'share') return method === 'DELETE' ? 'unshare' : 'share';
-  if (sub === 'comments') return 'comment_write';
-  if (sub === 'invites') return 'invite';
-  if (sub === 'access' || sub.startsWith('access/')) return 'access_write';
-  if (sub === 'state' || sub.startsWith('state/')) return 'state_write';
-  if (sub === 'embeds' || sub.startsWith('embeds/')) return 'embed_write';
+export function writeOpFor(method: string, path: string, embeds = true): WriteOp | undefined {
+  const is = (verb: string, pattern: RegExp) => method === verb && pattern.test(path);
+  if (is('POST', /^\/api\/artifacts$/)) return 'publish';
+  if (is('POST', /^\/api\/uploads$/)) return 'upload_mint';
+  if (is('POST', /^\/api\/webhooks(?:\/drain|\/[^/]+\/rotate)?$/) || is('DELETE', /^\/api\/webhooks\/[^/]+$/)) return 'webhook_write';
+  if (is('PATCH', /^\/api\/artifacts\/[^/]+$/)) return 'update';
+  if (is('DELETE', /^\/api\/artifacts\/[^/]+$/)) return 'delete';
+  if (is('POST', /^\/api\/artifacts\/[^/]+\/share$/)) return 'share';
+  if (is('DELETE', /^\/api\/artifacts\/[^/]+\/share$/)) return 'unshare';
+  if (is('PUT', /^\/api\/artifacts\/[^/]+\/state\/[^/]+$/) || is('DELETE', /^\/api\/artifacts\/[^/]+\/state\/[^/]+$/)) return 'state_write';
+  if (
+    is('PUT', /^\/api\/artifacts\/[^/]+\/access$/) ||
+    is('POST', /^\/api\/artifacts\/[^/]+\/access\/requests\/(?:approve|deny)$/) ||
+    is('POST', /^\/api\/artifacts\/[^/]+\/access\/codes(?:\/verify)?$/)
+  ) return 'access_write';
+  if (is('POST', /^\/api\/artifacts\/[^/]+\/invites$/)) return 'invite';
+  if (embeds && (is('POST', /^\/api\/artifacts\/[^/]+\/embeds$/) || is('DELETE', /^\/api\/artifacts\/[^/]+\/embeds\/[^/]+$/))) return 'embed_write';
+  if (is('POST', /^\/api\/artifacts\/[^/]+\/comments$/) || is('POST', /^\/api\/comments\/[^/]+\/replies$/) || is('PATCH', /^\/api\/comments\/[^/]+$/)) return 'comment_write';
   return undefined;
 }
 
@@ -214,7 +216,7 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
 
     try {
       // After authentication (an unauthenticated caller never learns the pause state), before anything is read or written.
-      const writeOp = writeOpFor(method, path);
+      const writeOp = writeOpFor(method, path, embeds);
       if (writeOp !== undefined && (writeOp !== 'comment_write' || deps.gateComments === true)) {
         await assertWritesOpen(deps, writeOp, principal.id);
       }

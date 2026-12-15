@@ -31,7 +31,7 @@ message). A gate may also throw `unavailable(message, { retryAfterSeconds })` it
 | Surface | Gated | Never gated |
 |---|---|---|
 | MCP tools | `artifact_publish`, `artifact_update`, `artifact_upload_url`, `artifact_share`, `artifact_unshare`, `artifact_delete`, `artifact_restore`, `artifact_state_set`, `artifact_data` with `set`/`update`/`str_replace`/`delete`/`batch`, `webhook_subscribe`, `webhook_delete` | `artifact_get`, `artifact_list`, `artifact_search`, `artifact_review`, `artifact_events`, `artifact_comments`, `artifact_state_get`, `artifact_state_list`, `artifact_data` with `get`/`list`/`query`, `webhook_list`, usage and upgrade |
-| REST (`createApiHandler`) | every `POST`/`PUT`/`PATCH`/`DELETE` route: publish, update, delete, share, unshare, upload mint, state, access settings and codes, access requests, invites, embeds, webhooks (including `drain`) | every `GET`/`HEAD`, serving, an unknown path (404), and the inbound engagement callback, which only records facts |
+| REST (`createApiHandler`) | every `POST`/`PUT`/`PATCH`/`DELETE` route: publish, update, delete, share, unshare, upload mint, state, access settings and codes, access requests, invites, embeds, webhooks (including `drain`) | every `GET`/`HEAD`, serving, an unknown or mistyped path (stays 404; only the exact implemented route and method pairs are writes), and the inbound engagement callback, which only records facts |
 | Capability and data routes | `db` `set`/`update`/`delete`/`acquire`, `storage` `set`/`delete`, `artifact.publish`, `assets` `upload`/`delete`, and the `/data` `PUT`/`PATCH`/`DELETE`/batch routes | reads and queries, `user`, `permissions`, `room`, `sample`, `mcp` |
 | Upload redemption | `PUT /api/artifacts/{id}/upload/{ticket}` | |
 
@@ -45,8 +45,8 @@ comment never touches an artifact's bytes. Reading comments is never gated.
    artifact is looked up or anything is written. An unauthenticated caller gets the same 401/403 as ever and cannot
    tell whether writes are paused. An authenticated caller gets `unavailable` ahead of validation errors, so a paused
    write is never reported as a bad request or a missing artifact.
-2. **Capability and data routes** resolve the viewer (and, for a capability call, check it is available to them)
-   first, so a visitor the page would refuse anyway learns nothing about the pause.
+2. **Capability and data routes** resolve the viewer (and, for a capability call, check it is available to them, that
+   the caller is signed in, and for comments or assets that they may write) first, so a visitor the page would refuse anyway learns nothing about the pause.
 3. **Upload redemption** has no authentication, so its order is: ticket shape, signature, expiry and scope (a forged,
    expired or foreign ticket gets 403 and never reaches the gate); declared size against the cap (413); **the gate**;
    then the ledger `take`. A paused upload is answered 503 and the ticket is **not spent**: the same URL works once

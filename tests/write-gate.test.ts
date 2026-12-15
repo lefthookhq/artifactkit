@@ -211,8 +211,6 @@ test('the REST handler gates every mutating route and no read', async () => {
     ['POST', `/api/artifacts/${id}/access/requests/approve`, 'access_write'],
     ['POST', `/api/artifacts/${id}/access/requests/deny`, 'access_write'],
     ['POST', `/api/artifacts/${id}/invites`, 'invite'],
-    ['POST', `/api/artifacts/${id}/embeds`, 'embed_write'],
-    ['DELETE', `/api/artifacts/${id}/embeds/grant1`, 'embed_write'],
     ['POST', '/api/webhooks', 'webhook_write'],
     ['POST', '/api/webhooks/drain', 'webhook_write'],
     ['POST', '/api/webhooks/w1/rotate', 'webhook_write'],
@@ -261,6 +259,15 @@ test('writeOpFor classifies the route table: reads and unknown paths have no op'
   assert.equal(writeOpFor('POST', '/api/artifacts/art_x/cap/db'), undefined, 'capability routes gate where the caller is resolved');
   assert.equal(writeOpFor('PUT', '/api/artifacts'), undefined);
   assert.equal(writeOpFor('POST', '/nope'), undefined);
+  // Only implemented route shapes count: typos and extra segments are not writes.
+  for (const [method, path] of [
+    ['POST', '/api/webhooks/not/a/route'], ['POST', '/api/webhooks/w1/typo'], ['POST', '/api/artifacts/art_x/access/typo'],
+    ['POST', '/api/artifacts/art_x/state/k/extra'], ['PUT', '/api/artifacts/art_x/state'], ['POST', '/api/artifacts/art_x/embeds/g/x'],
+    ['POST', '/api/artifacts/art_x/anything'], ['POST', '/api/comments/c1'], ['GET', '/api/artifacts/art_x/access/codes'],
+  ] as const) assert.equal(writeOpFor(method, path), undefined, `${method} ${path}`);
+  assert.equal(writeOpFor('POST', '/api/artifacts/art_x/embeds'), 'embed_write');
+  assert.equal(writeOpFor('DELETE', '/api/artifacts/art_x/embeds/g1'), 'embed_write');
+  assert.equal(writeOpFor('POST', '/api/artifacts/art_x/embeds', false), undefined, 'embed routes are absent when embeds are off');
 });
 
 test('upload redeem: a paused redeem refuses BEFORE the ticket is spent, and the same URL works after resume', async () => {
@@ -383,4 +390,36 @@ test('capability and data routes: writes are gated after the viewer is resolved,
   const comment = await send('POST', `/api/artifacts/${id}/cap/comments`, { op: 'create', args: { text: 'hi', anchor: {} } });
   assert.notEqual(comment.status, 503);
   assert.deepEqual(sw.calls, []);
+});
+
+test('an unknown or mistyped route stays a 404 while paused', async () => {
+  const { rest, deps } = await setup();
+  const { meta } = await publishArtifact(deps, { title: 'T', html: PAGE, owner: 'alex' });
+  for (const path of ['/api/webhooks/not/a/route', `/api/artifacts/${meta.id}/access/typo`, '/api/nowhere']) {
+    assert.equal((await rest('POST', path, {})).status, 404, path);
+  }
+});
+
+test('an anonymous share-link visitor cannot learn the pause state through the page comments capability', async () => {
+  for (const gateComments of [false, true]) {
+    const h = await memoryHarness();
+    const sw = switchable({ open: true });
+    const deps = { ...h.deps, writeGate: sw.gate, ...(gateComments ? { gateComments: true } : {}) };
+    const api = createApiHandler({ deps, auth: bearerAuth({ tok_alex: 'alex' }), baseUrl: BASE });
+    const { meta } = await publishArtifact(deps, { title: 'T', html: PAGE, owner: 'alex', capabilities: { comments: {} } });
+    const shared = await api(new Request(`${BASE}/api/artifacts/${meta.id}/share`, { method: 'POST', headers: { authorization: 'Bearer tok_alex', 'content-type': 'application/json' }, body: '{}' }));
+    const token = ((await shared.json()) as { shareUrl: string }).shareUrl.split('/s/')[1]!;
+    const visit = () => api(new Request(`${BASE}/api/artifacts/${meta.id}/cap/comments`, {
+      method: 'POST',
+      headers: { 'x-artifactkit-share': token, 'content-type': 'application/json' },
+      body: JSON.stringify({ op: 'create', args: { text: 'hi', anchor: {} } }),
+    }));
+    const open = await visit();
+    sw.set(PAUSED);
+    sw.calls.length = 0;
+    const closed = await visit();
+    assert.equal(closed.status, open.status, `gateComments=${gateComments}: same answer open and paused`);
+    assert.notEqual(closed.status, 503);
+    assert.deepEqual(sw.calls, []);
+  }
 });

@@ -165,7 +165,11 @@ export function createCapabilityService(deps: Deps, options: CapabilityServiceOp
       // the page would refuse anyway learns nothing about the pause.
       const gated = async () => {
         const writeOp = writeOpOfCapability(cap, op);
-        if (writeOp !== undefined && (writeOp !== 'comment_write' || deps.gateComments === true)) {
+        // Every gated operation refuses an anonymous caller (and a viewer who may not comment or upload) in its own
+        // module. Those refusals come first, so an anonymous visitor cannot use the gate to learn the pause state.
+        const mayAttempt = ctx.principal !== null &&
+          (writeOp !== 'comment_write' || ctx.comment) && (writeOp !== 'asset_write' || atLeast(ctx.level, 'admin'));
+        if (mayAttempt && writeOp !== undefined && (writeOp !== 'comment_write' || deps.gateComments === true)) {
           await assertWritesOpen(deps, writeOp, ctx.principal?.id);
         }
       };
