@@ -8,6 +8,8 @@ export type DomainErrorCode =
   | 'not_found'
   | 'forbidden'
   | 'unsupported'
+  /** A comment named an anchor (`data-artifact-key`) that the target version does not contain. */
+  | 'anchor_not_found'
   /** A cap is full (documents in the database); not transient. */
   | 'quota_exceeded'
   /** A budget (rows scanned, writes in a batch); narrow the call. */
@@ -37,6 +39,8 @@ export const forbidden = (message: string, detail: Record<string, unknown> = {})
 /** The store cannot do what was asked (KV has no compare-and-set). Never a silent fallback. */
 export const unsupported = (message: string, detail: Record<string, unknown> = {}) =>
   new DomainError('unsupported', message, detail);
+export const anchorNotFound = (message: string, detail: Record<string, unknown> = {}) =>
+  new DomainError('anchor_not_found', message, detail);
 export const quotaExceeded = (message: string, detail: Record<string, unknown> = {}) =>
   new DomainError('quota_exceeded', message, detail);
 export const resourceExhausted = (message: string, detail: Record<string, unknown> = {}) =>

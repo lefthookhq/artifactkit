@@ -29,6 +29,15 @@ h2{min-width:0;overflow-wrap:anywhere;font-size:13.5px;line-height:1.3;margin:0;
 .thread{overflow-wrap:anywhere;padding:10px 0;border-top:1px solid var(--ak-comment-line)}
 .thread p{white-space:pre-wrap;overflow-wrap:anywhere;margin:2px 0 8px;font-size:13px}
 .thread strong{display:block;font-size:12px}
+.byline{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.byline strong{display:inline;min-width:0;overflow-wrap:anywhere}
+.byline-origin{display:inline-flex}
+.agent-badge{min-height:24px;min-width:24px;padding:0 7px;border-radius:999px;border-color:var(--ak-comment-line);background:transparent;color:var(--ak-comment-muted);font-size:10.5px;line-height:1;letter-spacing:.02em}
+.agent-badge:hover,.agent-badge[aria-expanded=true]{color:var(--ak-comment-accent);border-color:var(--ak-comment-accent);background:transparent}
+.origin-card{position:fixed;z-index:1003;padding:8px 10px;background:var(--ak-comment-paper);border:1px solid var(--ak-comment-line);border-radius:10px;box-shadow:0 8px 24px rgba(20,20,30,.18);font-size:12px;line-height:1.45}
+.origin-title{font-weight:600;font-size:12px;margin-bottom:4px}
+.origin-fields{display:grid;grid-template-columns:auto 1fr;gap:1px 8px;margin:0}
+.origin-fields dt{color:var(--ak-comment-muted);font-size:11px}.origin-fields dd{margin:0;overflow-wrap:anywhere}
+.origin-note{margin-top:5px;color:var(--ak-comment-muted);font-size:11px}
 .meta{display:block;margin-bottom:5px;font-size:11px;color:var(--ak-comment-muted)}
 .quote{display:block;width:100%;text-align:left;margin:6px 0;overflow-wrap:anywhere;font-size:12px;padding:5px 7px}
 .actions{display:flex;gap:6px;flex-wrap:wrap}

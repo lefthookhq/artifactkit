@@ -1,4 +1,5 @@
 import { bindAnchor } from '../domain/anchor/binding.ts';
+import { readOrigin, type CommentOrigin } from '../domain/comment/origin.ts';
 import type { ThreadView } from '../application/comments.ts';
 import { createCommentHost } from './comment-host.ts';
 import type { AnchorRect, CommentAnchor } from './comment-protocol.ts';
@@ -183,8 +184,58 @@ export function mountCommentViewer(options: CommentViewerOptions) {
     drafts.set(`inline:${target?.id ?? 'document'}`, inlineInput.value);
     inline.hidden = true;
   }
+  // Agent badge (ADR 0010). The origin is declared by the agent, not verified; the card says so. Every field is set
+  // as text content, never as markup, and a card closes on Escape, blur, an outside press, or leaving with the pointer.
+  let closeOrigin: (() => void) | null = null;
+  function dismissOrigin(): boolean { const close = closeOrigin; if (!close) return false; close(); return true; }
+  function originBadge(origin: CommentOrigin): HTMLElement {
+    const wrap = element('span', '', 'byline-origin');
+    const badgeButton = element('button', 'Agent', 'agent-badge'); badgeButton.type = 'button';
+    badgeButton.setAttribute('part', 'agent-badge');
+    const cardId = `ak-origin-${crypto.randomUUID()}`, titleId = `${cardId}-title`;
+    badgeButton.setAttribute('aria-describedby', cardId); badgeButton.setAttribute('aria-expanded', 'false');
+    badgeButton.setAttribute('aria-haspopup', 'true');
+    const card = element('div', '', 'origin-card'); card.id = cardId; card.hidden = true; card.setAttribute('role', 'tooltip');
+    card.setAttribute('part', 'origin-card'); card.setAttribute('aria-labelledby', titleId);
+    const cardTitle = element('div', 'Reported by the agent', 'origin-title'); cardTitle.id = titleId;
+    const list = element('dl', '', 'origin-fields');
+    for (const [name, value] of [['Agent', origin.agent], ['Client', origin.client], ['Session', origin.session], ['Context', origin.context]] as const) {
+      if (value === undefined) continue;
+      list.append(element('dt', name), element('dd', value));
+    }
+    card.append(cardTitle, list, element('div', 'Declared by the agent, not verified.', 'origin-note'));
+    wrap.append(badgeButton, card);
+    let hovering = false, focused = false, pinned = false;
+    const shown = () => !card.hidden;
+    const place = () => {
+      const box = badgeButton.getBoundingClientRect();
+      const width = Math.min(260, win.innerWidth - 24);
+      card.style.width = `${width}px`; card.style.visibility = 'hidden'; card.hidden = false;
+      const height = card.offsetHeight || 120;
+      const below = box.bottom;
+      card.style.top = `${below + height > win.innerHeight - 12 ? Math.max(12, box.top - height) : below}px`;
+      card.style.left = `${Math.min(Math.max(12, box.left), win.innerWidth - width - 12)}px`; card.style.visibility = '';
+    };
+    const sync = () => {
+      const want = hovering || focused || pinned;
+      if (want === shown()) return;
+      if (want) { if (closeOrigin !== close) dismissOrigin(); place(); closeOrigin = close; }
+      else { card.hidden = true; if (closeOrigin === close) closeOrigin = null; }
+      badgeButton.setAttribute('aria-expanded', String(want));
+    };
+    function close() { hovering = focused = pinned = false; sync(); }
+    badgeButton.addEventListener('pointerenter', (event: PointerEvent) => { if (event.pointerType !== 'touch') { hovering = true; sync(); } });
+    badgeButton.addEventListener('pointerleave', () => { hovering = false; sync(); });
+    card.addEventListener('pointerenter', () => { hovering = true; sync(); });
+    card.addEventListener('pointerleave', () => { hovering = false; sync(); });
+    badgeButton.addEventListener('focus', () => { focused = true; sync(); });
+    badgeButton.addEventListener('blur', () => { focused = false; pinned = false; sync(); });
+    badgeButton.addEventListener('click', () => { pinned = !pinned; if (!pinned) { hovering = false; focused = false; } sync(); });
+    return wrap;
+  }
   function renderThreads() {
     if (!alive) return;
+    dismissOrigin();
     stream.replaceChildren(); errorBox.textContent = error; errorBox.hidden = !error;
     badge.textContent = threads.filter(t => t.thread.status === 'open').length.toString();
     trigger.setAttribute('aria-label', picking ? 'Cancel element selection' : `Comments (${badge.textContent} open)`);
@@ -203,7 +254,12 @@ export function mountCommentViewer(options: CommentViewerOptions) {
         if (binding.status === 'orphaned') article.append(element('p', 'Element no longer found. Original comment kept.', 'meta'));
         else if (binding.status === 'rebound') article.append(element('p', 'Matched to an updated element.', 'meta'));
       }
-      for (const comment of thread.comments) { article.append(element('strong', comment.authorName), element('p', comment.body)); }
+      for (const comment of thread.comments) {
+        const byline = element('div', '', 'byline'); byline.append(element('strong', comment.authorName));
+        const origin = readOrigin(comment.origin);
+        if (origin) byline.append(originBadge(origin));
+        article.append(byline, element('p', comment.body));
+      }
       const actions = element('div', '', 'actions');
       if (canComment && thread.status === 'open') actions.append(button('Reply', () => { saveDraft(); replyId = thread.id; target = null; renderComposer(); textarea.focus(); }));
       if (canComment && options.canResolve?.(thread)) actions.append(button(thread.status === 'open' ? 'Resolve' : 'Reopen', () => {
@@ -259,6 +315,8 @@ export function mountCommentViewer(options: CommentViewerOptions) {
     }), () => { drafts.delete(draftKey); textarea.value = ''; target = null; replyId = null; });
   });
   const onKey = (event: KeyboardEvent) => {
+    // Escape closes an open agent card first and nothing else, so one press never closes both card and panel.
+    if (event.key === 'Escape' && dismissOrigin()) { event.preventDefault(); event.stopPropagation(); return; }
     if (event.key === 'Escape' && opened) { event.preventDefault(); setOpen(false); }
     if (event.key === 'Tab' && opened && mobile?.matches) {
       const controls = Array.from(panel.querySelectorAll<HTMLElement>('button:not(:disabled),textarea:not(:disabled),select')).filter(el => !el.closest('[hidden]'));
@@ -289,6 +347,11 @@ export function mountCommentViewer(options: CommentViewerOptions) {
   const onLoad = () => { host.reset(); if (picking) cancelSelection(); };
   win.addEventListener('message', host.onMessage); shadow.addEventListener('keydown', onKey as EventListener); options.frame.addEventListener('load', onLoad);
   doc.addEventListener('keydown', onShortcut as EventListener, true);
+  // A press anywhere outside the badge and its card closes the card (Safari does not focus a button on click).
+  const onPress = (event: Event) => { if (!event.composedPath().some(node => node instanceof win.HTMLElement && (node.classList.contains('agent-badge') || node.classList.contains('origin-card')))) dismissOrigin(); };
+  doc.addEventListener('pointerdown', onPress, true);
+  const onEscape = (event: KeyboardEvent) => { if (event.key === 'Escape' && dismissOrigin()) event.preventDefault(); };
+  doc.addEventListener('keydown', onEscape);
   mobile?.addEventListener('change', syncModal);
   host.connect(); renderComposer(); void refresh();
   const unsubscribe = options.client.subscribe?.(() => { void refresh(); });
@@ -298,6 +361,6 @@ export function mountCommentViewer(options: CommentViewerOptions) {
     commentInline(anchor: CommentAnchor, rect: AnchorRect) { openInline(anchor, rect); },
     hasDraft: () => [...drafts.values()].some(value => value.trim().length > 0),
     setPermissions(value: boolean) { canComment = value; if (!value && picking) cancelSelection(); renderComposer(); renderThreads(); },
-    destroy() { if (!alive) return; saveDraft(); host.destroy(); unsubscribe?.(); alive = false; generation++; win.removeEventListener('message', host.onMessage); doc.removeEventListener('keydown', onShortcut as EventListener, true); options.frame.removeEventListener('load', onLoad); mobile?.removeEventListener('change', syncModal); options.frame.inert = wasInert; root.remove(); },
+    destroy() { if (!alive) return; saveDraft(); host.destroy(); unsubscribe?.(); alive = false; generation++; win.removeEventListener('message', host.onMessage); doc.removeEventListener('keydown', onShortcut as EventListener, true); doc.removeEventListener('pointerdown', onPress, true); doc.removeEventListener('keydown', onEscape); options.frame.removeEventListener('load', onLoad); mobile?.removeEventListener('change', syncModal); options.frame.inert = wasInert; root.remove(); },
   };
 }

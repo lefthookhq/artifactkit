@@ -1,7 +1,7 @@
 # Optional MCP tools for hosted installations
 
 Pass the capabilities you want to `createArtifactTools` or `registerArtifactTools` from
-`@artifactkitdev/core/mcp`. All four tools are off by default.
+`@artifactkitdev/core/mcp`. Every tool here is off by default.
 
 ```ts
 const tools = createArtifactTools(deps, {
@@ -21,8 +21,12 @@ const tools = createArtifactTools(deps, {
 Use authenticated owners and enforce permissions on each tool. Reserve `artifact_restore`
 for editors with owner approval. It copies an earlier HTML body into a new revision using
 `id`, `version`, and `expectedVersion`. Existing share links follow the new revision.
-Authorize `artifact_comment_resolve` separately from replies. Send `id`, `threadId` and a
-boolean `resolved`. False reopens the thread.
+Authorize `artifact_comment_resolve` separately from replies. Send `id`, `threadId` and either a
+boolean `resolved` or a `status` of `"open"` or `"resolved"`. False or `"open"` reopens the thread.
+
+`agentComments: true` is a separate opt-in that lets an agent start threads (`artifact_comment_add`),
+resolve them, and declare an `origin` on replies. It also lists `artifact_comment_resolve`. The origin is
+declared, not verified, and grants nothing. See [Agent-authored comments](comments.md#agent-authored-comments).
 
 `artifact_usage` accepts no arguments. The server supplies the owner. Omit the URL for
 usage-only installations. A static HTTPS account page enables `artifact_upgrade`.

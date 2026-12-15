@@ -126,7 +126,14 @@ export type ArtifactEvent =
       readonly by: string;
     }
   | { readonly type: 'artifact.asset.deleted'; readonly id: ArtifactId; readonly assetId: string; readonly by: string }
-  | { readonly type: 'comment.thread.created'; readonly id: ArtifactId; readonly threadId: string; readonly by: string }
+  | {
+      readonly type: 'comment.thread.created';
+      readonly id: ArtifactId;
+      readonly threadId: string;
+      readonly by: string;
+      /** `'agent'` when the comment carries a declared origin (ADR 0010). Absent for a human comment. */
+      readonly via?: 'agent';
+    }
   | {
       readonly type: 'comment.thread.resolved';
       readonly id: ArtifactId;
@@ -134,7 +141,13 @@ export type ArtifactEvent =
       readonly by: string;
       readonly re?: boolean;
     }
-  | { readonly type: 'comment.created'; readonly id: ArtifactId; readonly threadId: string; readonly by: string };
+  | {
+      readonly type: 'comment.created';
+      readonly id: ArtifactId;
+      readonly threadId: string;
+      readonly by: string;
+      readonly via?: 'agent';
+    };
 
 export interface CreateInput {
   readonly id: ArtifactId;
