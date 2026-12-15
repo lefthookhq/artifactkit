@@ -236,15 +236,18 @@ Existing data is `full` with no `sha256`, and stays valid forever. There is no f
   writes the full body, commits `full`, deletes the delta; compaction resumes and deletes the full body: both guards
   passed and neither representation is left). The rule that prevents it: **a blob is never written to a key that an
   earlier operation may later delete.** Every re-encoding writes to a new, generation-specific key,
-  `${id}/${version}.g${layoutRev}` where `layoutRev` is the value the commit will carry, and the version's metadata
+  `${id}/${version}.g${layoutRev}.${nonce}` where `layoutRev` is the value the commit will carry and `nonce` is random per
+  attempt (so two attempts that loaded the same `layoutRev` never share a key, and a losing attempt's late `put` cannot
+  overwrite the winner's blob; the loser's key is simply an orphan), and the version's metadata
   records it as `blobKey` (absent means the legacy `${id}/${version}`). Step 5 deletes **only the exact key the
   superseded metadata named**, never a key derived from the version number. In the interleaving above, expansion writes
-  `.g<n+1>`, compaction's cleanup deletes the legacy full key it replaced, and the active body is untouched. Two
+  `.g<n+1>.<nonce>`, compaction's cleanup deletes the legacy full key it replaced, and the active body is untouched. Two
   concurrent transitions are also serialized by the layout guard, so one of them loses and retries from fresh metadata.
   Orphans from a lost transition are collected by the next compaction pass and by the delete sweep, both of which work
   on the `${id}/` prefix. (This supersedes the `.d1` suffix named earlier, which was a fixed key per encoding; the
-  suffix is now `.g<rev>` for any encoding.) A test interleaves compaction with expansion and with re-keyframing at every
-  step boundary and asserts the active version always reads.
+  suffix is now `.g<rev>` for any encoding.) A test interleaves compaction with expansion, re-keyframing and retention at every
+  step boundary, **including two attempts that loaded the same `layoutRev` and write before either commits**, and asserts
+  the active version always reads.
 
   **Readers in flight.** The new encoding is always committed (step 4) before the old key is deleted (step 5), so a
   reader that loaded metadata earlier can find the key its metadata names gone. `readVersionBody` therefore treats a
