@@ -90,10 +90,29 @@ interface VersionSummary {
 
 `bytes` keeps meaning the **logical** size, so limits, listings and the `bytes` field in tool results are unchanged.
 
-**`BodyStore` does not change.** `put(key, string)` and `get(key)` already hold a string; a delta is a string (the
+**Reading and writing do not change the `BodyStore` contract; reclaiming space adds one optional method.**
+`put(key, string)` and `get(key)` already hold a string; a delta is a string (the
 JSON of `DeltaBlob`). A store therefore needs no capability to hold deltas, and a store that cannot or should not
 (a host's own adapter, a store that runs server-side search over bodies) keeps working because **the kit only writes
 deltas when `deps.deltas` is set** and the adapter has not declared `StoreCapabilities.keepsDeltas: false`.
+Compaction, expansion and retention must delete one blob, and `removeArtifact(id)` deletes all of an artifact's bodies,
+so the port gains an **optional per-key deletion**, additive like `putWithBodies`:
+
+```ts
+interface BodyStore {
+  // put, get, removeArtifact unchanged
+  /** Delete one body. Idempotent: a missing key is not an error. Returns whether something was removed. */
+  remove?(key: string): Promise<boolean>;
+}
+interface StoreCapabilities { readonly removesBodies?: boolean }   // true when `remove` is implemented
+```
+
+Adapters implement it in PR 6 (memory, Postgres and Supabase are one `DELETE` by key, files and fs unlink, KV `delete`).
+A store without `remove` can still read and write deltas, but **compaction, expansion and retention refuse to run on it**
+(`unsupported`) rather than leave both encodings in place and report success; it can only shed history by deleting the
+whole artifact. Retention's prefix delete is a loop of per-key removes, each of which is idempotent so an interrupted
+prune resumes.
+
 Backward compatible in both directions: old data reads as `full`; a new kit with deltas off writes exactly what it wrote
 before, plus the `sha256` field.
 
@@ -276,12 +295,12 @@ adapter, where the host controls tenancy. Revisit only with measurements.
 
 | Adapter | Change |
 |---|---|
-| Memory | Read through `readVersionBody`; conformance suite gains the delta cases. |
+| Memory | Implement `remove`; read through `readVersionBody`; conformance suite gains the delta cases. |
 | Postgres, Supabase | None to the schema: bodies are text keyed by string, and the new key suffix is a string. Add `storedBytes`, `encoding`, `base`, `sha256` to the version metadata (an additive migration, or already inside the JSON the adapter stores). Verify nothing runs SQL over body text; if it does, it goes through the service. |
 | Cloudflare KV | Value size and eventual consistency (section 5); the chain bound keeps reads at most 16 `get`s. |
 | Files, fs, docstore | Same string port; compaction frees real disk. |
 | Search scan | Reads bodies through `readVersionBody` (it must not `get` a `${id}/${v}` key directly). |
-| A host's own `BodyStore` | Unchanged; works with deltas off, and with them on as long as it stores arbitrary strings under arbitrary keys. A store that cannot declares `keepsDeltas: false`. |
+| A host's own `BodyStore` | Unchanged; works with deltas off, and with them on as long as it stores arbitrary strings under arbitrary keys. A store that cannot declares `keepsDeltas: false`. Without `remove` it cannot compact or prune. |
 
 ## Size model
 
