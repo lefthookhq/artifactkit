@@ -79,9 +79,10 @@ test('host teardown stops tracking and clears the highlight', () => {
 
 // ── picker (the real script, in jsdom) ────────────────────────────────────────
 
-async function picker(html = '<!doctype html><html><body><h2>Launch plan</h2><p>Body copy</p><p>Footer note</p></body></html>') {
+async function picker(html = '<!doctype html><html><body><h2>Launch plan</h2><p>Body copy</p><p>Footer note</p></body></html>', beforeStart: (w: JSDOM['window']) => void = () => {}) {
   const dom = new JSDOM(html, { runScripts: 'outside-only', pretendToBeVisual: true });
   const w = dom.window, messages: Record<string, unknown>[] = [];
+  beforeStart(w);
   const parent = { postMessage: (message: Record<string, unknown>) => messages.push(message) };
   Object.defineProperty(w, 'parent', { value: parent });
   const boxes = new Map<Element, { top: number; left: number; width: number; height: number }>();
@@ -123,6 +124,35 @@ test('tracked rectangles: only requested ids, rounded, clamped, re-measured on s
   assert.equal(p.rects().at(-1)!.rects[p.idOf(h2)]!.y, 30, 'a DOM change re-measures');
   p.command('track', { ids: [] }); const count = p.rects().length; p.w.dispatchEvent(new p.w.Event('scroll')); await wait();
   assert.equal(p.rects().length, count, 'stopped'); p.dom.window.close();
+});
+
+test('blocks clipped by a scrolling container are not reported until they scroll back into view', async () => {
+  const p = await picker('<!doctype html><html><body><div id="box" style="overflow:auto"><p id="inside">Inside text</p></div><p id="free">Free text</p></body></html>');
+  const box = p.w.document.getElementById('box')!, inside = p.w.document.getElementById('inside')!, free = p.w.document.getElementById('free')!;
+  p.boxes.set(box, { top: 100, left: 0, width: 300, height: 100 }); p.boxes.set(free, { top: 400, left: 0, width: 300, height: 20 });
+  p.boxes.set(inside, { top: 150, left: 0, width: 300, height: 20 });
+  p.command('track', { ids: [p.idOf(inside), p.idOf(free)] });
+  assert.deepEqual(Object.keys(p.rects().at(-1)!.rects).sort(), [p.idOf(inside), p.idOf(free)].sort());
+  p.boxes.set(inside, { top: 220, left: 0, width: 300, height: 20 }); p.w.dispatchEvent(new p.w.Event('scroll')); await wait();
+  assert.deepEqual(Object.keys(p.rects().at(-1)!.rects), [p.idOf(free)], 'scrolled out of its container: hidden, though still inside the viewport');
+  p.boxes.set(inside, { top: 190, left: 0, width: 300, height: 20 }); p.w.dispatchEvent(new p.w.Event('scroll')); await wait();
+  assert.equal(Object.keys(p.rects().at(-1)!.rects).length, 2, 'partly visible counts as visible'); p.dom.window.close();
+});
+
+test('layout shifts with no scroll, resize or mutation re-measure: images, fonts, size changes and animations', async () => {
+  let resized: (() => void) | undefined; const fonts = { target: undefined as EventTarget | undefined };
+  const p = await picker(undefined, w => {
+    fonts.target = new w.EventTarget(); Object.defineProperty(w.document, 'fonts', { value: fonts.target });
+    (w as never as { ResizeObserver: unknown }).ResizeObserver = class { constructor(cb: () => void) { resized = cb; } observe() {} disconnect() {} };
+  });
+  const h2 = p.w.document.querySelector('h2')!; let y = 10;
+  const move = async (fire: () => void) => { const before = p.rects().length; y += 25; p.boxes.set(h2, { top: y, left: 10, width: 100, height: 30 }); fire(); await wait(); assert.equal(p.rects().length, before + 1); assert.equal(p.rects().at(-1)!.rects[p.idOf(h2)]!.y, y); };
+  p.command('track', { ids: [p.idOf(h2)] });
+  await move(() => p.w.document.body.dispatchEvent(new p.w.Event('load')));
+  await move(() => p.w.document.body.dispatchEvent(new p.w.Event('transitionend', { bubbles: true })));
+  await move(() => fonts.target!.dispatchEvent(new p.w.Event('loadingdone')));
+  await move(() => p.w.dispatchEvent(new p.w.Event('load')));
+  await move(() => resized!()); p.dom.window.close();
 });
 
 test('picker ignores malformed or forged track and highlight commands', async () => {

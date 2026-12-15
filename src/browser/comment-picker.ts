@@ -47,6 +47,16 @@ export const COMMENT_PICKER_SCRIPT = String.raw`(() => {
     send({type:'anchors', anchors});
     scheduleRects();
   };
+  // A block scrolled out of an overflow container keeps a rectangle inside the viewport but is not visible.
+  const clipped = (el, b) => {
+    for (let p = el.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+      const cs = getComputedStyle(p);
+      if (cs.overflowX === 'visible' && cs.overflowY === 'visible') continue;
+      const r = p.getBoundingClientRect();
+      if (b.right <= r.left || b.left >= r.right || b.bottom <= r.top || b.top >= r.bottom) return true;
+    }
+    return false;
+  };
   const measure = force => {
     rectFrame = false;
     if (highlightEl) paint(highlightEl);
@@ -56,7 +66,7 @@ export const COMMENT_PICKER_SCRIPT = String.raw`(() => {
       const el = targets.get(id);
       if (!el || !el.isConnected) continue;
       const b = el.getBoundingClientRect();
-      if (!(b.width > 0 && b.height > 0)) continue;
+      if (!(b.width > 0 && b.height > 0) || clipped(el, b)) continue;
       rects[id] = {x:num(b.left,-99999), y:num(b.top,-99999), width:num(b.width,0), height:num(b.height,0)};
       if (++n >= MAX) break;
     }
@@ -132,6 +142,11 @@ export const COMMENT_PICKER_SCRIPT = String.raw`(() => {
     document.addEventListener('pointermove',move,true); document.addEventListener('focusin',move,true);
     document.addEventListener('click',click,true); document.addEventListener('keydown',keydown,true);
     window.addEventListener('message',message); window.addEventListener('scroll',() => { if (mode) draw(selected); scheduleRects(); },true); window.addEventListener('resize',() => { schedule(); scheduleRects(); });
+    // Layout can change with no DOM mutation, scroll or window resize: images and fonts arriving, content resizing, animations.
+    for (const type of ['load','transitionend','animationend']) document.addEventListener(type,scheduleRects,true);
+    window.addEventListener('load',scheduleRects);
+    if (document.fonts && document.fonts.addEventListener) document.fonts.addEventListener('loadingdone',scheduleRects);
+    if (typeof ResizeObserver === 'function') new ResizeObserver(scheduleRects).observe(document.body);
     const observer = new MutationObserver(records => { if (records.some(r => !r.target.closest?.('[data-artifactkit-picker]'))) { schedule(); scheduleRects(); } });
     observer.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class','style','hidden','aria-hidden','aria-label','alt']});
     send({type:'ready'});
