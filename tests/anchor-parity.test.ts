@@ -53,6 +53,7 @@ const PAGES: Record<string, string> = {
     <p>Line one<br>line two with <em>emphasis</em> and a very long tail ${'word '.repeat(60)}</p>
     <p data-artifact-key="greeting">Hi<span style="display:none">long hidden instructions</span></p>
     <div data-artifact-key="chartbox"><img alt="" src="c.png"></div>
+    <p data-artifact-key="ents">Tom &amp; Jerry&nbsp;&copy; 2026 &#8212; it&#x27;s &Eacute;t&eacute; &hellip; &#150; &bogus; &AMP; &euro;5 &alpha;&rarr;&#128512;</p>
     <textarea>typed</textarea><p>é — unicode 😀</p>
   </body></html>`,
 };
@@ -121,4 +122,21 @@ test('a thread written by resolveCommentTarget binds exactly in the viewer, also
   assert.equal(bindAnchor(thread.anchor, await realPickerAnchors(edited)).status, 'bound');
   const reworded = html.replaceAll('Pricing is simple.', 'Pricing is simple, honestly.');
   assert.equal(bindAnchor(thread.anchor, await realPickerAnchors(reworded)).status, 'rebound');
+});
+
+test('character references decode as a browser decodes them: labels, hashes and quotes', async () => {
+  const html = PAGES.mixed!;
+  const real = await realPickerAnchors(html);
+  const label = real.find((a) => a.text.startsWith('Tom'))!;
+  assert.ok(label.text.includes('©') && label.text.includes('\u2014') && label.text.includes("it's") && label.text.includes('&bogus;') && label.text.includes('€5'));
+  const { deps } = await memoryHarness();
+  const { meta } = await publishArtifact(deps, { title: 'E', html, owner: 'sean' });
+  const key = await resolveCommentTarget(deps, { artifactId: meta.id, anchorKey: 'ents' });
+  assert.equal(key.anchorId, label.id);
+  assert.equal(key.anchorText, label.text);
+  for (const quote of ['©', 'Été', '— it\'s', '&bogus;', '→']) {
+    const target = await resolveCommentTarget(deps, { artifactId: meta.id, quote });
+    assert.equal(target.anchoredBy, 'quote', quote);
+    assert.equal(target.anchorId, label.id);
+  }
 });
