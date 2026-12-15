@@ -1,8 +1,9 @@
 import { asArtifactId, bodyKey } from '../domain/artifact/artifact.ts';
 import { asThreadId, type ThreadState } from '../domain/comment/thread.ts';
+import type { CommentOrigin } from '../domain/comment/origin.ts';
 import { DomainError, notFound } from '../domain/errors.ts';
 import { getArtifact, updateArtifact, type Deps } from './artifacts.ts';
-import { listThreads, setThreadStatus, replyToThread } from './comments.ts';
+import { listThreads, openThread, replyToThread, resolveCommentTarget, setThreadStatus } from './comments.ts';
 
 const MAX_INLINE_BYTES = 256 * 1024;
 const THREADS_PER_PAGE = 10;
@@ -14,8 +15,9 @@ async function requireOwner(deps: Deps, id: string, owner: string) {
   return meta;
 }
 
-function displayComment({ id, authorName, body, createdAt }: ThreadState['comments'][number]) {
-  return { id, authorName, body, createdAt };
+function displayComment({ id, authorName, body, origin, createdAt }: ThreadState['comments'][number]) {
+  // `origin` appears only on agent-authored comments, so a host that never enables them sees the shape it always did.
+  return { id, authorName, body, createdAt, ...(origin ? { origin } : {}) };
 }
 
 export async function getReviewSnapshot(deps: Deps, id: string, owner: string, version: number | undefined, inline: boolean) {
@@ -63,10 +65,47 @@ export async function getReviewComments(deps: Deps, id: string, owner: string, o
 
 export async function postReviewReply(
   deps: Deps, id: string, owner: string, authorName: string, threadId: string, body: string,
+  origin: CommentOrigin | null = null,
 ) {
   await requireOwner(deps, id, owner);
-  const thread = await replyToThread(deps, { artifactId: id, threadId, authorId: owner, authorName, body });
+  const thread = await replyToThread(deps, { artifactId: id, threadId, authorId: owner, authorName, body, origin });
   return { id, threadId: thread.id, status: thread.status, comment: displayComment(thread.comments.at(-1)!) };
+}
+
+/**
+ * Open a thread as an agent acting for `owner` (ADR 0010). The anchor is resolved against the stored HTML of the
+ * target version before anything is written; the author is the authenticated principal, never an argument.
+ */
+export async function addReviewComment(
+  deps: Deps, id: string, owner: string, authorName: string,
+  input: { body: string; anchorKey?: string; quote?: string; version?: number; origin: CommentOrigin | null },
+) {
+  await requireOwner(deps, id, owner);
+  const target = await resolveCommentTarget(deps, {
+    artifactId: id,
+    ...(input.version === undefined ? {} : { version: input.version }),
+    ...(input.anchorKey === undefined ? {} : { anchorKey: input.anchorKey }),
+    ...(input.quote === undefined ? {} : { quote: input.quote }),
+  });
+  const thread = await openThread(deps, {
+    artifactId: id,
+    anchorId: target.anchorId,
+    anchorText: target.anchorText,
+    version: target.version,
+    authorId: owner,
+    authorName,
+    body: input.body,
+    origin: input.origin,
+  });
+  return {
+    id,
+    threadId: thread.id,
+    status: thread.status,
+    version: target.version,
+    anchoredBy: target.anchoredBy,
+    anchor: thread.anchor,
+    comment: displayComment(thread.comments[0]!),
+  };
 }
 
 export async function pollReviewEvents(deps: Deps, id: string, owner: string, after: number, limit: number) {
@@ -82,6 +121,7 @@ export async function pollReviewEvents(deps: Deps, id: string, owner: string, af
       return { seq, type: event.type, at,
         ...(event.type === 'artifact.published' || event.type === 'artifact.updated' ? { version: event.version } : {}),
         ...('threadId' in event ? { threadId: event.threadId } : {}),
+        ...('via' in event && event.via ? { via: event.via } : {}),
       };
     }),
   };
