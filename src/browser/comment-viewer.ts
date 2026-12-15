@@ -365,7 +365,7 @@ export function mountCommentViewer(options: CommentViewerOptions) {
       const replyKey = `widget:${thread.id}`;
       const reply = element('form', '', 'wreply');
       const input = element('textarea'); input.maxLength = 4000; input.rows = 2; input.value = drafts.get(replyKey) ?? ''; input.disabled = busy;
-      input.setAttribute('aria-label', 'Reply to thread'); input.setAttribute('part', 'input');
+      input.setAttribute('aria-label', 'Reply to thread'); input.setAttribute('part', 'input'); input.dataset.thread = thread.id;
       const post = element('button', busy ? 'Posting…' : 'Reply', 'submit'); post.type = 'submit'; post.disabled = busy || !input.value.trim();
       input.addEventListener('input', () => { drafts.set(replyKey, input.value); post.disabled = busy || !input.value.trim(); });
       reply.addEventListener('submit', event => {
@@ -393,6 +393,8 @@ export function mountCommentViewer(options: CommentViewerOptions) {
     const head = element('div', '', 'wcard-head'); head.append(element('h3', title));
     const closeCard = button('', () => dismissWidget(), 'icon'); closeCard.setAttribute('aria-label', 'Close comments'); closeCard.append(icon('M6 6l12 12M18 6 6 18'));
     head.append(closeCard); card.append(head);
+    // A failed reply or status change must be visible where it was made, even with the panel closed.
+    if (error) { const failure = element('p', error, 'error'); failure.setAttribute('role', 'alert'); failure.setAttribute('part', 'widget-error'); card.append(failure); }
     for (const row of rows) card.append(widgetThread(row));
     card.append(button('Open in discussion', () => { dismissWidget(false); setOpen(true); }, 'wlink'));
     wrap.append(marker, card);
@@ -415,7 +417,8 @@ export function mountCommentViewer(options: CommentViewerOptions) {
     if (!widgetsOn || !alive) return;
     const focused = items.find(item => item.wrap.contains(shadow.activeElement));
     const focusKey = focused?.key, inCard = focused?.card.contains(shadow.activeElement) === true;
-    const typing = inCard && shadow.activeElement instanceof win.HTMLTextAreaElement;
+    const field = inCard && shadow.activeElement instanceof win.HTMLTextAreaElement ? shadow.activeElement : null;
+    const typing = field ? { thread: field.dataset.thread, start: field.selectionStart, end: field.selectionEnd } : null;
     layer.replaceChildren(); items = [];
     if (!shown || narrow() || loading) { layer.hidden = true; host.track([]); setHighlight(null); return; }
     const page: ThreadView[] = [], orphans: ThreadView[] = [], blocks = new Map<string, ThreadView[]>();
@@ -434,7 +437,12 @@ export function mountCommentViewer(options: CommentViewerOptions) {
     host.track(items.flatMap(item => item.anchorId ? [item.anchorId] : []));
     applyExpansion(); placeWidgets();
     const again = focusKey ? items.find(item => item.key === focusKey) : undefined;
-    if (again) (typing ? again.card.querySelector('textarea') : inCard ? again.card : again.marker)?.focus({ preventScroll: true });
+    if (again && typing) {
+      // Same thread, same caret: a refresh must not move what the reader is typing into another reply box.
+      const next = Array.from(again.card.querySelectorAll('textarea')).find(el => el.dataset.thread === typing.thread);
+      if (next && !next.disabled) { next.focus({ preventScroll: true }); try { next.setSelectionRange(typing.start ?? next.value.length, typing.end ?? next.value.length); } catch { /* not selectable */ } }
+      else again.card.focus({ preventScroll: true });
+    } else if (again) (inCard ? again.card : again.marker).focus({ preventScroll: true });
   }
   function setHighlight(id: string | null) { if (id !== highlightId) { highlightId = id; host.highlight(id); } }
   function applyExpansion() {

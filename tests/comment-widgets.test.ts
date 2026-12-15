@@ -175,7 +175,8 @@ async function widgetViewer(rows: ThreadView[], overrides: Partial<CommentViewer
   if (narrow) win.matchMedia = ((query: string) => ({ matches: /700/.test(query), media: query, addEventListener() {}, removeEventListener() {} })) as never;
   const sent: Record<string, unknown>[] = [], replies: [string, string][] = [], statuses: [string, string][] = [], states: CommentViewerState[] = [];
   frame.contentWindow!.postMessage = (message: Record<string, unknown>) => { sent.push(message); };
-  const client: CommentClient = { list: async () => rows, create: async () => {}, reply: async (id, body) => { replies.push([id, body]); }, setStatus: async (id, status) => { statuses.push([id, status]); } };
+  let failure = '';
+  const client: CommentClient = { list: async () => rows, create: async () => {}, reply: async (id, body) => { if (failure) { const message = failure; failure = ''; throw new Error(message); } replies.push([id, body]); }, setStatus: async (id, status) => { statuses.push([id, status]); } };
   const ui = mountCommentViewer({ frame, version: 3, client, canComment: true, canResolve: () => true, widgets: true, onChange: s => states.push(s), ...overrides });
   const shadow = ui.element.shadowRoot!;
   const session = () => sent.find(m => m.type === 'connect')!.session;
@@ -185,7 +186,7 @@ async function widgetViewer(rows: ThreadView[], overrides: Partial<CommentViewer
   const markers = () => Array.from(shadow.querySelectorAll<HTMLButtonElement>('button.marker'));
   const pos = (m: HTMLElement) => ({ left: parseInt(m.style.left, 10), top: parseInt(m.style.top, 10) });
   await wait(); send('anchors', { anchors: anchorsFor }); await wait();
-  return { dom, win, frame, ui, shadow, sent, send, rects, tracks, markers, pos, replies, statuses, states };
+  return { dom, win, frame, ui, shadow, sent, send, rects, tracks, markers, pos, replies, statuses, states, failNext: (message: string) => { failure = message; } };
 }
 
 test('without widgets nothing new is sent or drawn: default mounts keep their behaviour', async () => {
@@ -392,4 +393,30 @@ test('a navigating frame clears markers until the new document reports, and dest
   assert.ok(v.sent.filter(m => m.type === 'track').length >= 2, 'tracking is re-sent to the new document');
   v.ui.destroy(); assert.equal(v.win.document.querySelector('[data-artifactkit-comments]'), null);
   v.win.dispatchEvent(new v.win.Event('scroll')); v.dom.window.close();
+});
+
+test('a rebuild keeps focus and caret in the reply box being typed in, not the first one', async () => {
+  const v = await widgetViewer([thread(ids.a, 'one'), thread(ids.a, 'two')]);
+  v.rects({ [ids.a]: rect(10, 100) }); v.markers()[0]!.click();
+  const [first, second] = Array.from(v.shadow.querySelectorAll<HTMLTextAreaElement>('.wcard textarea'));
+  second!.focus(); second!.value = 'typing here'; second!.dispatchEvent(new v.win.Event('input')); second!.setSelectionRange(3, 6);
+  const threadId = second!.dataset.thread;
+  v.send('anchors', { anchors: [...anchorsFor, { id: 'li:zzz:1', kind: 'li', text: 'Late' }] }); await wait();
+  const active = v.shadow.activeElement as HTMLTextAreaElement;
+  assert.equal(active.tagName, 'TEXTAREA'); assert.equal(active.dataset.thread, threadId); assert.notEqual(active.dataset.thread, first!.dataset.thread);
+  assert.equal(active.value, 'typing here'); assert.deepEqual([active.selectionStart, active.selectionEnd], [3, 6]);
+  v.ui.destroy(); v.dom.window.close();
+});
+
+test('a failed reply or status change shows in the card, even with the panel closed', async () => {
+  const rows = [thread(ids.a, 'one')];
+  const v = await widgetViewer(rows);
+  v.rects({ [ids.a]: rect(10, 100) }); v.markers()[0]!.click();
+  const area = v.shadow.querySelector<HTMLTextAreaElement>('.wcard textarea')!;
+  area.value = 'will fail'; area.dispatchEvent(new v.win.Event('input'));
+  assert.equal(v.shadow.querySelector('aside')!.hidden, true);
+  v.failNext('Network down'); v.shadow.querySelector('.wcard form')!.dispatchEvent(new v.win.Event('submit', { cancelable: true })); await wait();
+  const alert = v.shadow.querySelector('.wcard [role=alert]')!;
+  assert.equal(alert.textContent, 'Network down'); assert.equal(v.shadow.querySelector<HTMLTextAreaElement>('.wcard textarea')!.value, 'will fail', 'the draft is kept');
+  v.ui.destroy(); v.dom.window.close();
 });
