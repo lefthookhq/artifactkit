@@ -184,15 +184,32 @@ Existing data is `full` with no `sha256`, and stays valid forever. There is no f
 - **Lazy re-encode.** A `compactArtifact(deps, id)` use case (and a CLI / maintenance tool that loops over artifacts with
   a rate limit) re-encodes old full versions oldest-first. It is **never lossy and never destructive until proven**:
 
+  0. **plan first.** Compaction does not convert versions one at a time. It plans the artifact's whole layout by
+     walking history oldest-first with the section 3 rules, treating existing deltas as fixed, and keeps a version
+     `full` (as a keyframe) whenever converting it would give it, or any version that already depends on it, a chain
+     longer than `maxChain`. Converting v2 when v3 to v17 are deltas on top of it would make a 16-delta chain, so v2
+     stays a keyframe. A version is converted only if the planner's resulting depth for every dependent is within
+     the bound, and the same check runs again at commit time;
   1. read version k (full) and k-1 (verified); compute `sha256(k)`;
   2. build the delta, apply it to k-1, compare to `sha256(k)`;
   3. `put` the delta at `${id}/${k}.d1`;
-  4. commit metadata (`encoding: 'delta'`, `base`, `sha256`, `storedBytes`) with the `expectVersion` guard, which fails
-     harmlessly if someone published meanwhile;
+  4. commit metadata (`encoding: 'delta'`, `base`, `sha256`, `storedBytes`) with the `expectVersion` guard **and the
+     layout guard below**, which fail harmlessly if someone published or re-encoded meanwhile;
   5. only then delete the old full key `${id}/${k}`.
 
   A crash between any two steps leaves either the old state or a fully valid new state plus an orphan blob that the
   next pass or the delete sweep removes.
+
+  **Layout guard.** Re-encoding changes how existing versions are stored without changing `version`, so `expectVersion`
+  cannot detect it, and a writer that loaded metadata before a compaction would otherwise persist its stale snapshot and
+  restore `encoding: 'full'` for a key that has been deleted. `ArtifactMeta` therefore carries a `layoutRev` counter,
+  incremented by every commit that changes any version's `encoding`, `base`, `sha256` or `storedBytes` (compaction,
+  expand, re-keyframe, retention). **Every metadata commit** (update, restore, share, unshare, and compaction itself)
+  passes `expectLayoutRev` alongside `expectVersion`; a mismatch is the existing conflict error, and the caller reloads
+  and retries. Adapters implement it in the same conditional write they already use for `expectVersion` (for Postgres,
+  one more predicate on the `UPDATE`); a store that cannot declares `keepsDeltas: false`, which is what keeps compaction
+  and deltas off it. A test interleaves an update that loaded metadata before compaction with a compaction that
+  commits first, and asserts the update retries and no stale `encoding` is ever persisted.
 
   **Readers in flight.** The new encoding is always committed (step 4) before the old key is deleted (step 5), so a
   reader that loaded metadata earlier can find the key its metadata names gone. `readVersionBody` therefore treats a
@@ -323,7 +340,8 @@ under 150 lines, M under 500, L over.
    `corrupt` handling, measurement of patch time and the defaults it implies. L.
 5. **Head cache.** `BodyCache` port, the in-process LRU, priming on write, optional host cache. M.
 6. **Compaction and retention.** `compactArtifact` (`delta` and `expand` modes), a maintenance command and `verify`, and
-   `pruneVersions` with re-keyframe-first. M.
+   `pruneVersions` with re-keyframe-first, and the whole-layout planner; `layoutRev` / `expectLayoutRev` in the memory and
+   Postgres stores. M.
 7. **Adapter conformance and docs.** The delta conformance suite for every adapter, the tools and docs updates
    (`docs/architecture.md`, `docs/native-stores.md`), the delete-sweep accounting. M.
 8. **Default on** in the next major. S.
@@ -335,7 +353,8 @@ under 150 lines, M under 500, L over.
   non-overlapping; the work cap degrades to `full`.
 - **Golden:** with `deps.deltas` unset, every tool result, stored key and metadata field equals today's, apart from the
   additive `sha256` / `storedBytes`.
-- **Chain and keyframes:** each of the five keyframe rules, exercised alone; chain never exceeds `maxChain`; a large
+- **Chain and keyframes:** each of the five keyframe rules, exercised alone; chain never exceeds `maxChain`, including
+  after compaction of a legacy history (the v1/v2 full then v3 to v17 delta case keeps v2 as a keyframe); a large
   rewrite resets it.
 - **Corruption injection:** flip a byte in a delta, truncate one, delete a base, swap two blobs: each yields `corrupt` or
   `not_found_version`, never a wrong page, and neighbouring segments still read.
