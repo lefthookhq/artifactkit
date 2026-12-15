@@ -99,12 +99,12 @@ interface ArtifactPolicy {
    */
   scope?(input: { readonly principal: Principal; readonly mine?: boolean }):
     | { readonly kind: 'owner'; readonly owner: string }
-    | { readonly kind: 'visible'; readonly owner: string };
+    | { readonly kind: 'visible'; readonly owner: string; readonly org?: string };   // org: the caller's own, from `principal.org`
 }
 
 interface ArtifactStore {
   // existing members unchanged
-  listVisible?(options: { readonly owner: string; readonly limit: number }): Promise<{ readonly items: ArtifactMeta[]; readonly total: number }>;
+  listVisible?(options: { readonly owner: string; readonly org?: string; readonly limit: number }): Promise<{ readonly items: ArtifactMeta[]; readonly total: number }>;
 }
 ```
 
@@ -134,8 +134,9 @@ Built-ins exported from `@artifactkitdev/core/mcp`:
 
 - `ownerOnlyPolicy` (the default).
 - `visibilityPolicy({ isTeamMember })`: reads `meta.visibility` (below). `private`: owner only for every action.
-  `team`: `read` and `comment` for `isTeamMember(principal)`, `write` and `manage` still owner only. `scope` is
-  `{kind:'visible'}`: the caller's own artifacts plus every `team` artifact (one store query, `listVisible`, below),
+  `team`: `read` and `comment` for `isTeamMember(principal, meta)` (and, when `meta.ownerOrg` is set, only for a principal whose `org` equals it), `write` and `manage` still owner only. `scope` is
+  `{kind:'visible', owner, org}`: the caller's own artifacts plus every `team` artifact **of the caller's organisation**
+  (one store query, `listVisible`, below; `team` never crosses organisations, in listing, search or `total`),
   never "everything".
 - ADR 0013 adds `agentKeyPolicy`, and `accessSettingsPolicy(deps)`, built on `createCapabilityService(deps).context(...)` and `levelFor`
   (ADR 0006), for guests.
@@ -149,7 +150,7 @@ interface ArtifactMeta { readonly visibility?: Visibility }          // absent r
 interface StoreCapabilities { readonly keepsVisibility?: boolean }   // a store that cannot keep it refuses 'team', like keepsRuntimeDeclaration
 interface ArtifactStore {
   /** Owner's own plus every `team` artifact, newest change first. */
-  listVisible?(options: { readonly owner: string; readonly limit: number }): Promise<{ readonly items: ArtifactMeta[]; readonly total: number }>;
+  listVisible?(options: { readonly owner: string; readonly org?: string; readonly limit: number }): Promise<{ readonly items: ArtifactMeta[]; readonly total: number }>;
 }
 ```
 
@@ -157,7 +158,7 @@ The owner changes it with `artifact_visibility` (a `manage` tool: `{ id, visibil
 `artifact.visibility_changed` event) and it is shown in `view()`. New artifacts are `private` unless the host sets a
 default (`options.defaultVisibility`, default `'private'`). Absent means private, so nothing existing becomes readable by
 an upgrade. A host with existing artifacts sets `team` on them **explicitly**, as part of its own data migration, not by a policy
-default. `isTeamMember` is the host's function (for example: any principal its auth layer admitted; `Principal.org` may
+default. `isTeamMember` is the host's function, and receives the artifact so it can apply its own team boundary (for example: any principal its auth layer admitted; `Principal.org` may
 refine it for multi-org hosts).
 
 **Capability redaction.** `view()` takes the viewer's allowed actions and includes `shareUrl` only when `manage` is

@@ -137,6 +137,7 @@ interface AgentKeyRecord {
   readonly holder: string;                // 'guest:<email>' or a directory id
   readonly holderName: string;            // appears in bylines
   readonly via: 'grant' | 'link' | 'owner';
+  readonly credentialCeiling: AccessRole;  // set at mint from the identity tier (section a): 'commenter' for an invite-token holder, the grant's role after a fresh code; never raised later
   readonly linkFingerprint: string | null;// digest of the share token when via === 'link'
   readonly ownerGrant: { role: AccessRole; agent: AgentAccess } | null; // only for via 'owner': a snapshot, since no grant exists
   readonly label: string;                 // "Priya's Claude Code": attested by the human at mint, not by the model
@@ -161,6 +162,7 @@ Both credentials resolve to one principal shape and one policy:
 interface GuestPrincipal extends Principal {
   readonly kind: 'guest';
   readonly holder: string;
+  readonly tier: 'invited' | 'verified';   // section (a); feeds the same ceiling as `credentialCeiling`
   readonly via: 'oauth' | 'key';
   readonly artifactId?: string;     // keys only
   readonly keyId?: string;          // keys only
@@ -170,12 +172,17 @@ interface GuestPrincipal extends Principal {
 **Effective authority, computed on every call** for artifact A:
 
 ```
-role     = min( agentMaxRole(A), roleOf(holder, A) )          // roleOf is levelFor on the live grant/link; none if absent
+role     = min( agentMaxRole(A), roleOf(holder, A), key.credentialCeiling )          // roleOf is levelFor on the live grant/link; none if absent
 allowed  = grant.agent.allow                                  // live; (link: settings.linkAgent.allow, and the key's link fingerprint still current)
 direct   = allowed && grant.agent.edits && role === 'editor' && !grant.agent.approval
 propose  = allowed && grant.agent.edits && role === 'editor' &&  grant.agent.approval
 none     if key revoked | expired | A deleted | (key.artifactId !== A)
 ```
+
+`credentialCeiling` is why a forwarded editor invitation cannot produce a key that edits: a key minted from an invite
+token alone is capped at `commenter` for its whole life, and raising it needs a new mint after a fresh code. OAuth
+guests have no such field because the host's login already proved the address by code (section a), and an OAuth
+principal from an invite-token-only login is treated as `commenter`-capped by the same rule (`GuestPrincipal.tier`).
 
 So removing a grant, flipping `allow` off, lowering `agentMaxRole`, or rotating the link takes effect at the next call for
 **both** credentials, with no sweep and no token list to walk. For OAuth, ending access at the token level is the host's
