@@ -5,6 +5,7 @@ import { createCommentHost } from './comment-host.ts';
 import type { AnchorRect, CommentAnchor } from './comment-protocol.ts';
 import { CommentRequestError, type CommentClient } from './comment-client.ts';
 import { COMMENT_VIEWER_CSS } from './comment-styles.ts';
+import { mountViewerControls, type ViewerControlActions } from './viewer-controls.ts';
 
 export const COMMENT_EXPERIENCES = {
   document: { title: 'Discussion', selection: true },
@@ -25,6 +26,8 @@ export interface CommentViewerOptions {
   /** Host nonce for strict style CSPs. Or set styles:false and supply your own shadow stylesheet. */
   styleNonce?: string;
   styles?: boolean;
+  /** Host-owned actions added to the floating viewer menu. The comments action is managed here. */
+  viewerActions?: Omit<ViewerControlActions, 'comments'>;
 }
 /** Imperative, framework-independent chrome. Call destroy before replacing the artifact/version. */
 export function mountCommentViewer(options: CommentViewerOptions) {
@@ -57,10 +60,12 @@ export function mountCommentViewer(options: CommentViewerOptions) {
   const wasInert = options.frame.inert;
   const mobile = win.matchMedia?.('(max-width: 600px)');
   const key = () => replyId ? `reply:${replyId}` : target?.id ?? 'document';
+  const badge = element('span', '', 'badge');
   const trigger = button('', () => { if (picking) cancelSelection(); else setOpen(!opened); }, 'trigger icon');
   trigger.setAttribute('part', 'trigger'); trigger.setAttribute('aria-label', 'Comments'); trigger.setAttribute('aria-expanded', 'false');
-  trigger.append(icon('M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l-3 2V11.5A8.5 8.5 0 0 1 9.5 3h3a8.5 8.5 0 0 1 8.5 8.5Z'));
-  const badge = element('span', '', 'badge'); trigger.append(badge);
+  trigger.append(icon('M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l-3 2V11.5A8.5 8.5 0 0 1 9.5 3h3a8.5 8.5 0 0 1 8.5 8.5Z'), badge);
+  const usePill = options.viewerActions !== undefined;
+  let controls: ReturnType<typeof mountViewerControls> | undefined;
   const panel = element('aside', '', 'panel'); panel.hidden = true; panel.setAttribute('part', 'panel'); panel.setAttribute('aria-label', options.title ?? preset.title);
   const header = element('div', '', 'header'); const title = element('h2', options.title ?? preset.title);
   const close = button('', () => setOpen(false), 'icon'); close.setAttribute('aria-label', 'Close comments'); close.append(icon('M6 6l12 12M18 6 6 18'));
@@ -106,8 +111,17 @@ export function mountCommentViewer(options: CommentViewerOptions) {
   inlineRow.append(inlineCancel, inlinePost);
   const inlineError = element('p', '', 'error'); inlineError.hidden = true;
   inline.append(inlineTarget, inlineInput, inlineError, inlineRow);
-    panel.append(header, tools, filterLabel, errorBox, stream, form, shortcuts, readOnly);
-  shadow.append(trigger, panel, inline, live); (options.container ?? doc.body).append(root);
+  panel.append(header, tools, filterLabel, errorBox, stream, form, shortcuts, readOnly);
+  shadow.append(panel, inline, live);
+  if (usePill) {
+    controls = mountViewerControls({
+      container: shadow, label: 'View',
+      ...(options.styleNonce !== undefined ? { styleNonce: options.styleNonce } : {}),
+      ...(options.styles !== undefined ? { styles: options.styles } : {}),
+      actions: { comments: { label: 'Comments', onClick: () => { if (picking) cancelSelection(); else setOpen(true); } }, ...options.viewerActions },
+    });
+  } else shadow.append(trigger);
+  (options.container ?? doc.body).append(root);
   const host = createCommentHost({
     frame: () => options.frame.contentWindow,
     onAnchors(next) {
@@ -117,12 +131,14 @@ export function mountCommentViewer(options: CommentViewerOptions) {
     },
     onSelect(anchor, rect) {
       saveDraft(); target = anchor; targetRect = rect ?? null; replyId = null; picking = false;
-      trigger.setAttribute('aria-pressed', 'false'); renderThreads();
+      if (controls) { controls.setLauncherAction(undefined); controls.setLabel('View'); }
+      else { trigger.setAttribute('aria-pressed', 'false'); trigger.setAttribute('aria-label', 'Comments'); }
+      renderThreads();
       live.textContent = `Selected ${anchor.kind}: ${anchor.text}`;
       if (targetRect && canComment) openInline(anchor, targetRect);
       else { setOpen(true); renderComposer(); textarea.focus(); }
     },
-    onCancel() { picking = false; trigger.setAttribute('aria-pressed', 'false'); setOpen(true); renderThreads(); pick.focus(); },
+    onCancel() { picking = false; if (controls) { controls.setLauncherAction(undefined); controls.setLabel('View'); } else { trigger.setAttribute('aria-pressed', 'false'); trigger.setAttribute('aria-label', 'Comments'); } setOpen(true); renderThreads(); pick.focus(); },
   });
   function saveDraft() { drafts.set(key(), textarea.value); }
   function renderComposer() {
@@ -141,9 +157,12 @@ export function mountCommentViewer(options: CommentViewerOptions) {
   }
   function setOpen(value: boolean) {
     if (!alive) return;
-    opened = value; panel.hidden = !value; trigger.hidden = value; trigger.setAttribute('aria-expanded', String(value));
+    opened = value; panel.hidden = !value;
+    if (controls) controls.setVisible(!value);
+    else { trigger.hidden = value; trigger.setAttribute('aria-expanded', String(value)); }
     syncModal();
     if (value) { close.focus(); if (loading) void refresh(); }
+    else if (controls) controls.focus();
     else trigger.focus();
   }
   function syncModal() {
@@ -152,10 +171,13 @@ export function mountCommentViewer(options: CommentViewerOptions) {
     if (modal) panel.setAttribute('aria-modal', 'true'); else panel.removeAttribute('aria-modal');
     options.frame.inert = wasInert || modal;
   }
-  function cancelSelection() { host.setMode(false); picking = false; trigger.setAttribute('aria-pressed', 'false'); setOpen(true); renderThreads(); }
+  function cancelSelection() { host.setMode(false); picking = false; if (controls) { controls.setLauncherAction(undefined); controls.setLabel('View'); } else { trigger.setAttribute('aria-pressed', 'false'); trigger.setAttribute('aria-label', 'Comments'); } setOpen(true); renderThreads(); }
   function startSelection() {
     if (!canComment || !(options.selection ?? preset.selection) || busy || anchors.length === 0) return;
-    saveDraft(); picking = true; setOpen(false); trigger.setAttribute('aria-pressed', 'true'); trigger.setAttribute('aria-label', 'Cancel element selection'); host.setMode(true);
+    saveDraft(); picking = true; setOpen(false);
+    if (controls) { controls.setLabel('Cancel selection'); controls.setLauncherAction(cancelSelection); }
+    else { trigger.setAttribute('aria-pressed', 'true'); trigger.setAttribute('aria-label', 'Cancel element selection'); }
+    host.setMode(true);
     live.textContent = 'Select an element inside the artifact. Escape cancels.';
   }
   function placeInline(rect: AnchorRect) {
@@ -238,7 +260,8 @@ export function mountCommentViewer(options: CommentViewerOptions) {
     dismissOrigin();
     stream.replaceChildren(); errorBox.textContent = error; errorBox.hidden = !error;
     badge.textContent = threads.filter(t => t.thread.status === 'open').length.toString();
-    trigger.setAttribute('aria-label', picking ? 'Cancel element selection' : `Comments (${badge.textContent} open)`);
+    if (controls) controls.setActionLabel('comments', `Comments${badge.textContent ? ` (${badge.textContent})` : ''}`);
+    else trigger.setAttribute('aria-label', picking ? 'Cancel element selection' : `Comments (${badge.textContent} open)`);
     const shown = threads.filter(row => filter.value === 'all' || row.thread.status === filter.value);
     if (loading) stream.append(element('p', 'Loading comments…', 'hint'));
     else if (!shown.length) stream.append(element('p', 'No threads here yet.', 'hint'));
@@ -361,6 +384,6 @@ export function mountCommentViewer(options: CommentViewerOptions) {
     commentInline(anchor: CommentAnchor, rect: AnchorRect) { openInline(anchor, rect); },
     hasDraft: () => [...drafts.values()].some(value => value.trim().length > 0),
     setPermissions(value: boolean) { canComment = value; if (!value && picking) cancelSelection(); renderComposer(); renderThreads(); },
-    destroy() { if (!alive) return; saveDraft(); host.destroy(); unsubscribe?.(); alive = false; generation++; win.removeEventListener('message', host.onMessage); doc.removeEventListener('keydown', onShortcut as EventListener, true); doc.removeEventListener('pointerdown', onPress, true); doc.removeEventListener('keydown', onEscape); options.frame.removeEventListener('load', onLoad); mobile?.removeEventListener('change', syncModal); options.frame.inert = wasInert; root.remove(); },
+    destroy() { if (!alive) return; saveDraft(); host.destroy(); unsubscribe?.(); alive = false; generation++; win.removeEventListener('message', host.onMessage); doc.removeEventListener('keydown', onShortcut as EventListener, true); doc.removeEventListener('pointerdown', onPress, true); doc.removeEventListener('keydown', onEscape); options.frame.removeEventListener('load', onLoad); mobile?.removeEventListener('change', syncModal); controls?.destroy(); options.frame.inert = wasInert; root.remove(); },
   };
 }

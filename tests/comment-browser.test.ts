@@ -4,7 +4,7 @@ import { JSDOM } from 'jsdom';
 import { COMMENT_PICKER_SCRIPT, withCommentPicker } from '../src/browser/comment-picker.ts';
 import { isPickerMessage } from '../src/browser/comment-protocol.ts';
 import { createCommentHost } from '../src/browser/comment-host.ts';
-import { mountCommentViewer } from '../src/browser/comment-viewer.ts';
+import { mountCommentViewer, type CommentViewerOptions } from '../src/browser/comment-viewer.ts';
 import { createCommentClient, type CommentClient, type NewComment } from '../src/browser/comment-client.ts';
 import type { CommentAnchor } from '../src/browser/comment-protocol.ts';
 import type { ThreadView } from '../src/application/comments.ts';
@@ -56,13 +56,13 @@ test('picker injects once without changing stored input, ignores forged parent, 
   dom.window.close();
 });
 
-function viewer(clientOverrides: Partial<CommentClient> = {}, canComment = true) {
+function viewer(clientOverrides: Partial<CommentClient> = {}, canComment = true, viewerActions?: CommentViewerOptions['viewerActions']) {
   const dom = new JSDOM('<!doctype html><iframe title="Artifact"></iframe>', { url: 'https://host.example', pretendToBeVisual: true });
   const frame = dom.window.document.querySelector('iframe')!;
   const sent: Record<string, unknown>[] = [], created: NewComment[] = [];
   frame.contentWindow!.postMessage = (message: Record<string, unknown>) => { sent.push(message); };
   const client: CommentClient = { list: async () => [], create: async input => { created.push(input); }, reply: async () => {}, setStatus: async () => {}, ...clientOverrides };
-  const ui = mountCommentViewer({ frame, version: 3, client, canComment });
+  const ui = mountCommentViewer({ frame, version: 3, client, canComment, ...(viewerActions ? { viewerActions } : {}) });
   const shadow = ui.element.shadowRoot!;
   const send = (type: string, extra = {}) => dom.window.dispatchEvent(new dom.window.MessageEvent('message', { source: frame.contentWindow!, data: { ...wire(type, extra), session: sent[0]!.session } }));
   return { dom, frame, created, ui, shadow, send };
@@ -123,6 +123,22 @@ function threadWith(comments: { authorName: string; body: string; origin?: unkno
     },
   };
 }
+
+test('legacy comment trigger stays a one-click icon until viewer actions opt into the pill', async () => {
+  const legacy = viewer({ list: async () => [threadWith([{ authorName: 'A', body: 'note' }])] }); await tick();
+  const trigger = legacy.shadow.querySelector<HTMLButtonElement>('button[part="trigger"]')!;
+  assert.ok(trigger, 'legacy launcher remains a part=trigger button');
+  assert.equal(trigger.querySelector('.badge')?.textContent, '1');
+  trigger.click(); assert.equal(legacy.shadow.querySelector('aside')!.hidden, false, 'one click opens comments');
+  legacy.ui.destroy(); legacy.dom.window.close();
+
+  const actions = viewer({}, true, { share: { onClick() {} } }); await tick();
+  assert.equal(actions.shadow.querySelector('button[part="trigger"]'), null, 'the pill is opt-in');
+  const controls = actions.shadow.querySelector('[data-artifactkit-viewer-controls]')!;
+  assert.ok(controls);
+  assert.deepEqual(Array.from(controls.shadowRoot!.querySelectorAll('[data-action]'), el => el.textContent), ['Comments (0)', 'Share']);
+  actions.ui.destroy(); actions.dom.window.close();
+});
 
 async function openViewer(comments: Parameters<typeof threadWith>[0]) {
   const f = viewer({ list: async () => [threadWith(comments)] });

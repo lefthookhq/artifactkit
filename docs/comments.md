@@ -205,3 +205,33 @@ Comments without an origin render exactly as before.
 
 The card uses the same `--ak-comment-*` properties as the rest of the chrome. Two more open-shadow-root parts are
 exposed for styling: `agent-badge` and `origin-card`.
+
+## Optional viewer controls and version history
+
+Leave `viewerActions` unset on `mountCommentViewer` to keep the one-click comment button. Supply a map of authorized actions to group them with Comments in a floating pill that opens as a bottom bar on phones. The host owns all requests and permissions.
+
+For a viewer without comments, mount the same controls directly.
+
+```ts
+import { mountViewerControls, mountVersionShelf } from '@artifactkitdev/core/browser/viewer';
+
+const shelf = mountVersionShelf({
+  frame, // current document element or iframe
+  currentVersion: 3,
+  trigger: false,
+  versions: [
+    { id: 'draft', version: 2, createdAt: '2026-10-19T16:00:00Z', summary: 'Revised agenda' },
+    { id: 'draft', version: 1, createdAt: '2026-10-18T09:00:00Z' },
+  ],
+  onSelect: entry => inspectVersion(entry.version),
+});
+const controls = mountViewerControls({ actions: {
+  history: { onClick: () => shelf.open() },
+  close: { onClick: () => closeReader() },
+} });
+// On teardown call controls.destroy() and shelf.destroy().
+```
+
+Selection is for inspection. Require a separate confirmation and check the current version before restoring. Only set `author.confirmed` using a verified host identity. A self-declared agent name is insufficient. The shelf uses schematic miniatures from optional `miniature.accent` and `miniature.blocks` values. It never executes historical HTML or fetches thumbnails.
+
+For strict style policies, both standalone controls accept a trusted `styleHref` or `styleNonce`. The module exports `VIEWER_CONTROLS_CSS` and `VERSION_SHELF_CSS`. Escape dismisses the active surface. Both components respect reduced motion.
