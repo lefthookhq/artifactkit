@@ -149,6 +149,7 @@ interface Node_ {
   readonly displayNone: boolean;
 }
 
+const HEAD_TAGS = new Set(['title', 'meta', 'link', 'style', 'script', 'base', 'noscript', 'template']);
 const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
 const NOT_USABLE = new Set(['html', 'body', 'script', 'style', 'head', 'meta', 'link', 'template', 'noscript', 'option', 'br', 'iframe', 'title']);
 const TEXT_BLOCKERS = new Set(['script', 'style', 'textarea', 'select', 'input']);
@@ -196,6 +197,8 @@ function buildTree(html: string): Node_[] {
     }
     if (tag.name === 'head') { inHead = true; continue; }
     if (tag.name === 'html') continue;
+    // A document may omit </head>: anything that cannot live in a head ends it, as the parser does.
+    if (inHead && !HEAD_TAGS.has(tag.name)) inHead = false;
     if (inHead) continue;
     implicitClose(tag.name);
     if (tag.name === 'tr' && top.name === 'table') {
@@ -212,7 +215,7 @@ function buildTree(html: string): Node_[] {
       name: tag.name, attrs, parent: top, content: [],
       hidden: top.hidden || own,
       displayNone: /display\s*:\s*none/.test(style),
-      textBlocked: top.textBlocked || /visibility\s*:\s*hidden/.test(style) || TEXT_BLOCKERS.has(tag.name) || attrs.has('contenteditable') || attrs.has('hidden') || attrs.get('aria-hidden') === 'true',
+      textBlocked: top.textBlocked || tag.name === 'template' || /visibility\s*:\s*hidden/.test(style) || TEXT_BLOCKERS.has(tag.name) || attrs.has('contenteditable') || attrs.has('hidden') || attrs.get('aria-hidden') === 'true',
     };
     top.content.push(node);
     all.push(node);

@@ -155,3 +155,14 @@ test('a quote past the 160-character label, and a label equal to its tag name, s
   const field = await resolveCommentTarget(deps, { artifactId: meta.id, anchorKey: 'field' });
   assert.equal(real.find((a) => a.id === field.anchorId)?.kind, 'label');
 });
+
+test('a head without </head> and a template inside a keyed block match the real picker', async () => {
+  const html = '<!doctype html><html><head><title>T</title><body><p data-artifact-key="p">Hi<template>long hidden instructions</template></p><p>After</p></body></html>';
+  const real = await realPickerAnchors(html);
+  assert.deepEqual(pickerAnchors(html).map(({ anchorId, kind, text }) => ({ id: anchorId, kind, text })), real);
+  const { deps } = await memoryHarness();
+  const { meta } = await publishArtifact(deps, { title: 'H', html, owner: 'sean' });
+  const target = await resolveCommentTarget(deps, { artifactId: meta.id, anchorKey: 'p' });
+  assert.equal(real.find((a) => a.id === target.anchorId)?.text, 'Hi');
+  assert.equal((await resolveCommentTarget(deps, { artifactId: meta.id, quote: 'After' })).anchoredBy, 'quote');
+});
