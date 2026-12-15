@@ -21,6 +21,7 @@ import { createStateService } from '../application/state.ts';
 import { searchVersions, validateQuery, validateLimit, validateArtifactId, REGEX_UNSUPPORTED, SEARCH_BOUNDS } from '../application/search.ts';
 import { mintUploadTicket } from '../application/upload.ts';
 import { withDefaultActivity } from '../application/events.ts';
+import { resolveSharePasswordHashers } from '../application/share-password.ts';
 import { createCapabilityService } from '../application/capabilities/service.ts';
 import { dbActorOf } from '../application/capabilities/db.ts';
 import { isLevel } from '../domain/level/level.ts';
@@ -532,6 +533,7 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
   const only = checkedNames('only', options.only);
   const except = checkedNames('except', options.except);
   const deps = withDefaultActivity(input);
+  resolveSharePasswordHashers(deps); // a malformed hasher configuration fails here, not on the first share
   const base = (options.baseUrl ?? '').replace(/\/$/, '');
   const link = (path: string) => (base ? `${base}${path}` : path);
 

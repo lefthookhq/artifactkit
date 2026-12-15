@@ -74,30 +74,127 @@ async function derive(password: string, salt: Uint8Array, iterations: number): P
   return new Uint8Array(bits);
 }
 
-/** `pbkdf2-sha256$<iterations>$<salt>$<key>`, all base64url apart from the round count. */
-export async function hashSharePassword(password: string): Promise<string> {
-  const salt = new Uint8Array(SALT_BYTES);
-  globalThis.crypto.getRandomValues(salt);
-  const key = await derive(password, salt, PBKDF2_ITERATIONS);
-  return `${PREFIX}${PBKDF2_ITERATIONS}$${toBase64Url(salt)}$${toBase64Url(key)}`;
+/**
+ * A password hash format. A host whose stored hashes use another algorithm supplies one of these;
+ * the stored value names its own format by `prefix`, so several can verify side by side.
+ *
+ * Contract: `hash` returns a string that starts with `prefix`; `verify` is constant-time in the
+ * secret, returns `false` (never throws) for a stored value it cannot parse, and never logs either
+ * argument. `needsRehash` is advisory and only consulted after a successful verify.
+ */
+export interface SharePasswordHasher {
+  /** What this hasher writes and recognises at the start of a stored value, e.g. `argon2id$`. */
+  readonly prefix: string;
+  hash(password: string): Promise<string>;
+  verify(password: string, stored: string): Promise<boolean>;
+  /** Optional: true when this stored value should be rewritten with the current hasher. */
+  needsRehash?(stored: string): boolean;
 }
 
-/** Constant-time comparison; `false` for anything that is not a hash this module wrote. */
-export async function verifySharePassword(password: string, stored: string): Promise<boolean> {
-  if (!stored.startsWith(PREFIX)) return false;
-  const [iterationsText, saltText, keyText] = stored.slice(PREFIX.length).split('$');
-  if (!iterationsText || !saltText || !keyText) return false;
-  const iterations = Number(iterationsText);
-  // A stored round count is untrusted input, and a huge one is a way to burn a request: bound it.
-  if (!Number.isInteger(iterations) || iterations < 1 || iterations > 2_000_000) return false;
+/** Constant-time comparison of two byte strings; a length difference is the only early exit. */
+export function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) diff |= a[i]! ^ b[i]!;
+  return diff === 0;
+}
+
+/** The built-in format: `pbkdf2-sha256$<iterations>$<salt>$<key>`, all base64url apart from the round count. */
+export const pbkdf2Hasher: SharePasswordHasher = {
+  prefix: PREFIX,
+  async hash(password) {
+    const salt = new Uint8Array(SALT_BYTES);
+    globalThis.crypto.getRandomValues(salt);
+    const key = await derive(password, salt, PBKDF2_ITERATIONS);
+    return `${PREFIX}${PBKDF2_ITERATIONS}$${toBase64Url(salt)}$${toBase64Url(key)}`;
+  },
+  async verify(password, stored) {
+    if (!stored.startsWith(PREFIX)) return false;
+    const [iterationsText, saltText, keyText] = stored.slice(PREFIX.length).split('$');
+    if (!iterationsText || !saltText || !keyText) return false;
+    const iterations = Number(iterationsText);
+    // A stored round count is untrusted input, and a huge one is a way to burn a request: bound it.
+    if (!Number.isInteger(iterations) || iterations < 1 || iterations > 2_000_000) return false;
+    try {
+      const expected = fromBase64Url(keyText);
+      if (expected.length !== KEY_BYTES) return false;
+      const actual = await derive(password, fromBase64Url(saltText), iterations);
+      return constantTimeEqual(actual, expected);
+    } catch {
+      return false;
+    }
+  },
+};
+
+/** What a host may configure; both optional, so a bare `Deps` is the built-in PBKDF2 alone. */
+export interface SharePasswordConfig {
+  /** Writes every new hash. Default: `pbkdf2Hasher`. */
+  readonly passwordHasher?: SharePasswordHasher | undefined;
+  /** Extra formats that may verify (the built-in PBKDF2 and `passwordHasher` always can). */
+  readonly passwordHashers?: readonly SharePasswordHasher[] | undefined;
+}
+
+interface Resolved {
+  readonly current: SharePasswordHasher;
+  readonly accepted: readonly SharePasswordHasher[];
+}
+
+/**
+ * Validate and order the configured hashers: current first, then the accepted ones, then the built-in.
+ * Throws on a malformed configuration (empty prefix, two hashers sharing a prefix) so a host finds out
+ * at construction, not on the first visitor.
+ */
+export function resolveSharePasswordHashers(config: SharePasswordConfig = {}): Resolved {
+  const current = config.passwordHasher ?? pbkdf2Hasher;
+  const all = [current, ...(config.passwordHashers ?? []), pbkdf2Hasher];
+  const seen = new Map<string, SharePasswordHasher>();
+  for (const hasher of all) {
+    if (typeof hasher?.prefix !== 'string' || hasher.prefix.length === 0) throw new TypeError('A share password hasher needs a non-empty prefix');
+    const earlier = seen.get(hasher.prefix);
+    if (earlier && earlier !== hasher) throw new TypeError(`Two share password hashers claim the prefix ${JSON.stringify(hasher.prefix)}`);
+    seen.set(hasher.prefix, hasher);
+  }
+  // Longest prefix first, so a prefix that happens to start another still picks the more specific one.
+  const accepted = [...seen.values()].sort((x, y) => y.prefix.length - x.prefix.length);
+  return { current, accepted };
+}
+
+/** Hash with the current hasher. The result must carry its prefix, or it could never verify again. */
+export async function hashSharePassword(password: string, config?: SharePasswordConfig): Promise<string> {
+  const { current } = resolveSharePasswordHashers(config);
+  const stored = await current.hash(password);
+  if (typeof stored !== 'string' || !stored.startsWith(current.prefix)) {
+    throw new TypeError('A share password hasher must return a value that starts with its prefix');
+  }
+  return stored;
+}
+
+function hasherFor(stored: string, config?: SharePasswordConfig): SharePasswordHasher | null {
+  return resolveSharePasswordHashers(config).accepted.find((h) => stored.startsWith(h.prefix)) ?? null;
+}
+
+/**
+ * Verify against whichever configured format the stored value names. A value with an unknown prefix
+ * fails closed, and so does a hasher that throws or answers anything but exactly `true`.
+ */
+export async function verifySharePassword(password: string, stored: string, config?: SharePasswordConfig): Promise<boolean> {
+  const hasher = hasherFor(stored, config);
+  if (!hasher) return false;
   try {
-    const expected = fromBase64Url(keyText);
-    if (expected.length !== KEY_BYTES) return false;
-    const actual = await derive(password, fromBase64Url(saltText), iterations);
-    if (actual.length !== expected.length) return false;
-    let diff = 0;
-    for (let i = 0; i < expected.length; i += 1) diff |= expected[i]! ^ actual[i]!;
-    return diff === 0;
+    return (await hasher.verify(password, stored)) === true;
+  } catch {
+    return false;
+  }
+}
+
+/** True when a successful verify of `stored` should be followed by a rewrite with the current hasher. */
+export function shareHashIsStale(stored: string, config?: SharePasswordConfig): boolean {
+  const { current } = resolveSharePasswordHashers(config);
+  const hasher = hasherFor(stored, config);
+  if (!hasher) return false;
+  try {
+    const answer = hasher.needsRehash?.(stored);
+    return answer === undefined ? hasher !== current : answer === true;
   } catch {
     return false;
   }
@@ -123,10 +220,7 @@ export async function verifyUnlockProof(stored: string, token: string, proof: st
   if (!Number.isSafeInteger(exp) || exp <= nowSeconds) return false;
   try {
     const expected = await proofMac(stored, token, exp);
-    if (expected.length !== mac.length) return false;
-    let diff = 0;
-    for (let i = 0; i < expected.length; i += 1) diff |= expected.charCodeAt(i) ^ mac.charCodeAt(i);
-    return diff === 0;
+    return constantTimeEqual(encoder.encode(expected), encoder.encode(mac));
   } catch {
     return false;
   }
@@ -136,7 +230,7 @@ export type PasswordVerdict =
   | { readonly ok: true; readonly value: string }
   | { readonly ok: false; readonly message: string };
 
-/** A passphrase a caller may set: 8–128 characters, no control characters. */
+/** A passphrase a caller may set: 4–128 characters, no control characters. */
 export function checkSharePassword(input: unknown): PasswordVerdict {
   if (typeof input !== 'string') return { ok: false, message: 'password must be a string' };
   const value = input.normalize('NFKC');
@@ -166,4 +260,36 @@ export async function resolveShareGate(deps: Deps, token: string): Promise<Share
   if (!meta || meta.shareToken !== token) return null;
   const passphrase = meta.sharePasswordHash;
   return passphrase ? { artifactId: id, title: meta.title, passphrase } : null;
+}
+
+/**
+ * What a host hears when a visitor's passphrase verified against a stale format. The kit never writes
+ * it: a serving path may be read-only. A host that wants rehash-on-verify installs
+ * `Deps.onSharePasswordStale` and does its own write (for example `protectShare` through its own use case).
+ */
+export interface SharePasswordStale {
+  readonly artifactId: ArtifactId;
+  /** The stored value that verified, so a host can write conditionally (compare-and-set). */
+  readonly previous: string;
+  /** The same passphrase hashed by the current hasher. */
+  readonly replacement: string;
+}
+
+/**
+ * The visitor-facing check: verify, and when it passes against a stale hash tell the host (if it opted
+ * in). The callback is best-effort and never changes the answer.
+ */
+export async function verifyShareGatePassword(deps: Deps, target: ShareGateTarget, password: string): Promise<boolean> {
+  if (!(await verifySharePassword(password, target.passphrase, deps))) return false;
+  // The hook runs on every good verify (a host may count stale hashes); only a callback writes anything.
+  const stale = shareHashIsStale(target.passphrase, deps);
+  const notify = deps.onSharePasswordStale;
+  if (notify && stale) {
+    try {
+      await notify({ artifactId: target.artifactId, previous: target.passphrase, replacement: await hashSharePassword(password, deps) });
+    } catch {
+      /* A failed rewrite must not lock out a reader who typed the right passphrase. */
+    }
+  }
+  return true;
 }

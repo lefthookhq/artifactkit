@@ -14,8 +14,9 @@ import { GATE_COOKIE, PASS_TTL_SECONDS, captureLead, inspectEmail, mintPass, rea
 import {
   UNLOCK_TTL_SECONDS,
   mintUnlockProof,
+  resolveSharePasswordHashers,
   resolveShareGate,
-  verifySharePassword,
+  verifyShareGatePassword,
   verifyUnlockProof,
   type ShareGateTarget,
 } from '../application/share-password.ts';
@@ -114,6 +115,7 @@ const MAX_FORM_BYTES = 4096;
 export function createArtifactHandler(options: HandlerOptions): (request: Request) => Promise<Response> {
   const nowSeconds = options.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
   const gate = options.gate;
+  resolveSharePasswordHashers(options.deps); // fail at construction on a malformed hasher configuration
   const accessRoutes = options.access ? createAccessRoutes(options.deps, options.access) : undefined;
   // `home: {}` enables the page; `home: { enabled: false }` (or no `home`) is the old 404.
   const home = options.home && options.home.enabled !== false ? options.home : undefined;
@@ -351,7 +353,7 @@ export function createArtifactHandler(options: HandlerOptions): (request: Reques
 
       const form = await readForm(request);
       if (!form) return rerender(400, 'That submission could not be read; try once more.');
-      if (!(await verifySharePassword(typeof form.password === 'string' ? form.password : '', target.passphrase))) {
+      if (!(await verifyShareGatePassword(options.deps, target, typeof form.password === 'string' ? form.password : ''))) {
         // Never echoes the attempt; the page says only that it did not match.
         return rerender(401, 'That password did not match. Try again.');
       }
