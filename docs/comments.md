@@ -87,7 +87,7 @@ headerButton.addEventListener('click', () => viewer.toggle());
 What is drawn, all inside the viewer's shadow root and never inside the artifact frame:
 
 - A compact marker beside each block that has threads, on the margin side, with the thread count. Markers that would overlap stack downward. A marker is a `<button>` with `aria-expanded`, `aria-controls` and a label that includes the block's text.
-- A card that opens on click, hover or keyboard focus: the whole thread, a reply box, Resolve, the agent badge from ADR 0010, and an "Open in discussion" button for the panel. One card is open at a time. A click pins it; Escape, a press elsewhere or the close button closes it, and Escape returns focus to the marker. The block is outlined in the frame while its card is open.
+- A card that opens on click, hover or keyboard focus, in the margin on the side away from its block (to the right of a right-hand marker, to the left of a left-hand one), so it does not cover the text it is about. It flips to the other side, or moves below or above the block, only when the margin has no room, and it always stays inside the viewer. It is as tall as its content up to the viewer height; when taller, the threads scroll inside it while the header and the "Open in discussion" button stay in view. It shows the whole thread, a reply box, Resolve, the agent badge from ADR 0010, and an "Open in discussion" button for the panel. One card is open at a time. A click pins it; Escape, a press elsewhere or the close button closes it, and Escape returns focus to the marker. The block is outlined in the frame while its card is open.
 - A "Page comments" card for threads on the whole page and a "Not on this version" card for threads whose block is gone, at the top of the margin.
 - Under 700px wide there are no markers. The panel is the only surface and becomes a modal bottom sheet. Card animation is off under `prefers-reduced-motion: reduce`.
 
@@ -104,7 +104,7 @@ Anchored threads are placed once the picker has reported anchors; before that th
 | `isShown()` | Whether the comments layer is visible: the widgets, or the panel when `widgets` is off. |
 | `isOpen()` | Whether the Discussion panel is open. |
 
-Open-shadow-root parts for styling, in addition to the ones above: `widget-layer`, `marker` and `widget` (the card). They use the same `--ak-comment-*` properties. Example: `[data-artifactkit-comments]::part(marker) { border-radius: 50%; }`.
+Open-shadow-root parts for styling, in addition to the ones above: `widget-layer`, `marker`, `widget` (the card) and `widget-body` (the scrolling area between the card's header and footer). They use the same `--ak-comment-*` properties. Example: `[data-artifactkit-comments]::part(marker) { border-radius: 50%; }`.
 
 ### The in-frame protocol behind it
 
