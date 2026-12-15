@@ -89,3 +89,119 @@ Anchor IDs use element kind plus a hash of normalized visible text and an ordina
 The picker reports bounded inventories (at most 1,500 anchors), quotes (160 characters), selections and cancellation. It ignores hidden nodes, scripts and form-field values. It does not record the values typed into inputs, textareas or editable regions. The first-party runtime communicates only with its parent window. The host validates the mounted WindowProxy, protocol version, message shape and current per-document session. These checks reject unrelated frames and stale messages; they do not turn hostile HTML into a trusted author. Render comment/anchor text as text and enforce all author/artifact permissions server-side.
 
 Selection is explicit. Outside selection mode, page controls and keyboard behavior are left alone. When the picker cannot connect, the element-selection action is unavailable and document comments still work. Teardown removes host listeners/polling and disables selection in the mounted frame.
+
+## Agent-authored comments
+
+[ADR 0010](adr/0010-agent-authored-comments.md). An agent can open a thread on the block it means, reply, and
+resolve, and a reader can tell which agent spoke and from where. Everything here is opt-in: a host that changes
+nothing gains nothing.
+
+### Enable the tools
+
+```ts
+const tools = createArtifactTools(deps, {
+  auth,
+  agentComments: true,
+  // optional: replace the default byline "<agent> for <principal display name>"
+  agentAuthorName: ({ origin, principal }) => `${principal.label} (via ${origin.client ?? origin.agent})`,
+});
+```
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `artifact_comment_add` | `id`, `body` (1-4000), optional `anchorKey`, `quote` (1-160), `version`, `origin` | `{ id, threadId, status, version, anchoredBy, anchor, comment }` |
+| `artifact_comment_reply` | `id`, `threadId`, `body`, optional `origin` (the tool already exists; `origin` appears only with `agentComments`) | `{ id, threadId, status, comment }` |
+| `artifact_comment_resolve` | `id`, `threadId`, and `status` (`"open"` or `"resolved"`) or the older boolean `resolved` | `{ id, threadId, status }` |
+
+`artifact_comment_resolve` has existed since 0.10 behind `resolveComments`. It is now listed when either
+`resolveComments` or `agentComments` is on, and it accepts `status` as well as `resolved` (if both are sent they
+must agree).
+
+Who is speaking is never an argument. `artifactId` and `authorId` come from the authenticated principal, and the
+permission check is the one `artifact_comment_reply` already makes (owner of the artifact). A thread that belongs
+to another artifact is `not_found`, the same as one that does not exist. `authorName` defaults to
+`"<agent> for <principal display name>"` when an origin is declared, and to the principal's own name when none
+is; a host can replace the former with `agentAuthorName`.
+
+### Where the comment goes
+
+`artifact_comment_add` resolves its anchor from the stored HTML of the target version **before** it writes:
+
+- `anchorKey` must match a `data-artifact-key` that exists in that version. If it does not, the call fails with
+  `anchor_not_found` and returns `existingKeys` (at most 25) and `totalKeys`, so an agent that guessed can correct
+  itself instead of pinning a comment to nothing.
+- `quote` alone anchors by text. When a visible element of that version holds the text (the innermost one, as a
+  person would click it), the thread binds to it (`anchoredBy: "quote"`). When none does, the comment is still written and
+  reported as `anchoredBy: "quote_unmatched"`; it will show as orphaned, like any text anchor whose block is gone.
+- Ids are the ones the **stock picker** reports (`comments: true` with `mountCommentViewer`): `<tag>:<hash of the
+  element's label>:<ordinal>`. The picker never reads `data-artifact-key`; the key only names the block, and the
+  thread is stored under the picker's id for it, with the picker's label as `anchorText`. The server derives that
+  from the stored HTML without layout, so it approximates what is visible (hidden and `aria-hidden` subtrees,
+  inline `display:none`, wrappers with no content); a page whose CSS hides or sizes elements in ways the markup does
+  not show can shift an ordinal. Hosts that install the separate artifact-side bridge (`installCommentBridge`, ids
+  `<tag>:key:<key>:<n>`) will not match exactly; those threads rebind by text instead, since the label is stored.
+- with neither, it is a document thread (`anchoredBy: "document"`).
+- `version` defaults to the latest. A version that does not exist is `not_found`.
+
+### The `origin`
+
+```ts
+interface CommentOrigin {
+  kind: 'agent';
+  agent: string;      // the model or product, 1-64 characters
+  client?: string;    // where it ran ("Claude Code", "scheduled routine"), 1-64
+  session?: string;   // opaque session or run id, 1-128 of [A-Za-z0-9._:-]
+  context?: string;   // why it is commenting, one sentence, 1-500
+}
+```
+
+Every field is plain text. The domain rejects anything outside the bounds, any unknown field, and any control,
+line-separator, zero-width or bidirectional-override character; it never truncates or repairs. `CommentEntry.origin`
+is `CommentOrigin | null`, and every comment stored before this existed reads as `null`.
+
+**The origin is declared, not verified.** The caller supplies it. The kit carries it faithfully, bounds it and shows
+it as "reported by the agent". It never grants anything: authorization is the authenticated principal's and the
+artifact's access settings, exactly as for a human comment, so an agent comment can do nothing a human with the same
+credential could not. Do not build a permission, a rate limit exemption or an audit conclusion on it. Signed
+attestation would be a separate decision (it could arrive as a `proof` field).
+
+### Events
+
+`comment.thread.created` and `comment.created` carry `via: "agent"` when the comment has an origin, and no `via`
+otherwise, so activity feeds, webhooks and notification rules can treat an agent note differently without reading
+the comment. `artifact_events` returns it.
+
+### Storage
+
+`origin` is one nullable JSON value on the comment. The memory, filesystem, Workers KV, Postgres, Supabase and
+HTTP comment stores round-trip it unchanged. Hosts that never enable the tools need no migration.
+
+- **Postgres adapter.** `adapter.schema` now includes the additive statement below and is idempotent; apply it
+  as usual. A host that owns its tables runs it once **before** upgrading, because the adapter selects the column:
+  ```sql
+  alter table comment add column if not exists origin jsonb;
+  ```
+- **Supabase adapter.** `SUPABASE_SCHEMA_SQL` adds `artifactkit.comment.origin` and updates
+  `artifactkit_get_thread` and `artifactkit_put_thread`. Re-run the schema before enabling `agentComments`: an
+  older function ignores the field, which would drop an origin silently. The runtime schema version is not bumped,
+  because the change is optional.
+- **HTTP comment store.** `createHttpCommentStore` sends `origin` in the create and reply bodies, only when the
+  comment has one, and reads it back from the list route. The stock REST routes in `http/api.ts` do not accept it:
+  they are the human comment path. A host that fronts its own routes and wants agent comments through them adds
+  one field to its create and reply handlers and passes it to `openThread` / `replyToThread`, after validating it
+  with `validateOrigin` (exported from `@artifactkitdev/core/domain`).
+
+Application callers use the same fields: `openThread` and `replyToThread` take `origin`, and
+`resolveCommentTarget(deps, { artifactId, version?, anchorKey?, quote? })` is the anchor check the tool uses.
+
+### The badge in the viewer
+
+`mountCommentViewer` shows an **Agent** badge beside the byline of any comment with an origin. It is a real
+`<button>`. Hover, keyboard focus and tap open a small card titled "Reported by the agent" listing agent, client,
+session and context, with a line saying the details are declared, not verified. Escape (which closes the card before
+the panel), blur, a press elsewhere, and a refresh close it. The badge points at the card with `aria-describedby`.
+All fields are set as text content, never as markup, and an origin the server returns malformed is ignored.
+Comments without an origin render exactly as before.
+
+The card uses the same `--ak-comment-*` properties as the rest of the chrome. Two more open-shadow-root parts are
+exposed for styling: `agent-badge` and `origin-card`.

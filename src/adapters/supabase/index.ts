@@ -24,6 +24,7 @@
 
 import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts';
 import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
+import { readOrigin } from '../../domain/comment/origin.ts';
 import type { DeclaredCapabilities } from '../../domain/capability/registry.ts';
 import { conflict, quotaExceeded, unsupported } from '../../domain/errors.ts';
 import type { StateEntry } from '../../domain/state/state.ts';
@@ -290,6 +291,7 @@ export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStore
             author_id: c.authorId,
             author_name: c.authorName,
             body: c.body,
+            origin: c.origin,
             created_at: c.createdAt,
           })),
         },
@@ -384,7 +386,7 @@ type ThreadRow = {
   status: string;
   created_at: string;
   resolved_at: string | null;
-  comments: { id: string; author_id: string | null; author_name: string; body: string; created_at: string }[];
+  comments: { id: string; author_id: string | null; author_name: string; body: string; origin?: unknown; created_at: string }[];
 };
 
 function toMeta(row: Row): ArtifactMeta {
@@ -420,6 +422,7 @@ function toThread(row: ThreadRow): ThreadState {
       authorId: c.author_id ?? null,
       authorName: c.author_name,
       body: c.body,
+      origin: readOrigin(c.origin),
       createdAt: iso(c.created_at),
     })),
     createdAt: iso(row.created_at),

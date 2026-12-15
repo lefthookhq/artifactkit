@@ -6,6 +6,7 @@
 
 import { conflict, invalid } from '../errors.ts';
 import type { ThreadAnchor } from '../anchor/binding.ts';
+import { readOrigin, validateOrigin, type CommentOrigin } from './origin.ts';
 
 export type ThreadId = string & { readonly __brand: 'ThreadId' };
 export const THREAD_ID_PATTERN = /^thr_[a-z0-9]{16}$/;
@@ -20,6 +21,8 @@ export interface CommentEntry {
   readonly authorId: string | null;
   readonly authorName: string;
   readonly body: string;
+  /** Declared provenance (ADR 0010). `null` for a human comment, and for every comment stored before origins existed. */
+  readonly origin: CommentOrigin | null;
   readonly createdAt: string;
 }
 
@@ -48,7 +51,7 @@ export class CommentThread {
     id: ThreadId;
     artifactId: string;
     anchor: ThreadAnchor;
-    comment: { authorId: string | null; authorName: string; body: string };
+    comment: { authorId: string | null; authorName: string; body: string; origin?: CommentOrigin | null };
     now: Date;
   }): CommentThread {
     const createdAt = input.now.toISOString();
@@ -65,7 +68,7 @@ export class CommentThread {
 
   static rehydrate(state: ThreadState): CommentThread {
     if (state.comments.length === 0) throw invalid('A thread must have at least one comment', { id: state.id });
-    return new CommentThread(state);
+    return new CommentThread(normalizeThread(state));
   }
 
   get state(): ThreadState {
@@ -76,7 +79,13 @@ export class CommentThread {
     return this.#state.status;
   }
 
-  reply(input: { authorId: string | null; authorName: string; body: string; now: Date }): CommentEntry {
+  reply(input: {
+    authorId: string | null;
+    authorName: string;
+    body: string;
+    origin?: CommentOrigin | null;
+    now: Date;
+  }): CommentEntry {
     // Resolved threads are a closed conversation: reopening is explicit, and shows up as an action.
     if (this.#state.status === 'resolved') {
       throw conflict('This thread is resolved; reopen it before replying', { id: this.#state.id });
@@ -101,10 +110,20 @@ export class CommentThread {
   }
 }
 
-function validComment(input: { authorId: string | null; authorName: string; body: string }): {
+/**
+ * Stores written before ADR 0010 hold comments with no `origin` key. Read them as human (`null`) so every
+ * consumer sees one shape. Idempotent, and returns the same object when nothing needs filling in.
+ */
+export function normalizeThread(state: ThreadState): ThreadState {
+  if (state.comments.every((c) => c.origin !== undefined)) return state;
+  return { ...state, comments: state.comments.map((c) => ({ ...c, origin: readOrigin(c.origin) })) };
+}
+
+function validComment(input: { authorId: string | null; authorName: string; body: string; origin?: CommentOrigin | null }): {
   authorId: string | null;
   authorName: string;
   body: string;
+  origin: CommentOrigin | null;
 } {
   const authorId = input.authorId;
   const body = input.body.trim();
@@ -112,5 +131,5 @@ function validComment(input: { authorId: string | null; authorName: string; body
   if (body.length > MAX_COMMENT_CHARS) throw invalid(`A comment is limited to ${MAX_COMMENT_CHARS} characters`);
   const authorName = input.authorName.trim();
   if (authorName.length === 0) throw invalid('A comment needs an author name');
-  return { authorId, authorName, body };
+  return { authorId, authorName, body, origin: validateOrigin(input.origin) };
 }

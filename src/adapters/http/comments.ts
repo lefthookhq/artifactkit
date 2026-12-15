@@ -16,7 +16,8 @@
  */
 
 import type { AnchorRef } from '../../domain/anchor/binding.ts';
-import { THREAD_ID_PATTERN, type ThreadId, type ThreadState } from '../../domain/comment/thread.ts';
+import { THREAD_ID_PATTERN, normalizeThread, type ThreadId, type ThreadState } from '../../domain/comment/thread.ts';
+import type { CommentOrigin } from '../../domain/comment/origin.ts';
 import type { CommentStore, IdSource } from '../../ports/index.ts';
 
 /** A non-2xx from the owning app. Carries the status and the body text, which is where the reason is. */
@@ -75,7 +76,8 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
  *
  * The owning app authenticates the caller and attributes comments to that principal: the
  * `authorId`/`authorName` in a `ThreadState` handed to `putThread` are not sent, because the
- * documented create and reply bodies carry only `body` (plus the anchor on create). Read threads
+ * documented create and reply bodies carry only `body` (plus the anchor on create, plus the declared
+ * `origin` of an agent-authored comment, ADR 0010, only when there is one). Read threads
  * back from the app rather than trusting the local copy for author fields.
  */
 export function createHttpCommentStore(options: HttpCommentStoreOptions): HttpCommentStore {
@@ -132,7 +134,7 @@ export function createHttpCommentStore(options: HttpCommentStoreOptions): HttpCo
       if (!isObject(item) || !isObject(item.thread)) {
         throw new Error('artifactkit comments: a list entry had no thread');
       }
-      const thread = item.thread as unknown as ThreadState;
+      const thread = normalizeThread(item.thread as unknown as ThreadState);
       artifactOf.set(thread.id, thread.artifactId);
       return thread;
     });
@@ -143,8 +145,11 @@ export function createHttpCommentStore(options: HttpCommentStoreOptions): HttpCo
     return threads.find((thread) => thread.id === id) ?? null;
   }
 
-  async function reply(threadId: string, body: string): Promise<void> {
-    await request('POST', `/api/comments/${encode(threadId)}/replies`, { body });
+  /** `origin` goes over only when present, so an owning app that predates ADR 0010 sees the body it always saw. */
+  const withOrigin = (origin: CommentOrigin | null): { origin?: CommentOrigin } => (origin ? { origin } : {});
+
+  async function reply(threadId: string, body: string, origin: CommentOrigin | null): Promise<void> {
+    await request('POST', `/api/comments/${encode(threadId)}/replies`, { body, ...withOrigin(origin) });
   }
 
   async function setStatus(threadId: string, status: 'open' | 'resolved'): Promise<void> {
@@ -205,13 +210,14 @@ export function createHttpCommentStore(options: HttpCommentStoreOptions): HttpCo
           anchorId: state.anchor.anchorId,
           anchorText: state.anchor.anchorText,
           version: state.anchor.version,
+          ...withOrigin(first.origin),
         });
         const created = asThread(payload);
         remoteIdOf.set(localId, created.id);
         artifactOf.set(created.id, created.artifactId);
 
         // The create route takes one comment; the rest of the state goes over as replies, in order.
-        for (const comment of state.comments.slice(1)) await reply(created.id, comment.body);
+        for (const comment of state.comments.slice(1)) await reply(created.id, comment.body, comment.origin);
         if (state.status === 'resolved') await setStatus(created.id, 'resolved');
         return;
       }
@@ -224,7 +230,7 @@ export function createHttpCommentStore(options: HttpCommentStoreOptions): HttpCo
           status = 'open';
         }
         for (const comment of state.comments.slice(existing.comments.length)) {
-          await reply(remoteId, comment.body);
+          await reply(remoteId, comment.body, comment.origin);
         }
       }
       if (state.status !== status) await setStatus(remoteId, state.status);
@@ -236,5 +242,5 @@ function asThread(payload: unknown): ThreadState {
   if (!isObject(payload) || typeof payload.id !== 'string' || !Array.isArray(payload.comments)) {
     throw new Error('artifactkit comments: the create route did not answer a thread');
   }
-  return payload as unknown as ThreadState;
+  return normalizeThread(payload as unknown as ThreadState);
 }

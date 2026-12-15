@@ -207,7 +207,7 @@ test('share, serve, unshare and delete round trip, and delete clears threads and
     artifactId: meta.id,
     anchor: { anchorId: null, anchorText: 'Hello', version: 1 },
     status: 'open',
-    comments: [{ id: 'c1', authorId: null, authorName: 'Reader', body: 'Nice', createdAt: '2026-01-01T00:00:00.000Z' }],
+    comments: [{ id: 'c1', authorId: null, authorName: 'Reader', body: 'Nice', origin: null, createdAt: '2026-01-01T00:00:00.000Z' }],
     createdAt: '2026-01-01T00:00:00.000Z',
     resolvedAt: null,
   };
@@ -228,14 +228,14 @@ test('comments: create, add a reply idempotently, resolve, list in order', async
     artifactId: meta.id,
     anchor: { anchorId: 'h1', anchorText: 'Hello', version: 1 },
     status: 'open',
-    comments: [{ id: 'c1', authorId: 'u1', authorName: 'Ann', body: 'First', createdAt: '2026-01-01T00:00:00.000Z' }],
+    comments: [{ id: 'c1', authorId: 'u1', authorName: 'Ann', body: 'First', origin: null, createdAt: '2026-01-01T00:00:00.000Z' }],
     createdAt: '2026-01-01T00:00:00.000Z',
     resolvedAt: null,
   };
   await adapter.comments.putThread(base);
   const withReply: ThreadState = {
     ...base,
-    comments: [...base.comments, { id: 'c2', authorId: null, authorName: 'Bob', body: 'Reply', createdAt: '2026-01-01T00:01:00.000Z' }],
+    comments: [...base.comments, { id: 'c2', authorId: null, authorName: 'Bob', body: 'Reply', origin: null, createdAt: '2026-01-01T00:01:00.000Z' }],
   };
   await adapter.comments.putThread(withReply);
   await adapter.comments.putThread(withReply); // replay: no duplicate comment

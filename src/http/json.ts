@@ -21,6 +21,8 @@ export function errorResponse(error: unknown): Response {
   switch (code) {
     case 'not_found':
       return fail(404, 'not_found', messageOf(error), detail);
+    case 'anchor_not_found':
+      return fail(404, 'anchor_not_found', messageOf(error), detail);
     case 'forbidden':
       return fail(403, 'forbidden', messageOf(error), detail);
     case 'conflict':
