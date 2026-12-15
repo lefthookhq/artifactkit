@@ -9,12 +9,12 @@ import { DomainError, conflict, forbidden, notFound, invalid, type DomainErrorCo
 import { DEFAULT_LIMITS, type Limits } from '../domain/policy/contract.ts';
 import { accessFor, DEFAULT_ACCESS } from '../domain/access.ts';
 import { artifactCsp } from '../domain/policy/csp.ts';
-import { normalizeFragment } from '../domain/policy/fragment.ts';
+import { normalizePage, pageValidator, type PageNote, type PagePolicy } from './page-policy.ts';
 import { unsupported } from '../domain/errors.ts';
 import type { AccessRequestStore, AccessStore, AnalyticsStore, ArtifactRemovalHook, ArtifactStore, AssetStore, BodyStore, CommentStore, DocStore, EmbedGrantStore, FileSourceRegistry, GrantStore, InviteStore, LeadStore, MessageSender, PrincipalDirectory, RoomHub, Runtime, Sampler, SearchIndex, StateStore, ToolGateway, UploadTicketLedger, VerificationCodeStore } from '../ports/index.ts';
 import { commitMutation, type ActivityReader } from './events.ts';
 import { assertDeclarationServable } from './capabilities/declaration.ts';
-import { checkSharePassword, hashSharePassword } from './share-password.ts';
+import { checkSharePassword, hashSharePassword, type SharePasswordHasher, type SharePasswordStale } from './share-password.ts';
 import type { WriteGate } from './write-gate.ts';
 
 export interface Deps {
@@ -59,6 +59,8 @@ export interface Deps {
   readonly events?: ActivityReader;
   readonly runtime: Runtime;
   readonly limits?: Limits;
+  /** Optional page policy (ADR 0011): default normalization, a host validator, notes for the agent. Absent means today's behaviour. */
+  readonly pages?: PagePolicy;
   /**
    * The capability runtime's ports (ADR 0007). All optional: a deployment that wires none of them is
    * the single-owner deployment it always was. `docs` defaults to a state-backed store when `state`
@@ -87,6 +89,22 @@ export interface Deps {
    * open while artifact writes are paused, because they never touch the artifact's bytes.
    */
   readonly gateComments?: boolean;
+  /**
+   * Optional: the format new share passphrases are hashed with. Default: the built-in PBKDF2. Hashes
+   * already stored keep verifying through whichever accepted hasher their prefix names.
+   */
+  readonly passwordHasher?: SharePasswordHasher;
+  /**
+   * Optional: further formats that may verify, matched by prefix. The built-in PBKDF2 and
+   * `passwordHasher` always can. A stored value with a prefix none of them claims fails closed.
+   */
+  readonly passwordHashers?: readonly SharePasswordHasher[];
+  /**
+   * Optional, and the only way a rehash is ever written: called after a visitor's passphrase verified
+   * against a stale format (see `SharePasswordHasher.needsRehash`). The kit itself never writes during
+   * verification. Errors are swallowed.
+   */
+  readonly onSharePasswordStale?: (event: SharePasswordStale) => void | Promise<void>;
 }
 
 export interface RuntimePorts {
@@ -111,6 +129,8 @@ const limitsOf = (deps: Deps): Limits => deps.limits ?? DEFAULT_LIMITS;
 
 export interface PublishResult {
   readonly meta: ArtifactMeta;
+  /** What the kit or the host's page policy did to the page; absent when nothing was said. */
+  readonly notes?: readonly PageNote[];
 }
 
 export async function publishArtifact(
@@ -127,14 +147,17 @@ export async function publishArtifact(
     normalize?: boolean;
   },
 ): Promise<PublishResult> {
+  const page = normalizePage(deps.pages, { html: input.html, title: input.title, requested: input.normalize === true });
+  const validate = pageValidator(deps.pages);
   const artifact = Artifact.create({
     id: deps.runtime.ids.artifactId(),
     title: input.title,
     ...(input.description === undefined ? {} : { description: input.description }),
-    html: input.normalize === true ? normalizeFragment(input.html) : input.html,
+    html: page.html,
     owner: input.owner,
     now: deps.runtime.now(),
     limits: limitsOf(deps),
+    ...(validate ? { validate } : {}),
     ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
     ...(input.contract === undefined ? {} : { contract: input.contract }),
   });
@@ -142,7 +165,7 @@ export async function publishArtifact(
   await assertDeclarationServable(deps, artifact.snapshot().capabilities, input.owner);
 
   await persistWithBodies(deps, artifact.snapshot(), artifact.bodies(), { expectVersion: null }, artifact.pullEvents());
-  return { meta: artifact.snapshot() };
+  return { meta: artifact.snapshot(), ...(page.notes.length ? { notes: page.notes } : {}) };
 }
 
 export interface UpdateArtifactInput {
@@ -164,11 +187,23 @@ export interface UpdateArtifactInput {
   readonly authorised?: boolean;
 }
 
+/** `updateArtifact`, plus what the page policy said about the page. */
+export interface UpdateResult {
+  readonly meta: ArtifactMeta;
+  readonly notes?: readonly PageNote[];
+}
+
 export async function updateArtifact(deps: Deps, input: UpdateArtifactInput): Promise<ArtifactMeta> {
+  return (await updateArtifactDetailed(deps, input)).meta;
+}
+
+export async function updateArtifactDetailed(deps: Deps, input: UpdateArtifactInput): Promise<UpdateResult> {
   if (input.edits && input.edits.length > limitsOf(deps).maxEdits) {
     throw invalid(`At most ${limitsOf(deps).maxEdits} edits per update`);
   }
-  return mutate(deps, input.id, async (artifact) => {
+  const outcome: { notes: readonly PageNote[] } = { notes: [] };
+  const validate = pageValidator(deps.pages);
+  const meta = await mutate(deps, input.id, async (artifact) => {
     let editorAuthorized = false;
     if (input.editor && deps.access) {
       const { identity, token } = input.editor;
@@ -178,6 +213,9 @@ export async function updateArtifact(deps: Deps, input: UpdateArtifactInput): Pr
     }
     const authorised = input.authorised === true || editorAuthorized;
     if (!authorised) artifact.assertOwner(input.by);
+    // After the owner check, so a caller who may not write never learns what the host's policy thinks of a page.
+    const prepared = input.html === undefined ? null : normalizePage(deps.pages, { html: input.html, ...(input.title === undefined ? {} : { title: input.title }), requested: input.normalize === true });
+    outcome.notes = prepared?.notes ?? [];
     artifact.update({
       editorAuthorized,
       ...(input.authorised === true ? { authorised: true } : {}),
@@ -187,7 +225,8 @@ export async function updateArtifact(deps: Deps, input: UpdateArtifactInput): Pr
       by: input.by,
       now: deps.runtime.now(),
       limits: limitsOf(deps),
-      ...(input.html === undefined ? {} : { html: input.normalize === true ? normalizeFragment(input.html) : input.html }),
+      ...(validate ? { validate } : {}),
+      ...(prepared ? { html: prepared.html } : {}),
       ...(input.edits === undefined ? {} : { edits: input.edits }),
       ...(input.title === undefined ? {} : { title: input.title }),
       ...(input.description === undefined ? {} : { description: input.description }),
@@ -197,6 +236,7 @@ export async function updateArtifact(deps: Deps, input: UpdateArtifactInput): Pr
     if (input.capabilities !== undefined) await assertDeclarationServable(deps, artifact.snapshot().capabilities, input.by, authorised ? 'admin' : 'owner');
     return artifact.snapshot();
   });
+  return { meta, ...(outcome.notes.length ? { notes: outcome.notes } : {}) };
 }
 
 /**
@@ -235,12 +275,12 @@ export async function listArtifacts(deps: Deps, owner: string, limit = 50): Prom
  * removes the passphrase, a string sets it — after the length check, so a refused passphrase never
  * mints a token (a half-configured share must not exist even briefly).
  */
-async function readSharePassword(input: unknown): Promise<{ changed: boolean; hash: string | null }> {
+async function readSharePassword(deps: Deps, input: unknown): Promise<{ changed: boolean; hash: string | null }> {
   if (input === undefined) return { changed: false, hash: null };
   if (input === null || input === '') return { changed: true, hash: null };
   const verdict = checkSharePassword(input);
   if (verdict.ok === false) throw invalid(`Cannot set that password: ${verdict.message}.`);
-  return { changed: true, hash: await hashSharePassword(verdict.value) };
+  return { changed: true, hash: await hashSharePassword(verdict.value, deps) };
 }
 
 /**
@@ -255,7 +295,7 @@ export async function shareArtifact(
   deps: Deps,
   input: { id: string; by: string; rotate?: boolean; password?: string | null },
 ): Promise<{ token: string; passwordProtected: boolean }> {
-  const asked = await readSharePassword(input.password);
+  const asked = await readSharePassword(deps, input.password);
   return mutate(deps, input.id, async (artifact) => {
     artifact.assertOwner(input.by);
     let token: string;

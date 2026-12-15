@@ -13,14 +13,16 @@ import {
   publishArtifact,
   shareArtifact,
   unshareArtifact,
-  updateArtifact,
+  updateArtifactDetailed,
   toCode,
   type Deps,
 } from '../application/artifacts.ts';
+import { noteFields } from '../application/page-policy.ts';
 import { createStateService } from '../application/state.ts';
 import { searchVersions, validateQuery, validateLimit, validateArtifactId, REGEX_UNSUPPORTED, SEARCH_BOUNDS } from '../application/search.ts';
 import { mintUploadTicket } from '../application/upload.ts';
 import { withDefaultActivity } from '../application/events.ts';
+import { resolveSharePasswordHashers } from '../application/share-password.ts';
 import { createCapabilityService } from '../application/capabilities/service.ts';
 import { dbActorOf } from '../application/capabilities/db.ts';
 import { isLevel } from '../domain/level/level.ts';
@@ -551,6 +553,7 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
   const only = checkedNames('only', options.only);
   const except = checkedNames('except', options.except);
   const deps = withDefaultActivity(input);
+  resolveSharePasswordHashers(deps); // a malformed hasher configuration fails here, not on the first share
   const base = (options.baseUrl ?? '').replace(/\/$/, '');
   const link = (path: string) => (base ? `${base}${path}` : path);
 
@@ -613,7 +616,7 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
         return resolveReviewThread(deps, str(args, 'id'), principal.id, str(args, 'threadId'), resolved);
       }
       case 'artifact_publish': {
-        const { meta } = await publishArtifact(deps, {
+        const { meta, notes } = await publishArtifact(deps, {
           title: str(args, 'title'),
           html: str(args, 'html'),
           ...(typeof args.description === 'string' ? { description: args.description } : {}),
@@ -622,10 +625,10 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
           ...(args.normalize === true ? { normalize: true } : {}),
           owner: principal.id,
         });
-        return view(meta);
+        return { ...view(meta), ...noteFields(notes) };
       }
       case 'artifact_update': {
-        const meta = await updateArtifact(deps, {
+        const { meta, notes } = await updateArtifactDetailed(deps, {
           id: str(args, 'id'),
           by: principal.id,
           expectedVersion: num(args, 'expectedVersion'),
@@ -637,7 +640,7 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
           ...('contract' in args ? { contract: args.contract } : {}),
           ...(args.normalize === true ? { normalize: true } : {}),
         });
-        return view(meta);
+        return { ...view(meta), ...noteFields(notes) };
       }
       case 'artifact_upload_url': {
         const minted = await mintUploadTicket(deps, {

@@ -542,6 +542,37 @@ is returned unchanged for the validator to reject. Opt in per call: `normalize: 
 `artifact_update`, `POST /api/artifacts`, `PATCH /api/artifacts/{id}` and upload tickets, or `--normalize` on the CLI.
 Edits (`edits` / `--replace`) apply to the stored page and are never normalized.
 
+### Page policy: a host's own validator, default wrapping, and notes
+
+A host can tell the kit how to treat a page without wrapping the tools. `Deps.pages` takes three optional hooks
+(ADR 0011); leave it out and nothing changes:
+
+```ts
+const deps = {
+  // …
+  pages: {
+    // Prepare the html before it is validated. `requested` is the caller's own `normalize` flag; ignore it to always wrap.
+    normalize: ({ html, title, requested }) => ({ html: wrapIfNeeded(html), notes: [{ code: 'wrapped_fragment', message: 'Wrapped in a document.' }] }),
+    // Replaces the kit's validator. Throw `invalid(...)` to refuse, or return `{ bytes, warnings }`.
+    validate: (html, limits) => myParserBasedCheck(html, limits),
+  },
+};
+```
+
+- **`validate`** receives the final page (after normalization, and for `edits` after they are applied to the stored page)
+  and the policy `limits`. A `DomainError` it throws reaches the caller with its own message and `detail`. Any other
+  error it throws, or a report that is not `{ bytes, warnings }`, refuses the page with a generic `invalid` answer
+  that does not repeat what the host's code threw: a validator that fails never lets a page in. The kit still records the
+  size itself and still refuses a page over `limits.maxBytes`. The serving CSP is unaffected.
+- **`normalize`** returns the html to validate and a list of notes. A hook that throws or returns a malformed result
+  refuses the page the same way. The default, with no hook, wraps a fragment only when the caller asked for it.
+- **Notes** are messages the tool returns to the agent. `artifact_publish`, `artifact_update`, `POST /api/artifacts`,
+  `PATCH /api/artifacts/{id}` and a redeemed upload ticket add `notes: [{ code, message }]` to the artifact they
+  already return, and `note: "<message>"` when there is exactly one. Both are absent when nothing was said, so an
+  answer without notes is unchanged. The built-in normalizer emits `wrapped_fragment` when it wraps.
+- **`updateArtifactDetailed(deps, input)`** returns `{ meta, notes? }`. `updateArtifact` is unchanged and still returns
+  the bare metadata.
+
 ### Upload tickets: a page without passing it through an agent's context
 
 `artifact_upload_url` (MCP) or `POST /api/uploads` mints a short-lived, single-use URL. The agent runs one `curl`;

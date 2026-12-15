@@ -376,6 +376,10 @@ are rough diff sizes (S under 150 lines, M under 500, L over).
 3. **WriteGate and `unavailable`** (tools, REST handler; the redeem hook lands with ADR 0012 PR 4). S.
 4. **SharePasswordHasher.** S. The built-in PBKDF2 moves behind the interface unchanged; a test pins the stored format.
 5. **PagePolicy, `notes`, `updateArtifactDetailed`.** M. `Artifact.create/update` take an injected `validate`.
+   *Built:* a host validator replaces the kit's but the kit still measures the size and enforces `limits.maxBytes`; a hook
+   that throws a non-`DomainError`, or returns a malformed result, refuses the page (`invalid`, generic wording); the built-in
+   normalizer emits one note, `wrapped_fragment` (a wrap always adds the doctype, so a second note would say the same thing);
+   edits are validated after they are applied and never normalized.
 6. **ArtifactPolicy**: tool-to-action table, `authorised` through `review.ts`/`search.ts`/`listArtifacts`,
    `ArtifactMeta.visibility`, `artifact_visibility`, `ArtifactStore.listVisible` (memory and Postgres), `mine`, `shareUrl`
    redaction, `visibilityPolicy`. L, the riskiest, and the one that makes team read possible. A test iterates every tool and asserts the default

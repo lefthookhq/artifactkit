@@ -29,9 +29,10 @@ import {
   publishArtifact,
   shareArtifact,
   unshareArtifact,
-  updateArtifact,
+  updateArtifactDetailed,
   type Deps,
 } from '../application/artifacts.ts';
+import { noteFields } from '../application/page-policy.ts';
 import { getAccessSettings, setAccessSettings } from '../application/access.ts';
 import { requestCode, checkCode } from '../application/verification.ts';
 import { applyEngagement, listInvites, sendInvite } from '../application/invites.ts';
@@ -252,7 +253,7 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
             ...(body.normalize === true ? { normalize: true } : {}),
             owner: principal.id,
           });
-          return json(view(result.meta, base), 201);
+          return json({ ...view(result.meta, base), ...noteFields(result.notes) }, 201);
         }
         if (method === 'GET') {
           const limit = Math.min(Math.max(Number(url.searchParams.get('limit') ?? 20) || 20, 1), 100);
@@ -628,7 +629,7 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
           }
           if (method === 'PATCH') {
             const body = await readJson(request);
-            const meta = await updateArtifact(deps, {
+            const { meta, notes } = await updateArtifactDetailed(deps, {
               id,
               by: principal.id,
               expectedVersion: Number(body.expectedVersion),
@@ -640,7 +641,7 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
               ...('contract' in body ? { contract: body.contract } : {}),
               ...(body.normalize === true ? { normalize: true } : {}),
             });
-            return json(view(meta, base));
+            return json({ ...view(meta, base), ...noteFields(notes) });
           }
           if (method === 'DELETE') {
             const result = await deleteArtifact(deps, { id, by: principal.id });
