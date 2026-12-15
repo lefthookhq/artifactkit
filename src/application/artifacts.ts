@@ -14,7 +14,7 @@ import { unsupported } from '../domain/errors.ts';
 import type { AccessRequestStore, AccessStore, AnalyticsStore, ArtifactRemovalHook, ArtifactStore, AssetStore, BodyStore, CommentStore, DocStore, EmbedGrantStore, FileSourceRegistry, GrantStore, InviteStore, LeadStore, MessageSender, PrincipalDirectory, RoomHub, Runtime, Sampler, SearchIndex, StateStore, ToolGateway, UploadTicketLedger, VerificationCodeStore } from '../ports/index.ts';
 import { commitMutation, type ActivityReader } from './events.ts';
 import { assertDeclarationServable } from './capabilities/declaration.ts';
-import { checkSharePassword, hashSharePassword } from './share-password.ts';
+import { checkSharePassword, hashSharePassword, type SharePasswordHasher, type SharePasswordStale } from './share-password.ts';
 
 export interface Deps {
   readonly store: ArtifactStore;
@@ -77,6 +77,22 @@ export interface Deps {
    * See `ArtifactRemovalHook`.
    */
   readonly removalHooks?: readonly ArtifactRemovalHook[];
+  /**
+   * Optional: the format new share passphrases are hashed with. Default: the built-in PBKDF2. Hashes
+   * already stored keep verifying through whichever accepted hasher their prefix names.
+   */
+  readonly passwordHasher?: SharePasswordHasher;
+  /**
+   * Optional: further formats that may verify, matched by prefix. The built-in PBKDF2 and
+   * `passwordHasher` always can. A stored value with a prefix none of them claims fails closed.
+   */
+  readonly passwordHashers?: readonly SharePasswordHasher[];
+  /**
+   * Optional, and the only way a rehash is ever written: called after a visitor's passphrase verified
+   * against a stale format (see `SharePasswordHasher.needsRehash`). The kit itself never writes during
+   * verification. Errors are swallowed.
+   */
+  readonly onSharePasswordStale?: (event: SharePasswordStale) => void | Promise<void>;
 }
 
 export interface RuntimePorts {
@@ -247,12 +263,12 @@ export async function listArtifacts(deps: Deps, owner: string, limit = 50): Prom
  * removes the passphrase, a string sets it — after the length check, so a refused passphrase never
  * mints a token (a half-configured share must not exist even briefly).
  */
-async function readSharePassword(input: unknown): Promise<{ changed: boolean; hash: string | null }> {
+async function readSharePassword(deps: Deps, input: unknown): Promise<{ changed: boolean; hash: string | null }> {
   if (input === undefined) return { changed: false, hash: null };
   if (input === null || input === '') return { changed: true, hash: null };
   const verdict = checkSharePassword(input);
   if (verdict.ok === false) throw invalid(`Cannot set that password: ${verdict.message}.`);
-  return { changed: true, hash: await hashSharePassword(verdict.value) };
+  return { changed: true, hash: await hashSharePassword(verdict.value, deps) };
 }
 
 /**
@@ -267,7 +283,7 @@ export async function shareArtifact(
   deps: Deps,
   input: { id: string; by: string; rotate?: boolean; password?: string | null },
 ): Promise<{ token: string; passwordProtected: boolean }> {
-  const asked = await readSharePassword(input.password);
+  const asked = await readSharePassword(deps, input.password);
   return mutate(deps, input.id, async (artifact) => {
     artifact.assertOwner(input.by);
     let token: string;

@@ -12,6 +12,7 @@ export * from './application/page-policy.ts';
 export * from './application/embeds.ts';
 export * from './application/search.ts';
 export * from './application/gate.ts';
+export { pbkdf2Hasher, constantTimeEqual, type SharePasswordHasher, type SharePasswordStale } from './application/share-password.ts';
 export * from './application/comments.ts';
 export { createEventService, type ActivityReader, type EventService } from './application/events.ts';
 export * from './adapters/runtime/node.ts';
