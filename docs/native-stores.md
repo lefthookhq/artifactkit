@@ -140,6 +140,16 @@ runs is safe: the write fails with a message naming `INVITE_SCHEMA_SQL`, reads s
 Removing it is `drop table artifact_view; drop table artifact_invite;` — in that order, because the view
 references the invite. It deletes the attribution record only; the pages, grants and mails are untouched.
 
+## Non-version bodies (Postgres)
+
+`SCHEMA_SQL` creates one more table, `artifact_blob (artifact_id, name, body, updated_at)`, for bodies whose key
+is `<artifactId>/<name>` rather than `<artifactId>/<version>`. It is additive and idempotent, like every other
+statement there. Without it a `bodies.put` of such a key fails with "schema is out of date" instead of being
+buffered and lost. The Postgres store's `remove` now also deletes the artifact's `comment_thread` rows (their
+`comment` rows follow through the existing foreign key), and `state.removeArtifact` and `invites.removeArtifact`
+exist, so `deleteArtifact` leaves no rows behind in a stock schema. A host that owns its own tables adds
+`artifact_blob` and nothing else. Removing it is `drop table artifact_blob;`. See `docs/hosting.md`, "Deleting an artifact".
+
 ## Rollback
 
 **Code rollback is always safe and needs no SQL**: the previous release ignores the new columns, tables and

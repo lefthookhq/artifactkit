@@ -53,6 +53,11 @@ export interface MarkEngagementInput {
 }
 
 export interface InviteStore {
+  /**
+   * Optional removal sweep: delete every invite and recorded view of one artifact and return how many
+   * invites went. Idempotent. Absent means invites outlive the artifact they were for.
+   */
+  removeArtifact?(artifactId: string): Promise<number>;
   /** Record an invite. Null means this credential is already recorded — the same link, sent again. */
   record(input: RecordInviteInput): Promise<InviteRecord | null>;
   /** The invite a credential belongs to, or null when the digest is unknown. */

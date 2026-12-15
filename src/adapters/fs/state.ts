@@ -80,6 +80,17 @@ export function createFsStateStore(root: string): StateStore {
       return true;
     },
 
+    async removeArtifact(artifactId: ArtifactId) {
+      // `state/<artifactId>/<scope>/<key>.json`: every scope of the artifact is one directory tree.
+      const base = join(root, 'state', artifactId);
+      let removed = 0;
+      for (const scope of await readdir(base).catch(() => [] as string[])) {
+        removed += (await readdir(join(base, scope)).catch(() => [] as string[])).filter((n) => n.endsWith('.json')).length;
+      }
+      await rm(base, { recursive: true, force: true });
+      return removed;
+    },
+
     async list(artifactId: ArtifactId, scope, prefix): Promise<StateSummary[]> {
       let names: string[];
       try {

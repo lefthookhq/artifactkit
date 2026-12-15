@@ -98,6 +98,11 @@ export function createPostgresStateStore(pool: PgLike): StateStore {
       return (result.rowCount ?? 0) > 0;
     },
 
+    async removeArtifact(artifactId: ArtifactId) {
+      const result = await pool.query('delete from artifact_state where artifact_id = $1', [artifactId]);
+      return result.rowCount ?? 0;
+    },
+
     async list(artifactId: ArtifactId, scope, prefix): Promise<StateSummary[]> {
       const result = await pool.query(
         `select key, rev, bytes, updated_at from artifact_state

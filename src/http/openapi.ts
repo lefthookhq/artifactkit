@@ -278,7 +278,7 @@ export function buildDocument(base: string, { embeds = true }: { embeds?: boolea
           responses: {
             '200': {
               description: 'Deleted, with the number of bodies removed',
-              content: { 'application/json': { schema: { type: 'object', properties: { id: { type: 'string' }, deleted: { type: 'boolean' }, bodiesDeleted: { type: 'integer' } } } } },
+              content: { 'application/json': { schema: { type: 'object', properties: { id: { type: 'string' }, deleted: { type: 'boolean' }, bodiesDeleted: { type: 'integer' }, partial: { type: 'array', description: 'Present only when a removal sweep failed after the artifact was deleted.', items: { type: 'object', properties: { sweep: { type: 'string' }, message: { type: 'string' } } } } } } } },
             },
             ...replies(),
           },

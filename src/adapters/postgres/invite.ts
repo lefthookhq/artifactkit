@@ -108,6 +108,13 @@ export function createPostgresInviteStore(pool: PgLike): InviteStore {
       return result.rows.length === 1 ? toRecord(row) : null;
     },
 
+    async removeArtifact(artifactId) {
+      // Views first: `invite_id` is `on delete set null`, so deleting invites alone would leave the log rows.
+      await pool.query('delete from artifact_view where artifact_id = $1', [artifactId]);
+      const result = await pool.query('delete from artifact_invite where artifact_id = $1', [artifactId]);
+      return result.rowCount ?? 0;
+    },
+
     async byTokenHash(tokenHash) {
       const result = await pool.query('select * from artifact_invite where token_hash = $1', [tokenHash]);
       const row = result.rows[0] as Row | undefined;
