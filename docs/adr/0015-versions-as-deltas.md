@@ -192,7 +192,15 @@ Existing data is `full` with no `sha256`, and stays valid forever. There is no f
   5. only then delete the old full key `${id}/${k}`.
 
   A crash between any two steps leaves either the old state or a fully valid new state plus an orphan blob that the
-  next pass or the delete sweep removes. Re-keyframing (retention, below) is the same dance in the other direction.
+  next pass or the delete sweep removes.
+
+  **Readers in flight.** The new encoding is always committed (step 4) before the old key is deleted (step 5), so a
+  reader that loaded metadata earlier can find the key its metadata names gone. `readVersionBody` therefore treats a
+  missing blob as "metadata may be stale": it reloads the artifact's metadata once and retries with whatever encoding
+  that now declares, and only a second miss is reported (`not_found_version` or `corrupt`). Because the replacement is
+  already committed when the old key disappears, one reload is always enough and no waiting period is needed. The same
+  rule covers the reverse transitions (`expand` and the re-keyframe done by retention). A test pauses a reader between
+  its metadata load and its body read while compaction runs to completion. Re-keyframing (retention, below) is the same dance in the other direction.
 - **Reads never rewrite.** A GET that finds a legacy version does not re-encode it; serving paths may be read-only.
 - **Opt-in, then default.** `deps.deltas` is off in the first release (byte-identical default, golden tests), on by
   default in the next major.
