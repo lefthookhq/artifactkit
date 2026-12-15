@@ -10,35 +10,34 @@ tool mints a one-time ticket, the agent `PUT`s the page to a URL, and the page i
 `redeemUpload` in `application/upload.ts`, the ledger port in `ports/upload-ticket.ts`, and the route in
 `http/upload.ts`, mounted by `createApiHandler`.
 
-Left Hook built the same feature first and the two are close but not compatible. Its notes already say the ledger is
-"the shared Artifact Kit port (`UploadTicketLedger`, `@artifactkitdev/core/ports`), so a later move onto the kit's own
-upload route can reuse these adapters unchanged" (`apps/internal-mcp/src/artifacts/upload-ticket.ts`). The ledger does
-carry over. Everything around it does not, and one difference is architectural.
+A host that already ran a ticketed upload of its own, or that must redeem uploads somewhere other than where it serves
+the REST API, finds the kit's route close but not pluggable. The ledger port carries over unchanged; the pieces around it
+are fixed in code.
 
-### What differs, checked against both codebases
+### What a host may need to differ
 
-| | Kit (`feat/agent-authored-comments`) | Left Hook (`internal-mcp/src/artifacts`) |
+| | Kit today (`main`) | What hosts need to vary |
 |---|---|---|
-| URL path | `/api/artifacts/{scope}/upload/{ticket}`, hard-coded in `mintUploadTicket` (`application/upload.ts:119`) and matched by `UPLOAD_PATH` (`http/upload.ts:17`) | `/u/{scope}/{ticket}` on the artifacts origin (`upload-route.ts` `UPLOAD_PATH`; tool builds `${origin}/u/…`) |
-| Token | `ut1.<id>.<scope>.<exp>.<sig>`, `sig` from `deps.runtime.signer` (HMAC-SHA256, **hex**, the same signer as view tokens, `application/upload.ts:118`) | same `ut1.<id>.<scope>.<exp>.<sig>` layout, `sig` is HMAC-SHA256 **base64url** under its own domain string `lh-artifact-upload.v1.` (`upload-ticket.ts`) |
-| Ticket id | `ids.shareToken()`: 43 chars (`upload.ts:110`) | 22 chars; the admin ledger validates `^[A-Za-z0-9_-]{22}$` (`admin-dashboard/lib/artifacts/upload-tickets.ts:19`) |
-| Ledger | port `UploadTicketLedger { put, take }`; `put` returns `void` | same port; its Postgres `put` returns **false** when the owner holds 20 live tickets (`MAX_OUTSTANDING_TICKETS_PER_OWNER`), which the port cannot express |
-| Where redeem runs | inside `createApiHandler`, before auth (`http/api.ts`, "The ticket in the URL is the credential here") | **its own Netlify function** (`upload-endpoint.ts`), so the page function stays small; a bundle test pins both |
-| Who may update | `assertMayUpdate`: owner or an `admin` grant, via `createCapabilityService` (`upload.ts:75`) | owner only |
-| Pause | none | `paused` checked after the size check and **before** `take`, so a paused upload does not burn the ticket |
-| Errors | all ticket faults are `forbidden`; no empty-body check; no "ticket spent" wording | `gone` (410) for expired/used, `too_large` 413, `limit` 429, `unavailable` 503 + `Retry-After`; an empty body is refused before `take`; any failure after `take` says "this ticket is now spent" and sets `ticketSpent: true` |
-| Response | `{ operation, ...view(meta) }` | `{ ok, operation, id, version, title, bytes, url, viewerUrl, note? }` |
-| Body checks | bounded read, strict UTF-8 | same, plus a host-specific limit on the JSON-escaped size (Blobs envelope) |
-| Host check | the handler's `artifactsHost` | `isArtifactsHostRequest`: 404 on any other host, because Netlify routes every path on every alias |
+| URL path | `/api/artifacts/{scope}/upload/{ticket}`, hard-coded in `mintUploadTicket` (`application/upload.ts:119`) and matched by `UPLOAD_PATH` (`http/upload.ts:17`) | a shorter or origin-specific path (for example on a dedicated artifacts origin) |
+| Token | `ut1.<id>.<scope>.<exp>.<sig>`, `sig` from `deps.runtime.signer` (HMAC-SHA256, **hex**, the same signer as view tokens, `application/upload.ts:118`) | an existing ticket format, with its own domain separation and signature encoding, so tickets already in flight stay valid |
+| Ticket id | `ids.shareToken()`: 43 chars (`upload.ts:110`) | a ledger may constrain ids to another shape |
+| Ledger | port `UploadTicketLedger { put, take }`; `put` returns `void` | a per-owner cap on outstanding tickets, which the port cannot express |
+| Where redeem runs | inside `createApiHandler`, before auth (`http/api.ts`, "The ticket in the URL is the credential here") | a **separate, size-constrained function**, so the serving function stays small |
+| Who may update | `assertMayUpdate`: owner or an `admin` grant, via `createCapabilityService` (`upload.ts:75`) | owner only, or any other rule |
+| Pause | none | refusing uploads during maintenance **before** the ticket is spent |
+| Errors | all ticket faults are `forbidden`; no empty-body check; no "ticket spent" wording | `gone` (410) for expired or used, `unavailable` (503 + `Retry-After`), an empty-body refusal before `take`, and "this ticket is now spent" wording after it |
+| Response | `{ operation, ...view(meta) }` | the host's own response shape |
+| Body checks | bounded read, strict UTF-8 | host-specific limits (for example on the encoded size a store accepts) |
+| Host check | the handler's `artifactsHost` | refusing requests that arrive on any other host name |
 
 ### The architectural difference
 
-Left Hook redeems from a **separate function** because redeem runs the validator (cheerio, about 1 MB bundled) and the
-page-serving function is kept free of it so share links and staff views start fast. The kit's redeem lives beside the
-whole REST handler. Even with the validator injected (ADR 0011 section 3), `application/upload.ts` imports
-`createCapabilityService` (`:30`) for the update check and `application/artifacts.ts` for the use cases, so a separate
-bundle that imports `redeemUpload` today also pulls the capability runtime and the comment code reachable from
-`Deps`. How large that graph is, **has not been measured** and this ADR does not guess; the first PR below measures it.
+A host redeems from a **separate function** when redeem runs a heavier validator and the page-serving function must stay
+small so share links and viewers start fast. The kit's redeem lives beside the whole REST handler. Even with the validator
+injected (ADR 0011 section 3), `application/upload.ts` imports `createCapabilityService` (`:30`) for the update check and
+`application/artifacts.ts` for the use cases, so a separate bundle that imports `redeemUpload` today also pulls the
+capability runtime and the comment code reachable from `Deps`. How large that graph is **has not been measured** and this
+ADR does not guess; the first PR below measures it.
 
 The other half is wire compatibility. A ticket is valid for at most 15 minutes (`MAX_TICKET_TTL_SECONDS`, 900), so a
 cutover that cannot verify the old format only costs a drain window. But a **codec** that accepts the host's existing
@@ -69,8 +68,8 @@ type UploadDeps = Pick<Deps, 'store' | 'bodies' | 'runtime' | 'limits' | 'caps' 
 ```
 
 It returns `null` when the request does not match `paths`, so a host can chain it before its own routing; the
-Left Hook function turns `null` into its own 404. `Deps` has a **required** `comments: CommentStore`
-(`application/artifacts.ts`); `UploadDeps` drops it, because a size-pinned function should not have to fabricate a
+host function turns `null` into its own 404. `Deps` has a **required** `comments: CommentStore`
+(`application/artifacts.ts`); `UploadDeps` drops it, because a size-constrained function should not have to fabricate a
 comment store that throws.
 
 `createApiHandler` keeps mounting the same route through the same factory, so there is one redeem path, not a REST one
@@ -82,20 +81,20 @@ and a function one.
 
 ```ts
 interface UploadGuards {
-  /** Runs first. Return a Response to stop (host mismatch, maintenance). Left Hook: its host check. */
+  /** Runs first. Return a Response to stop (host mismatch, maintenance). Example: a host-name check. */
   readonly before?: (request: Request) => Response | null | Promise<Response | null>;
   /** May this minter update this artifact now? Default: the owner. `createApiHandler` passes the capability-based rule. */
   readonly mayUpdate?: (input: { artifactId: string; by: string }) => Promise<boolean>;
-  /** Refuse a body before the ticket is spent, after the size check. Left Hook: the empty-body check. */
+  /** Refuse a body before the ticket is spent, after the size check. Example: an empty-body check. */
   readonly beforeTake?: (input: { declaredBytes: number | null; operation: 'publish' | 'update' }) => void | Promise<void>;
-  /** After the read, before the use case. Left Hook: the JSON-escaped envelope limit. Throws `quota_exceeded`. */
+  /** After the read, before the use case. Example: a limit on the encoded size a store accepts. Throws `quota_exceeded`. */
   readonly afterRead?: (html: string) => void | Promise<void>;
 }
 ```
 
 `tests/architecture.test.ts` already enforces import direction between layers; a sibling test enforces this subpath's
 allowed imports and a **bundle budget** (a number to be set from the measurement in PR 1). The budget lives in the kit
-so a regression is caught where it is introduced, not in Left Hook's bundle test a release later.
+so a regression is caught where it is introduced, not in a host's bundle test a release later.
 
 ### 2. Paths
 
@@ -108,10 +107,9 @@ interface UploadPaths {
 }
 ```
 
-Default: `/api/artifacts/{scope}/upload/{ticket}`. Left Hook: `/u/{scope}/{ticket}` with its existing character classes.
+Default: `/api/artifacts/{scope}/upload/{ticket}`. A host may use, for example, `/u/{scope}/{ticket}`.
 `mintUploadTicket` stops hard-coding the path: it returns `{ ticket, scope, expiresAt, maxBytes }` and the *tool* asks
-`paths.build` (or ADR 0011's `UrlBuilder.upload`), which is what seanspeaks.me already does by rewriting the origin on
-the result (`withUploadOrigin`). `MintedUpload.path` stays, derived from `paths` for current callers.
+`paths.build` (or ADR 0011's `UrlBuilder.upload`), which is what hosts do today by rewriting the origin on the result. `MintedUpload.path` stays, derived from `paths` for current callers.
 
 ### 3. Signer: a codec, not a new signer
 
@@ -124,24 +122,24 @@ interface TicketCodec {
 ```
 
 The default codec is the current code (`ut1.<id>.<scope>.<exp>` signed by `runtime.signer`), unchanged in the bytes it
-produces, so existing hosts and their in-flight tickets are unaffected. Left Hook wraps its existing `signTicket` and
-`verifyTicket` (`upload-ticket.ts`) as a codec, so **tickets minted by the old hand-written tool verify in the
+produces, so existing hosts and their in-flight tickets are unaffected. A host wraps its existing sign and verify
+functions as a codec, so **tickets minted by the old hand-written tool verify in the
 kit's route and the reverse**: no drain window, no dual deploy ordering. The distinct failure reasons are the reason
 the codec returns them rather than a boolean, so the responder can say "expired" (410) differently from "not valid"
-(403), as Left Hook does today.
+(403).
 
-Ticket ids: `IdSource` gains an optional `ticketId?(): string`, falling back to `shareToken()`. Left Hook supplies a
-22-char generator so its ledger accepts what the kit mints.
+Ticket ids: `IdSource` gains an optional `ticketId?(): string`, falling back to `shareToken()`. A host whose ledger constrains
+ids supplies its own generator.
 
 ### 4. Ledger
 
 The port is unchanged except for one clarified rule: **`put` may throw `quota_exceeded`** to refuse a ticket (an owner
-at the cap). Left Hook's `putUploadTicket` returns false; its adapter throws instead, and `mintUploadTicket` lets the
+at the cap). A ledger that reports a cap by returning false throws instead, and `mintUploadTicket` lets the
 error through as the same `DomainError`. `UploadTicketLedgerCapabilities` gains `maxOutstandingPerOwner?: number` so
 a UI or agent can be told. A **conformance suite** (like `asset-store.conformance.test.ts` and
 `embed-grant-store.conformance.test.ts`, which already exist) is exported for ledger authors and pins the two
 properties that matter: `take` is single-use under concurrent racing, and `take` ignores an expired record.
-Left Hook's admin-API ledger and the in-memory one run it.
+Every ledger adapter, including the in-memory one, runs it.
 
 ### 5. Responder and error codes
 
@@ -171,7 +169,7 @@ telling an agent that retrying the same URL is pointless is correct for every ho
 6. bounded read, `guards.afterRead`
 7. the ordinary use case, as the minter: same validator (`deps.pages`), same version guard, same owner rule
 
-This is Left Hook's order, plus the guard seams, and it is what makes "not spent" a promise an agent can rely on.
+This is the order a careful host would choose, plus the guard seams, and it is what makes "not spent" a promise an agent can rely on.
 
 ### 7. What stays out
 
@@ -181,25 +179,22 @@ This is Left Hook's order, plus the guard seams, and it is what makes "not spent
 
 ## Consequences
 
-- Left Hook can delete `upload-route.ts`, the redeem half of `use-cases.ts`, and `upload-endpoint.ts`'s routing, and
-  keep a ~40-line function that builds `createUploadRoute` with its codec, paths, guards and responder. Its separate
-  function and size pin stay, as a deployment choice, enforced by the kit's own budget test too.
-- seanspeaks.me can drop `withUploadOrigin`; its route (`app/api/artifacts/[scope]/upload/[ticket]/route.ts`) becomes
-  a one-line mount.
+- A host can delete its own route and redeem code and keep a small function that builds `createUploadRoute` with its
+  codec, paths, guards and responder. A separate, size-constrained function stays a deployment choice, enforced by the
+  kit's own budget test too.
 - Existing hosts see nothing: default paths, codec, responder and guards are the current behaviour.
 - The kit now has a stable, documented redeem contract, which also lets an agent be told exactly what a failed upload
   did to its ticket.
 - **Unknowns.** (a) The actual size of the `core/upload` graph and whether `application/artifacts.ts` can be kept out of
   a size-pinned bundle at all (it imports events, declaration checks and the share-password module). If it cannot, the
   fallback is moving publish/update's pure parts into a smaller module, a larger refactor than this ADR assumes.
-  (b) Left Hook's page function and upload function share one Netlify site; whether the pin survives importing the
-  kit's `domain/` (a few hundred lines) is measurable but not measured. (c) Whether an artifact `update` through a
-  ticket should ever be allowed to an `admin` grantee on Left Hook: today it is owner-only, and the kit's default
-  (owner or admin grant) is wider; `guards.mayUpdate` lets Left Hook keep owner-only.
+  (b) Whether a host's size constraint survives importing the kit's `domain/` (a few hundred lines): measurable, not
+  measured. (c) Whether an artifact `update` through a ticket should ever be allowed to an `admin` grantee: the kit's
+  default (owner or admin grant) is wider than some hosts want; `guards.mayUpdate` lets a host keep owner-only.
 
 ## Alternatives considered
 
-- **Port Left Hook's route into the kit as-is** (`/u/…`, its signer). Fixes Left Hook, breaks every kit host that
+- **Adopt one host's route into the kit as-is** (its path, its signer). Fixes that host, breaks every kit host that
   already hands out `/api/artifacts/…/upload/…` URLs, and bakes one host's naming into the core.
 - **Make hosts re-sign into the kit's format and drain.** Works because tickets live minutes, but it makes cutover a
   two-step deploy and leaves nothing for the next host with a different format. A codec costs about the same code.
@@ -224,6 +219,5 @@ prerequisites for step 4 here; the rest can ship in parallel.
 4. **Guards and the order of checks** (`before`, `beforeTake`, `afterRead`, `mayUpdate`, write gate, "ticket spent"
    detail). S/M.
 5. **Ledger conformance suite and `put` may throw `quota_exceeded`.** S.
-6. **Left Hook adoption** (lefthook.com repo): its codec, paths, guards and a ledger adapter that throws; shadow-run the
-   kit route on a preview deploy beside the old one using tickets minted by the old tool (proves codec
-   compatibility); flip `netlify.toml` `/u/*` to the new function; delete the old route code.
+6. **Host adoption.** A host supplies its codec, paths, guards and a ledger adapter; shadow-runs the kit route beside its
+   old one using tickets minted by the old tool (proves codec compatibility); repoints its route; deletes the old code.

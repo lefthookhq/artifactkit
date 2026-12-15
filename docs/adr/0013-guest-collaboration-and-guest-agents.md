@@ -42,9 +42,9 @@ public MCP server or as a kit-run isolated endpoint, and a host may run both. Gu
 according to the grant, never according to a global switch.** Identity stays the verified guest; the agent is always
 visibly an agent.
 
-Decisions taken by Sean on 2026-12-15, folded in below: per-grant agent options with defaults off; the invite type
+Decisions taken on 2026-12-15, folded in below: per-grant agent options with defaults off; the invite type
 (role) sets what an agent gets, default `commenter`, `maxRole` default `commenter`; OAuth first, keys second; the
-endpoint is injectable and not tied to a separate function or subdomain; and Left Hook runs it inside its public MCP.
+endpoint is injectable and not tied to a separate function or subdomain; and a host may run it inside its existing public MCP server.
 
 Sections (a) to (h) answer the questions in the order the design needs them.
 
@@ -228,13 +228,13 @@ Defaults: `GuestRoute` is `/guest`; `GuestContract` is MCP over Streamable HTTP 
 
 **Two mounts, both supported and documented; a host may run both.**
 
-1. **Embedded in the host's existing public MCP server** (Left Hook's choice: Left Hook's public MCP). The host's server
+1. **Embedded in the host's existing public MCP server** (the choice of a host that already runs a public MCP). The host's server
    keeps its own route, OAuth and transport; the kit contributes `registerGuestTools(host, deps, options)`, which mirrors
    `registerArtifactTools` (`tools.ts:886`). Here **one tool set serves both kinds of caller**: `artifact_get` is the
    same tool for a staff principal and a guest principal, and what differs is the policy it consults. The composite
    policy sends a team principal to `visibilityPolicy` (ADR 0011) and a `GuestPrincipal` to `agentGrantPolicy`, and
    `specsFor(context)` returns the tools **this principal** may call. The host's server must therefore ask the kit for the
-   tool list per request (per-request `McpServer` construction, as seanspeaks.me does, or a `tools/list` hook).
+   tool list per request (per-request `McpServer` construction, as hosts already do, or a `tools/list` hook).
 2. **The kit's own isolated endpoint**: `createGuestMcpEndpoint({ deps, auth, route?, contract?, tools? })` returns
    `(request: Request) => Promise<Response | null>` (null when `route` does not match), a zero-dependency stateless MCP
    server for hosts that do not want guests anywhere near their staff MCP, or have none. It is also what an
@@ -396,7 +396,7 @@ does not change the model.
 |---|---|---|
 | Domain and use cases | `AgentAccess` on grants, link and invites, `AgentKeyRecord`, `Proposal`, mint/revoke/authenticate, effective-authority evaluation, proposal accept/reject | |
 | Ports | `AgentKeyStore`, `ProposalStore`, `AccessStore.listForEmail`, `AgentCallAudit` (optional), `RateLimiter` (exists); route, contract and tool-set ports (section c) | implementations on its database; **a shared `RateLimiter` for more than one instance** |
-| Adapters | memory, Postgres, Supabase, with a conformance suite | Blobs/other stores if it has them |
+| Adapters | memory, Postgres, Supabase, with a conformance suite | stores of its own, if it has them |
 | Tools and endpoint | `registerGuestTools` (embedded), `createGuestMcpEndpoint` (isolated), per-credential `specsFor`, forced origin, attestation, default route/contract/tool set | where to mount, which names and wording (`ToolCatalog`), whether to run one mount or both |
 | HTTP | mint/list/revoke routes (owner and holder), proposal routes | mounting them on the right origin; CORS; TLS |
 | Identity | tiers and the step-up rule; `levelFor` | **establishing a verified email** (ADR 0004's code flow or its own) and handing the kit an `AccessIdentity`; the access page chrome if it replaces the kit's |
@@ -405,11 +405,9 @@ does not change the model.
 | OAuth | nothing new: reuses `delegatedAuth`/`bearerAuth` seams in `mcp/auth.ts`; `agentKeyAuth` composes beside them | the authorization server it already runs for its MCP, with a **verified-email login for non-staff** so a guest resolves to `{kind:'guest', email}`; token revocation |
 | Abuse response | events and revoke primitives | who reads the logs and what they do |
 
-Left Hook specifically: it mounts the **embedded** form inside its public MCP (it may later also run the isolated one).
-Its comments live behind `comment-store-http.ts` with the `origin` column from ADR 0010's migration; with the move to the kit's Postgres adapter
-(ADR 0011 section 9) the agent-key, proposal and grant tables sit in the same database. Guest
-`authorId` values (`guest:<email>`) must be accepted by the admin comment route. Its OAuth authorization server needs a
-non-staff path (verified email) that yields a guest principal; staff keep their current allow-list path unchanged.
+A host that mounts the **embedded** form needs its comment store to accept guest `authorId` values (`guest:<email>`) and
+its authorization server to offer a non-staff path (verified email) that yields a guest principal, leaving its existing
+team login unchanged.
 
 ## Consequences
 
@@ -425,11 +423,11 @@ non-staff path (verified email) that yields a guest principal; staff keep their 
   bounded by the grants themselves, by `agentMaxRole`, by limits keyed on the holder, and by per-holder revoke.
 - There is real new surface: stores, a public endpoint, a mail flow, a review path. It ships in small, default-off PRs
   with each protection (limits, forced origin, proposals) landing **before** the endpoint can be turned on.
-- **Unknowns, stated plainly.** (1) Whether Left Hook's tool registry can return a per-principal tool list; its
-  `registerArtifactTools` today returns static `tools` and `handlers`. If not, the embedded mount needs a registry change
-  there, which is Left Hook work, not kit work. (2) Whether BodyStore adapters' `removeArtifact(id)` removes keys beyond
+- **Unknowns, stated plainly.** (1) Whether a host's tool registry can return a per-principal tool list; the kit's
+  `registerArtifactTools` registers a static set. If a host's registry cannot, the embedded mount needs a registry change
+  on the host side. (2) Whether BodyStore adapters' `removeArtifact(id)` removes keys beyond
   `${id}/${version}` (proposal bodies assume a prefix sweep); implementation-defined per adapter, or proposal bodies get
-  their own store method. (3) Cost of the per-call authority read: after Left Hook's move to the kit's Postgres adapter
+  their own store method. (3) Cost of the per-call authority read: on the kit's Postgres adapter
   it is one indexed query (plus `listForEmail` for OAuth guests), so no cache is proposed; revisit on measurement.
   (4) Whether the zero-dependency stateless MCP handler satisfies the clients we care about; the PR that ships it runs a
   conformance pass and records what it found. (5) Any legal or privacy position on an outsider's agent processing a
@@ -452,8 +450,8 @@ non-staff path (verified email) that yields a guest principal; staff keep their 
   A key per artifact makes the blast radius a design property.
 - **One global switch for agent edits** (direct or proposal for the whole artifact). Simpler, and wrong: owners trust
   collaborators differently. The three options live on the grant.
-- **A separate Netlify function or subdomain as the only deployment.** Safe by isolation, but it forces every host to run
-  a second server and a second OAuth surface; the embedded mount is what Left Hook wants. Isolation remains available as
+- **A separate function or subdomain as the only deployment.** Safe by isolation, but it forces every host to run
+  a second server and a second OAuth surface; hosts with an existing public MCP want the embedded mount. Isolation remains available as
   the kit's own endpoint.
 - **Guest edits as a fork** (a copy the guest owns). Cleaner isolation, but it breaks "same id and links" and creates
   orphans nobody is accountable for. A proposal keeps the owner's artifact the single place of truth.
@@ -488,5 +486,5 @@ Ordered PRs, each independently releasable, default-off. Depends on ADR 0011 PRs
 8. **Proposals.** Domain, `ProposalStore` (memory, Postgres), `artifact_update` routing by `approval`, owner tools
    `artifact_proposals` and `artifact_proposal_decide`, `artifact_proposal_status`, events, expiry sweep. L.
 9. **Chrome.** "Connect your agent" on the access page, key list in the console, proposal review panel. M/L, browser bundle.
-10. **Left Hook adoption.** Non-staff verified-email login in its OAuth server yielding a guest principal; embedded mount
-    in its public MCP (resolve unknown 1); admin comment route accepts `guest:` authors; enable per grant, never globally.
+10. **Host adoption.** A non-staff verified-email login yielding a guest principal; the embedded mount in the host's public
+    MCP (resolve unknown 1); a comment store that accepts `guest:` authors; enable per grant, never globally.
