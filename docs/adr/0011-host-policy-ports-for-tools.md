@@ -317,7 +317,7 @@ refuses to lose). The kit never reads `ownerOrg` to authorize; hosts do, in thei
 
 A host that keeps artifacts in a store with an etag-style primitive could be accommodated by an optional concurrency
 token (`getWithToken`, `expectToken`, a `conditionalToken` capability). **Decision: not built.** The kit's contract is
-`expectVersion`; in the Postgres adapter it is one conditional `UPDATE` (`docs/integrate-internal-mcp.md`), and an
+`expectVersion`; in the Postgres adapter it is one conditional `UPDATE` (`docs/integrate-existing-mcp-server.md`), and an
 adapter built per invocation can already carry a token privately through `putWithBodies`. Hosts that need a guarantee
 use the Postgres adapter. Moving existing data onto it (schema, an idempotent import that copies ids and share tokens
 verbatim and sets `visibility` and `ownerOrg` explicitly, a read-through period, then retiring the old store) is host
@@ -342,7 +342,7 @@ work; the kit supplies the schema and keeps 22-char ids and existing share links
 
 ## Alternatives considered
 
-- **Keep the host's tools and share only the use cases.** Which is what `docs/integrate-internal-mcp.md` proposed
+- **Keep the host's tools and share only the use cases.** Which is what `docs/integrate-existing-mcp-server.md` proposed
   ("tool handlers stay"). It leaves two tool surfaces to keep in sync and is the state we are leaving.
 - **A host subclass or override map per tool.** Maximum flexibility, but every override re-implements the rules the kit
   exists to own (version guard, owner check, validation). Ports at the *decision* points keep the rules in one place.
