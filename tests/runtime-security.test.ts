@@ -26,7 +26,7 @@ import { createAssetsModule } from '../src/application/capabilities/assets.ts';
 import { filesModule } from '../src/application/capabilities/files.ts';
 import { fakeMcp } from './fake-mcp.ts';
 import { PAGE_HTML, PEOPLE, TOKENS, runtimeDeps } from './runtime-harness.ts';
-import { pgliteHarness, supabaseHarness, type Harness } from './helpers.ts';
+import { TEST_SCHEMA, pgliteHarness, supabaseHarness, type Harness } from './helpers.ts';
 
 const sampler: Sampler = {
   capabilities: { tools: true, images: true, maxToolRounds: 4 },
@@ -166,7 +166,8 @@ describe('view tokens and blob tokens are not interchangeable', () => {
 
 describe('as_level narrows and never raises, also through the native DocStores', () => {
   const natives: [string, () => Promise<Harness>][] = [
-    ['postgres', pgliteHarness],
+    ['postgres', () => pgliteHarness()],
+    ['postgres (own schema)', () => pgliteHarness(TEST_SCHEMA)],
     ['supabase', supabaseHarness],
   ];
   for (const [name, make] of natives) {

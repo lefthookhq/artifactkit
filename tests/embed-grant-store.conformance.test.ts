@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { createFsAdapter, createFsEmbedGrantStore } from '../src/adapters/fs/index.ts';
 import { createMemoryAdapter } from '../src/adapters/memory/index.ts';
-import { EMBED_GRANT_SCHEMA_SQL, createPostgresAdapter } from '../src/adapters/postgres/index.ts';
+import { EMBED_GRANT_SCHEMA_SQL, createPostgresAdapter, embedGrantSchemaSql, pgNames } from '../src/adapters/postgres/index.ts';
 import { asArtifactId } from '../src/domain/artifact/artifact.ts';
 import type { EmbedGrant } from '../src/domain/artifact/embed.ts';
 import type { EmbedGrantStore } from '../src/ports/embed-grant-store.ts';
@@ -37,6 +37,12 @@ const adapters: [name: string, make: (t: TestContext) => Promise<EmbedGrantStore
     t.after(() => db.close());
     await db.exec(EMBED_GRANT_SCHEMA_SQL);
     return createPostgresAdapter(pool).embeds;
+  }],
+  ['Postgres (PGlite, own schema)', async (t) => {
+    const { pool, db } = await pgliteDb('artifactkit');
+    t.after(() => db.close());
+    await db.exec(embedGrantSchemaSql(pgNames({ schema: 'artifactkit' })));
+    return createPostgresAdapter(pool, { schema: 'artifactkit' }).embeds;
   }],
 ];
 

@@ -321,7 +321,10 @@ token (`getWithToken`, `expectToken`, a `conditionalToken` capability). **Decisi
 adapter built per invocation can already carry a token privately through `putWithBodies`. Hosts that need a guarantee
 use the Postgres adapter. Moving existing data onto it (schema, an idempotent import that copies ids and share tokens
 verbatim and sets `visibility` and `ownerOrg` explicitly, a read-through period, then retiring the old store) is host
-work; the kit supplies the schema and keeps 22-char ids and existing share links valid (`artifact.ts:25`).
+work; the kit supplies the schema and keeps 22-char ids and existing share links valid (`artifact.ts:25`). A host whose
+database already has tables named like the kit's (`artifact_meta`, `comment`, ...) with other columns installs the adapter
+in a schema of its own, `createPostgresAdapter(pool, { schema })`, which qualifies every table and function
+(`docs/native-stores.md`); the default layout is unchanged.
 
 ## Consequences
 

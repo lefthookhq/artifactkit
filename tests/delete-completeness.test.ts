@@ -18,14 +18,14 @@ import { deleteArtifact, getArtifact, publishArtifact, purgeArtifactRemnants, up
 import { createMemoryAdapter, createMemoryAccessRequestStore, createMemoryVerificationCodeStore } from '../src/adapters/memory/index.ts';
 import { createFsAdapter } from '../src/adapters/fs/index.ts';
 import { createKvAdapter } from '../src/adapters/cloudflare/kv.ts';
-import { createPostgresAdapter, EMBED_GRANT_SCHEMA_SQL } from '../src/adapters/postgres/index.ts';
+import { createPostgresAdapter, EMBED_GRANT_SCHEMA_SQL, embedGrantSchemaSql, pgNames } from '../src/adapters/postgres/index.ts';
 import { createSupabaseAdapter } from '../src/adapters/supabase/index.ts';
 import { nodeRuntime } from '../src/adapters/runtime/node.ts';
 import type { ThreadId, ThreadState } from '../src/domain/comment/thread.ts';
 import type { StateEntry } from '../src/domain/state/state.ts';
 import { DEFAULT_ACCESS } from '../src/domain/access.ts';
 import type { ArtifactRemovalHook } from '../src/ports/index.ts';
-import { fakeKv, freshPglite, freshSupabaseDb, PAGE } from './helpers.ts';
+import { TEST_SCHEMA, fakeKv, freshPglite, freshSupabaseDb, PAGE } from './helpers.ts';
 
 const runtime = () => nodeRuntime({ secret: 'test-secret-value-0123456789' });
 const AT = '2026-01-01T00:00:00.000Z';
@@ -84,11 +84,13 @@ const makeKv: Make = async () => {
   return { blobBodies: true, deps: { store: a.store, bodies: a.bodies, comments: a.comments, state: a.state, runtime: runtime() } };
 };
 
-const makePostgres: Make = async () => {
-  const { pool, db } = await freshPglite();
-  await db.exec(EMBED_GRANT_SCHEMA_SQL); // opt-in schema, not part of adapter.schema
-  await pool.query('truncate artifact_state, artifact_blob, artifact_invite, artifact_view cascade');
-  const a = createPostgresAdapter(pool);
+const makePostgres = (schema?: string): Make => async () => {
+  const { pool, db } = await freshPglite(schema);
+  const t = (name: string) => (schema === undefined ? name : `"${schema}".${name}`);
+  // opt-in schema, not part of adapter.schema
+  await db.exec(schema === undefined ? EMBED_GRANT_SCHEMA_SQL : embedGrantSchemaSql(pgNames({ schema })));
+  await pool.query(`truncate ${['artifact_state', 'artifact_blob', 'artifact_invite', 'artifact_view'].map(t).join(', ')} cascade`);
+  const a = createPostgresAdapter(pool, schema === undefined ? {} : { schema });
   const count = async (sql: string, id: string) => Number(((await pool.query(sql, [id])).rows[0] as { n: number | string }).n);
   return {
     blobBodies: true,
@@ -97,14 +99,14 @@ const makePostgres: Make = async () => {
       caps: { grants: a.grants, docs: a.docs }, runtime: runtime(),
     },
     rows: async (id) => ({
-      artifact_meta: await count('select count(*) n from artifact_meta where id = $1', id),
-      artifact_version: await count('select count(*) n from artifact_version where artifact_id = $1', id),
-      artifact_blob: await count('select count(*) n from artifact_blob where artifact_id = $1', id),
-      comment_thread: await count('select count(*) n from comment_thread where artifact_id = $1', id),
-      comment: await count('select count(*) n from comment where thread_id in (select id from comment_thread where artifact_id = $1)', id),
-      artifact_state: await count('select count(*) n from artifact_state where artifact_id = $1', id),
-      artifact_invite: await count('select count(*) n from artifact_invite where artifact_id = $1', id),
-      artifact_view: await count('select count(*) n from artifact_view where artifact_id = $1', id),
+      artifact_meta: await count(`select count(*) n from ${t('artifact_meta')} where id = $1`, id),
+      artifact_version: await count(`select count(*) n from ${t('artifact_version')} where artifact_id = $1`, id),
+      artifact_blob: await count(`select count(*) n from ${t('artifact_blob')} where artifact_id = $1`, id),
+      comment_thread: await count(`select count(*) n from ${t('comment_thread')} where artifact_id = $1`, id),
+      comment: await count(`select count(*) n from ${t('comment')} where thread_id in (select id from ${t('comment_thread')} where artifact_id = $1)`, id),
+      artifact_state: await count(`select count(*) n from ${t('artifact_state')} where artifact_id = $1`, id),
+      artifact_invite: await count(`select count(*) n from ${t('artifact_invite')} where artifact_id = $1`, id),
+      artifact_view: await count(`select count(*) n from ${t('artifact_view')} where artifact_id = $1`, id),
     }),
   };
 };
@@ -137,7 +139,8 @@ const adapters: [string, Make][] = [
   ['memory', makeMemory],
   ['fs', makeFs],
   ['cloudflare-kv', makeKv],
-  ['postgres (pglite)', makePostgres],
+  ['postgres (pglite)', makePostgres()],
+  ['postgres (pglite, own schema)', makePostgres(TEST_SCHEMA)],
   ['supabase (pglite)', makeSupabase],
 ];
 
@@ -258,23 +261,24 @@ for (const [name, make] of adapters) {
   });
 }
 
-test('postgres: store.remove alone also removes the artifact\'s comment threads and comments', async () => {
-  const { pool } = await freshPglite();
-  const a = createPostgresAdapter(pool);
+for (const schema of [undefined, TEST_SCHEMA]) test(`postgres${schema ? ' (own schema)' : ''}: store.remove alone also removes the artifact\'s comment threads and comments`, async () => {
+  const { pool } = await freshPglite(schema);
+  const a = createPostgresAdapter(pool, schema === undefined ? {} : { schema });
   const deps: Deps = { store: a.store, bodies: a.bodies, comments: a.comments, runtime: runtime() };
   const { meta } = await publishArtifact(deps, { title: 'T', html: PAGE, owner: 'alex' });
   await a.comments.putThread(threadOf(meta.id, 'thr_direct'));
   await a.store.remove(meta.id);
   assert.deepEqual(await a.comments.listThreads(meta.id), []);
-  assert.equal(Number(((await pool.query('select count(*) n from comment')).rows[0] as { n: number | string }).n), 0);
+  assert.equal(Number(((await pool.query(`select count(*) n from ${schema ? `"${schema}".` : ''}comment`)).rows[0] as { n: number | string }).n), 0);
 });
 
-test('postgres: a body whose key is not a version is persisted, readable by a fresh adapter, and swept', async () => {
-  const { pool } = await freshPglite();
-  const first = createPostgresAdapter(pool);
+for (const schema of [undefined, TEST_SCHEMA]) test(`postgres${schema ? ' (own schema)' : ''}: a body whose key is not a version is persisted, readable by a fresh adapter, and swept`, async () => {
+  const { pool } = await freshPglite(schema);
+  const opts = schema === undefined ? {} : { schema };
+  const first = createPostgresAdapter(pool, opts);
   await first.bodies.put('art_x/proposal-1', '<p>proposal</p>');
   // A second adapter instance shares no memory with the first: the body must be in the database.
-  const second = createPostgresAdapter(pool);
+  const second = createPostgresAdapter(pool, opts);
   assert.equal(await second.bodies.get('art_x/proposal-1'), '<p>proposal</p>');
   await first.bodies.put('art_x/proposal-1', '<p>edited</p>');
   assert.equal(await second.bodies.get('art_x/proposal-1'), '<p>edited</p>');

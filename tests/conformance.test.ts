@@ -19,14 +19,15 @@ import {
 import { createDbService, type DbActor } from '../src/application/db.ts';
 import { docStoreOverState } from '../src/adapters/docstore/over-state.ts';
 import { inProcessLock } from '../src/adapters/runtime/node.ts';
-import { freshPglite, fsHarness, kvHarness, memoryHarness, PAGE, pgliteHarness, postgresHarness, freshSupabaseDb, supabaseHarness, type Harness } from './helpers.ts';
+import { TEST_SCHEMA, freshPglite, fsHarness, kvHarness, memoryHarness, PAGE, pgliteHarness, postgresHarness, freshSupabaseDb, supabaseHarness, type Harness } from './helpers.ts';
 
 const adapters: [string, () => Promise<Harness>][] = [
   ['memory', memoryHarness],
   ['fs', fsHarness],
   ['cloudflare-kv', kvHarness],
   ['supabase', supabaseHarness],
-  ['postgres (pglite)', pgliteHarness],
+  ['postgres (pglite)', () => pgliteHarness()],
+  ['postgres (pglite, own schema)', () => pgliteHarness(TEST_SCHEMA)],
   ...(process.env.ARTIFACTKIT_PG_URL ? ([['postgres', postgresHarness]] as [string, () => Promise<Harness>][]) : []),
 ];
 
@@ -229,6 +230,7 @@ const runtimeAdapters: [string, () => Promise<{ grants: GrantStore; docs: DocSto
   ['memory', async () => createMemoryAdapter()],
   ['fs', async () => createFsAdapter(await mkdtemp(join(tmpdir(), 'artifactkit-rt-')))],
   ['postgres (pglite)', async () => createPostgresAdapter((await freshPglite()).pool)],
+  ['postgres (pglite, own schema)', async () => createPostgresAdapter((await freshPglite(TEST_SCHEMA)).pool, { schema: TEST_SCHEMA })],
   ['supabase (pglite)', async () => {
     return createSupabaseAdapter((await freshSupabaseDb()).client);
   }],
