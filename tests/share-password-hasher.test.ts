@@ -276,3 +276,29 @@ test('when the host persists the rewrite, the unlock proof is keyed by the store
   const followed = await handler(new Request(`https://artifacts.test${res.headers.get('location')}`));
   assert.equal(followed.status, 200, 'the redirect unlocks instead of returning to the form');
 });
+
+test('an owner changing the passphrase while a rewrite is in flight does not unlock with the old one', async () => {
+  const harness = await memoryHarness();
+  const base = { ...harness.deps, passwordHasher: demoHasher() };
+  const { meta } = await publishArtifact(base, { title: 'T', html: PAGE, owner: 'alex' });
+  const { token } = await shareArtifact(base, { id: meta.id, by: 'alex', password: PASSWORD });
+  const old = `argon2id$s0$${createHash('sha256').update(`s0:${PASSWORD}`).digest('hex')}`;
+  await base.store.put({ ...(await base.store.get(meta.id))!, sharePasswordHash: old } as never);
+
+  const deps = {
+    ...base,
+    // The owner sets a new passphrase mid-flight; a correct compare-and-set callback then declines to write.
+    onSharePasswordStale: async () => {
+      await shareArtifact(base, { id: meta.id, by: 'alex', password: 'a brand new secret' });
+    },
+  };
+  const res = await createArtifactHandler({ deps, artifactsHost: 'artifacts.test', frameAncestors: [] })(
+    new Request(`https://artifacts.test/s/${token}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ password: PASSWORD }).toString(),
+    }),
+  );
+  assert.equal(res.status, 401);
+  assert.equal(res.headers.get('location'), null);
+});

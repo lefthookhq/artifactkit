@@ -299,7 +299,10 @@ export async function verifyShareGatePassword(
   }
   try {
     const now = (await deps.store.get(target.artifactId))?.sharePasswordHash;
-    return { ok: true, passphrase: now || target.passphrase };
+    if (!now || now === target.passphrase) return { ok: true, passphrase: target.passphrase };
+    // The stored hash moved while the callback ran: the host's rewrite, or the owner changing the
+    // passphrase. A proof is only ever minted for a hash this visitor's passphrase actually verifies.
+    return (await verifySharePassword(password, now, deps)) ? { ok: true, passphrase: now } : { ok: false };
   } catch {
     return { ok: true, passphrase: target.passphrase };
   }
