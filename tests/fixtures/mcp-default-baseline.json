@@ -1,0 +1,1028 @@
+[
+  {
+    "specs": [
+      {
+        "name": "artifact_publish",
+        "title": "Publish an artifact",
+        "description": "Publish one self-contained HTML page as a versioned artifact and return its id. Inline all CSS, JavaScript, images and fonts; libraries may load from a CDN allowlist. The page cannot make network calls at view time, so anything it shows must ship inside the file.",
+        "inputSchema": {
+          "type": "object",
+          "required": [
+            "title",
+            "html"
+          ],
+          "properties": {
+            "title": {
+              "type": "string",
+              "description": "Short human title (max 120 characters)"
+            },
+            "html": {
+              "type": "string",
+              "description": "One complete HTML document"
+            },
+            "description": {
+              "type": "string",
+              "description": "Optional one-line summary (max 500 characters)"
+            },
+            "capabilities": {
+              "type": "object",
+              "description": "Runtime capabilities the page uses, keyed by name: { \"db\": {}, \"user\": { \"scopes\": [\"profile\"] } }. Names this kit serves: user, db, artifact (alias self), comments, permissions, downloads. Unknown names and bad config are refused with the reason.",
+              "additionalProperties": true
+            },
+            "contract": {
+              "type": "string",
+              "description": "Pin the runtime contract the page was written against, e.g. \"claude-0.2.75\", or \"latest\"."
+            },
+            "normalize": {
+              "type": "boolean",
+              "description": "Opt in: if html is a fragment (a <title>, <style>, markup, <script>; no doctype), wrap it into a complete document with the standard skeleton. A complete document is never changed."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "artifact_update",
+        "title": "Update an artifact",
+        "description": "Add a new version. Pass either the whole new html or a list of ordered literal edits. expectedVersion is required: read the artifact first and pass the version you saw — a stale value is refused rather than overwriting someone else.",
+        "inputSchema": {
+          "type": "object",
+          "required": [
+            "id",
+            "expectedVersion"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "Artifact id, e.g. art_1a2b3c4d5e6f7g8h"
+            },
+            "expectedVersion": {
+              "type": "number",
+              "description": "The version you read"
+            },
+            "html": {
+              "type": "string",
+              "description": "Replacement document (omit when using edits)"
+            },
+            "edits": {
+              "type": "array",
+              "description": "Ordered literal replacements; each oldStr must match exactly once",
+              "items": {
+                "type": "object",
+                "required": [
+                  "oldStr",
+                  "newStr"
+                ],
+                "properties": {
+                  "oldStr": {
+                    "type": "string"
+                  },
+                  "newStr": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "title": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            },
+            "capabilities": {
+              "type": "object",
+              "description": "Omit to keep the stored capabilities. {} clears them. A non-empty object is the FULL new set, not a merge.",
+              "additionalProperties": true
+            },
+            "contract": {
+              "type": "string",
+              "description": "Re-pin the runtime contract; omit to keep it."
+            },
+            "normalize": {
+              "type": "boolean",
+              "description": "Opt in: if html is a fragment (a <title>, <style>, markup, <script>; no doctype), wrap it into a complete document with the standard skeleton. A complete document is never changed."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "artifact_upload_url",
+        "title": "Get a one-time upload URL",
+        "description": "For a page or data seed too large to pass through your context: returns a short-lived, single-use URL that accepts the HTML as the body of a PUT (curl -T page.html \"<url>\"), then publishes or updates exactly as artifact_publish / artifact_update would, with the same version guard and permission checks. The ticket is scoped to one artifact and one operation, expires in minutes, and is capped at the page size limit.",
+        "inputSchema": {
+          "type": "object",
+          "required": [
+            "operation"
+          ],
+          "properties": {
+            "operation": {
+              "type": "string",
+              "enum": [
+                "publish",
+                "update"
+              ]
+            },
+            "title": {
+              "type": "string",
+              "description": "Required for publish; optional new title for update"
+            },
+            "id": {
+              "type": "string",
+              "description": "Required for update: the artifact id"
+            },
+            "expectedVersion": {
+              "type": "number",
+              "description": "Required for update: the version you read"
+            },
+            "description": {
+              "type": "string"
+            },
+            "capabilities": {
+              "type": "object",
+              "description": "As artifact_publish; fixed now, not by the uploader",
+              "additionalProperties": true
+            },
+            "contract": {
+              "type": "string"
+            },
+            "normalize": {
+              "type": "boolean",
+              "description": "Wrap an HTML fragment into a complete document on arrival"
+            },
+            "ttlSeconds": {
+              "type": "number",
+              "description": "Default 300, max 900"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "artifact_get",
+        "title": "Read an artifact",
+        "description": "Return an artifact’s metadata and its HTML (current version, or a named one).",
+        "inputSchema": {
+          "type": "object",
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "Artifact id, e.g. art_1a2b3c4d5e6f7g8h"
+            },
+            "version": {
+              "type": "number",
+              "description": "Defaults to current"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "artifact_list",
+        "title": "List artifacts",
+        "description": "List the artifacts you own, newest first.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "limit": {
+              "type": "number",
+              "description": "Default 20, max 100"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "artifact_search",
+        "title": "Search artifact versions",
+        "description": "Search the text of every version you own, including versions that are no longer current. Every whitespace-separated term must appear, case-insensitively; one result per matching version, with a plain-text snippet. Pass artifactId to search one artifact: the answer then also carries a history summary (which versions said this, ascending, and whether the current one does). Matching is linear and exact text search; regex is not available. Bounded: at most 50 artifacts, 200 versions, 4 MB of HTML and 50 matches per call — 200 matches when artifactId names one artifact — and a truncated flag says a bound stopped the walk.",
+        "annotations": {
+          "readOnlyHint": true,
+          "openWorldHint": false
+        },
+        "inputSchema": {
+          "type": "object",
+          "required": [
+            "query"
+          ],
+          "properties": {
+            "query": {
+              "type": "string",
+              "description": "Text to find; every whitespace-separated term must appear"
+            },
+            "artifactId": {
+              "type": "string",
+              "description": "Search one artifact instead of everything you own"
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "description": "Matches to return. Default and max 50 across artifacts, or 200 when artifactId names one"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "artifact_review",
+        "title": "Preview an artifact",
+        "description": "Show an owned artifact version as a private static snapshot in clients that support MCP Apps.",
+        "annotations": {
+          "readOnlyHint": true,
+          "openWorldHint": false
+        },
+        "inputSchema": {
+          "type": "object",
+          "required": [
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "Artifact id, e.g. art_1a2b3c4d5e6f7g8h"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      },
+      {
+        "name": "artifact_comments",
+        "title": "Read artifact comments",
+        "description": "Read comment threads, anchored quotes, and recent replies. Pass threadId to page through all replies in one thread.",
+        "annotations": {
+          "readOnlyHint": true,
+          "openWorldHint": false
+        },
+        "inputSchema": {
+          "type": "object",
+          "required": [
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "Artifact id, e.g. art_1a2b3c4d5e6f7g8h"
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "threadId": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "name": "artifact_comment_reply",
+        "title": "Post a reply to a comment",
+        "description": "Post a reply as the signed-in user. Use only when the user confirms the exact text to post.",
+        "annotations": {
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false
+        },
+        "inputSchema": {
+          "type": "object",
+          "required": [
+            "id",
+            "threadId",
+            "body"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "Artifact id, e.g. art_1a2b3c4d5e6f7g8h"
+            },
+            "threadId": {
+              "type": "string"
+            },
+            "body": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          }
+        }
+      },
+      {
+        "name": "artifact_events",
+        "title": "Read artifact events",
+        "description": "Poll an owned artifact’s event log. Pass the returned cursor as after on the next call. A full page can have more events.",
+        "annotations": {
+          "readOnlyHint": true,
+          "openWorldHint": false
+        },
+        "inputSchema": {
+          "type": "object",
+          "required": [
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "Artifact id, e.g. art_1a2b3c4d5e6f7g8h"
+            },
+            "after": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          }
+        }
+      },
+      {
+        "name": "artifact_share",
+        "title": "Share an artifact",
+        "description": "Return a public link that shows the current version to anyone, no login. Sharing twice returns the same link; rotate=true replaces it and kills the old one. Set password (4-128 characters) to require a passphrase as well: the link then shows a password page until it is entered, and the password is never returned by any tool. On an already-shared artifact, rotating keeps the passphrase, sending a new one replaces it, and password: \"\" removes it.",
+        "inputSchema": {
+          "type": "object",
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "Artifact id, e.g. art_1a2b3c4d5e6f7g8h"
+            },
+            "rotate": {
+              "type": "boolean"
+            },
+            "password": {
+              "type": "string",
+              "anyOf": [
+                {
+                  "const": ""
+                },
+                {
+                  "minLength": 4,
+                  "maxLength": 128
+                }
+              ],
+              "description": "Passphrase required before the link serves the page. Omit to leave the current one alone; \"\" removes it."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "artifact_unshare",
+        "title": "Revoke a share link",
+        "description": "Kill the artifact’s public link.",
+        "inputSchema": {
+          "type": "object",
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "Artifact id, e.g. art_1a2b3c4d5e6f7g8h"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "artifact_state_get",
+        "title": "Read artifact state",
+        "description": "Read one state key a page keeps (the window.storage equivalent). shared=true reads the scope everyone who can see the artifact shares; the artifact must have a share link for that.",
+        "inputSchema": {
+          "type": "object",
+          "required": [
+            "id",
+            "key"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "Artifact id, e.g. art_1a2b3c4d5e6f7g8h"
+            },
+            "key": {
+              "type": "string"
+            },
+            "shared": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "artifact_state_set",
+        "title": "Write artifact state",
+        "description": "Write a state key. Values are strings (JSON-encode structured data). expectRev makes the write conditional: a number means compare-and-set, null means create only. Caps: 256 KB a value, 20 MB an artifact.",
+        "inputSchema": {
+          "type": "object",
+          "required": [
+            "id",
+            "key",
+            "value"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "Artifact id, e.g. art_1a2b3c4d5e6f7g8h"
+            },
+            "key": {
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            },
+            "shared": {
+              "type": "boolean"
+            },
+            "expectRev": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "artifact_state_list",
+        "title": "List artifact state keys",
+        "description": "List the keys of one scope, optionally filtered by prefix.",
+        "inputSchema": {
+          "type": "object",
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "Artifact id, e.g. art_1a2b3c4d5e6f7g8h"
+            },
+            "prefix": {
+              "type": "string"
+            },
+            "shared": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "artifact_data",
+        "title": "Read and write an artifact's database",
+        "description": "Read and write the documents a page keeps with its `db` capability, as you (the owner), under the same access rules the page sees. Paths alternate collection/doc: even segment count = document, odd = collection. Actions: get (collection + doc_id, or path), list (collection), query (collection + query {where, orderBy, limit, cursor}), set (replace), update (merge; {\"__delete__\": true} removes a field), str_replace (one literal in one string field, must match once), delete, batch (ops, at most 50; planned first so a bad op applies nothing). if_version pins a write to the version you read (null = create only); a stale pin is a conflict carrying the current version. as_level narrows what you can do (view, interact, admin) and never raises it. `data/users/<id>/` is private to that person even from you. out_dir saves a read's JSON to a file instead of returning it.",
+        "inputSchema": {
+          "type": "object",
+          "required": [
+            "id",
+            "action"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "Artifact id, e.g. art_1a2b3c4d5e6f7g8h"
+            },
+            "action": {
+              "type": "string",
+              "enum": [
+                "get",
+                "list",
+                "query",
+                "set",
+                "update",
+                "str_replace",
+                "delete",
+                "batch"
+              ]
+            },
+            "collection": {
+              "type": "string",
+              "description": "Collection path (odd segments), e.g. roles"
+            },
+            "doc_id": {
+              "type": "string",
+              "description": "Document id within the collection"
+            },
+            "path": {
+              "type": "string",
+              "description": "A full document path (even segments); instead of collection + doc_id"
+            },
+            "data": {
+              "type": "object",
+              "description": "Document body for set / update"
+            },
+            "query": {
+              "type": "object",
+              "description": "{ where: [{field, op, value}], orderBy: {field, dir}, limit, cursor }"
+            },
+            "if_version": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "description": "Only write if the document is at this version; null means only if absent"
+            },
+            "field": {
+              "type": "string",
+              "description": "str_replace: the string field (dotted path allowed)"
+            },
+            "old_str": {
+              "type": "string"
+            },
+            "new_str": {
+              "type": "string"
+            },
+            "ops": {
+              "type": "array",
+              "description": "batch: [{ op: set|update|delete, path, data?, if_version? }], at most 50",
+              "items": {
+                "type": "object"
+              }
+            },
+            "as_level": {
+              "type": "string",
+              "enum": [
+                "view",
+                "interact",
+                "admin",
+                "owner"
+              ],
+              "description": "Act at a lower level to test what that viewer can do"
+            },
+            "out_dir": {
+              "type": "string",
+              "description": "Write a get/list/query result to <out_dir>/<name>.json and return the path"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "webhook_subscribe",
+        "title": "Subscribe to artifact events",
+        "description": "Create a webhook subscription for events on your artifacts. https only. The signing secret is returned once here and never again; rotate it with the API if it leaks.",
+        "inputSchema": {
+          "type": "object",
+          "required": [
+            "url"
+          ],
+          "properties": {
+            "url": {
+              "type": "string"
+            },
+            "kinds": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "artifactIds": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "webhook_list",
+        "title": "List webhook subscriptions",
+        "description": "List your webhook subscriptions, with their cursors and pending retries.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "webhook_delete",
+        "title": "Remove a webhook subscription",
+        "description": "Delete one of your webhook subscriptions.",
+        "inputSchema": {
+          "type": "object",
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "artifact_delete",
+        "title": "Delete an artifact",
+        "description": "Delete an artifact, every version of it, and its share link. Irreversible.",
+        "inputSchema": {
+          "type": "object",
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "Artifact id, e.g. art_1a2b3c4d5e6f7g8h"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "artifact_publish",
+    "args": {
+      "title": "Q1 plan",
+      "html": "<!doctype html><html><head><title>T</title></head><body><h1>Hello</h1><p>World</p></body></html>",
+      "description": "first"
+    },
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\n  \"id\": \"art_0000000000000001\",\n  \"title\": \"Q1 plan\",\n  \"description\": \"first\",\n  \"version\": 1,\n  \"versions\": [\n    {\n      \"version\": 1,\n      \"bytes\": 96,\n      \"createdAt\": \"2026-01-01T00:00:00.000Z\"\n    }\n  ],\n  \"shareUrl\": null,\n  \"passwordProtected\": false,\n  \"url\": \"https://kit.example/v/art_0000000000000001\",\n  \"capabilities\": {},\n  \"contract\": null\n}"
+        }
+      ]
+    }
+  },
+  {
+    "name": "artifact_publish",
+    "args": {
+      "title": "With capabilities",
+      "html": "<!doctype html><html><head><title>T</title></head><body><h1>Hello</h1><p>World</p></body></html>",
+      "capabilities": {
+        "db": {}
+      }
+    },
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\n  \"id\": \"art_0000000000000002\",\n  \"title\": \"With capabilities\",\n  \"description\": \"\",\n  \"version\": 1,\n  \"versions\": [\n    {\n      \"version\": 1,\n      \"bytes\": 96,\n      \"createdAt\": \"2026-01-01T00:00:00.000Z\"\n    }\n  ],\n  \"shareUrl\": null,\n  \"passwordProtected\": false,\n  \"url\": \"https://kit.example/v/art_0000000000000002\",\n  \"capabilities\": {\n    \"db\": {}\n  },\n  \"contract\": \"claude-0.2.75\"\n}"
+        }
+      ]
+    }
+  },
+  {
+    "name": "artifact_get",
+    "args": {
+      "id": "art_0000000000000001"
+    },
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\n  \"id\": \"art_0000000000000001\",\n  \"title\": \"Q1 plan\",\n  \"description\": \"first\",\n  \"version\": 1,\n  \"versions\": [\n    {\n      \"version\": 1,\n      \"bytes\": 96,\n      \"createdAt\": \"2026-01-01T00:00:00.000Z\"\n    }\n  ],\n  \"shareUrl\": null,\n  \"passwordProtected\": false,\n  \"url\": \"https://kit.example/v/art_0000000000000001\",\n  \"capabilities\": {},\n  \"contract\": null,\n  \"html\": \"<!doctype html><html><head><title>T</title></head><body><h1>Hello</h1><p>World</p></body></html>\"\n}"
+        }
+      ]
+    }
+  },
+  {
+    "name": "artifact_get",
+    "args": {
+      "id": "art_0000000000000001",
+      "version": 9
+    },
+    "result": {
+      "isError": true,
+      "content": [
+        {
+          "type": "text",
+          "text": "{\n  \"error\": \"not_found\",\n  \"message\": \"Artifact art_0000000000000001 has no version 9\"\n}"
+        }
+      ]
+    }
+  },
+  {
+    "name": "artifact_update",
+    "args": {
+      "id": "art_0000000000000001",
+      "expectedVersion": 1,
+      "edits": [
+        {
+          "oldStr": "Hello",
+          "newStr": "Hi"
+        }
+      ],
+      "title": "Q1 plan v2"
+    },
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\n  \"id\": \"art_0000000000000001\",\n  \"title\": \"Q1 plan v2\",\n  \"description\": \"first\",\n  \"version\": 2,\n  \"versions\": [\n    {\n      \"version\": 1,\n      \"bytes\": 96,\n      \"createdAt\": \"2026-01-01T00:00:00.000Z\"\n    },\n    {\n      \"version\": 2,\n      \"bytes\": 93,\n      \"createdAt\": \"2026-01-01T00:00:00.000Z\"\n    }\n  ],\n  \"shareUrl\": null,\n  \"passwordProtected\": false,\n  \"url\": \"https://kit.example/v/art_0000000000000001\",\n  \"capabilities\": {},\n  \"contract\": null\n}"
+        }
+      ]
+    }
+  },
+  {
+    "name": "artifact_update",
+    "args": {
+      "id": "art_0000000000000001",
+      "expectedVersion": 1,
+      "html": "<!doctype html><html><head><title>T</title></head><body><h1>Hello</h1><p>World</p></body></html>"
+    },
+    "result": {
+      "isError": true,
+      "content": [
+        {
+          "type": "text",
+          "text": "{\n  \"error\": \"conflict\",\n  \"message\": \"The artifact changed since it was read; re-read it and retry\",\n  \"id\": \"art_0000000000000001\",\n  \"expectedVersion\": 1,\n  \"currentVersion\": 2\n}"
+        }
+      ]
+    }
+  },
+  {
+    "name": "artifact_list",
+    "args": {},
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\n  \"artifacts\": [\n    {\n      \"id\": \"art_0000000000000001\",\n      \"title\": \"Q1 plan v2\",\n      \"description\": \"first\",\n      \"version\": 2,\n      \"versions\": [\n        {\n          \"version\": 1,\n          \"bytes\": 96,\n          \"createdAt\": \"2026-01-01T00:00:00.000Z\"\n        },\n        {\n          \"version\": 2,\n          \"bytes\": 93,\n          \"createdAt\": \"2026-01-01T00:00:00.000Z\"\n        }\n      ],\n      \"shareUrl\": null,\n      \"passwordProtected\": false,\n      \"url\": \"https://kit.example/v/art_0000000000000001\",\n      \"capabilities\": {},\n      \"contract\": null\n    },\n    {\n      \"id\": \"art_0000000000000002\",\n      \"title\": \"With capabilities\",\n      \"description\": \"\",\n      \"version\": 1,\n      \"versions\": [\n        {\n          \"version\": 1,\n          \"bytes\": 96,\n          \"createdAt\": \"2026-01-01T00:00:00.000Z\"\n        }\n      ],\n      \"shareUrl\": null,\n      \"passwordProtected\": false,\n      \"url\": \"https://kit.example/v/art_0000000000000002\",\n      \"capabilities\": {\n        \"db\": {}\n      },\n      \"contract\": \"claude-0.2.75\"\n    }\n  ]\n}"
+        }
+      ]
+    }
+  },
+  {
+    "name": "artifact_search",
+    "args": {
+      "query": "Hi"
+    },
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\n  \"matches\": [\n    {\n      \"artifactId\": \"art_0000000000000001\",\n      \"title\": \"Q1 plan v2\",\n      \"version\": 2,\n      \"createdAt\": \"2026-01-01T00:00:00.000Z\",\n      \"snippet\": \"Hi World\"\n    }\n  ],\n  \"scanned\": {\n    \"artifacts\": 2,\n    \"versions\": 3,\n    \"truncated\": false\n  }\n}"
+        }
+      ]
+    }
+  },
+  {
+    "name": "artifact_share",
+    "args": {
+      "id": "art_0000000000000001"
+    },
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\n  \"id\": \"art_0000000000000001\",\n  \"shareUrl\": \"https://kit.example/s/share00000000000000000000000000000000000001\",\n  \"passwordProtected\": false\n}"
+        }
+      ]
+    }
+  },
+  {
+    "name": "artifact_share",
+    "args": {
+      "id": "art_0000000000000001"
+    },
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\n  \"id\": \"art_0000000000000001\",\n  \"shareUrl\": \"https://kit.example/s/share00000000000000000000000000000000000001\",\n  \"passwordProtected\": false\n}"
+        }
+      ]
+    }
+  },
+  {
+    "name": "artifact_share",
+    "args": {
+      "id": "art_0000000000000001",
+      "rotate": true,
+      "password": "hunter2hunter2"
+    },
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\n  \"id\": \"art_0000000000000001\",\n  \"shareUrl\": \"https://kit.example/s/share00000000000000000000000000000000000002\",\n  \"passwordProtected\": true\n}"
+        }
+      ]
+    }
+  },
+  {
+    "name": "artifact_get",
+    "args": {
+      "id": "art_0000000000000001"
+    },
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\n  \"id\": \"art_0000000000000001\",\n  \"title\": \"Q1 plan v2\",\n  \"description\": \"first\",\n  \"version\": 2,\n  \"versions\": [\n    {\n      \"version\": 1,\n      \"bytes\": 96,\n      \"createdAt\": \"2026-01-01T00:00:00.000Z\"\n    },\n    {\n      \"version\": 2,\n      \"bytes\": 93,\n      \"createdAt\": \"2026-01-01T00:00:00.000Z\"\n    }\n  ],\n  \"shareUrl\": \"https://kit.example/s/share00000000000000000000000000000000000002\",\n  \"passwordProtected\": true,\n  \"url\": \"https://kit.example/v/art_0000000000000001\",\n  \"capabilities\": {},\n  \"contract\": null,\n  \"html\": \"<!doctype html><html><head><title>T</title></head><body><h1>Hi</h1><p>World</p></body></html>\"\n}"
+        }
+      ]
+    }
+  },
+  {
+    "name": "artifact_unshare",
+    "args": {
+      "id": "art_0000000000000001"
+    },
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\n  \"id\": \"art_0000000000000001\",\n  \"title\": \"Q1 plan v2\",\n  \"description\": \"first\",\n  \"version\": 2,\n  \"versions\": [\n    {\n      \"version\": 1,\n      \"bytes\": 96,\n      \"createdAt\": \"2026-01-01T00:00:00.000Z\"\n    },\n    {\n      \"version\": 2,\n      \"bytes\": 93,\n      \"createdAt\": \"2026-01-01T00:00:00.000Z\"\n    }\n  ],\n  \"shareUrl\": null,\n  \"passwordProtected\": false,\n  \"url\": \"https://kit.example/v/art_0000000000000001\",\n  \"capabilities\": {},\n  \"contract\": null\n}"
+        }
+      ]
+    }
+  },
+  {
+    "name": "artifact_unshare",
+    "args": {
+      "id": "art_0000000000000001"
+    },
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\n  \"id\": \"art_0000000000000001\",\n  \"title\": \"Q1 plan v2\",\n  \"description\": \"first\",\n  \"version\": 2,\n  \"versions\": [\n    {\n      \"version\": 1,\n      \"bytes\": 96,\n      \"createdAt\": \"2026-01-01T00:00:00.000Z\"\n    },\n    {\n      \"version\": 2,\n      \"bytes\": 93,\n      \"createdAt\": \"2026-01-01T00:00:00.000Z\"\n    }\n  ],\n  \"shareUrl\": null,\n  \"passwordProtected\": false,\n  \"url\": \"https://kit.example/v/art_0000000000000001\",\n  \"capabilities\": {},\n  \"contract\": null\n}"
+        }
+      ]
+    }
+  },
+  {
+    "name": "artifact_upload_url",
+    "args": {
+      "operation": "publish",
+      "title": "Big"
+    },
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\n  \"operation\": \"publish\",\n  \"method\": \"PUT\",\n  \"url\": \"https://kit.example/api/artifacts/new/upload/ut1.share00000000000000000000000000000000000003.new.1767225900.4c418b2fdfa06b741457067cae7461e32debb204c95ad0186f9d301b3d54943f\",\n  \"expiresAt\": \"2026-01-01T00:05:00.000Z\",\n  \"maxBytes\": 524288,\n  \"singleUse\": true,\n  \"hint\": \"curl -sS -X PUT -H \\\"content-type: text/html\\\" --data-binary @page.html \\\"<url>\\\"\"\n}"
+        }
+      ]
+    }
+  },
+  {
+    "name": "artifact_upload_url",
+    "args": {
+      "operation": "update",
+      "id": "art_0000000000000001",
+      "expectedVersion": 2
+    },
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\n  \"operation\": \"update\",\n  \"method\": \"PUT\",\n  \"url\": \"https://kit.example/api/artifacts/art_0000000000000001/upload/ut1.share00000000000000000000000000000000000004.art_0000000000000001.1767225900.a4f9d8e8406dc4ba3839a01e707e24164536bd11df4b5ef7fd89259aa459f399\",\n  \"expiresAt\": \"2026-01-01T00:05:00.000Z\",\n  \"maxBytes\": 524288,\n  \"singleUse\": true,\n  \"hint\": \"curl -sS -X PUT -H \\\"content-type: text/html\\\" --data-binary @page.html \\\"<url>\\\"\"\n}"
+        }
+      ]
+    }
+  },
+  {
+    "name": "artifact_comments",
+    "args": {
+      "id": "art_0000000000000001"
+    },
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\n  \"id\": \"art_0000000000000001\",\n  \"threads\": [],\n  \"nextOffset\": null\n}"
+        }
+      ],
+      "structuredContent": {
+        "id": "art_0000000000000001",
+        "threads": [],
+        "nextOffset": null
+      }
+    }
+  },
+  {
+    "name": "artifact_review",
+    "args": {
+      "id": "art_0000000000000001"
+    },
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\n  \"id\": \"art_0000000000000001\",\n  \"title\": \"Q1 plan v2\",\n  \"description\": \"first\",\n  \"version\": 2,\n  \"previewAvailable\": true\n}"
+        }
+      ],
+      "structuredContent": {
+        "id": "art_0000000000000001",
+        "title": "Q1 plan v2",
+        "description": "first",
+        "version": 2,
+        "previewAvailable": true
+      }
+    }
+  },
+  {
+    "name": "artifact_state_set",
+    "args": {
+      "id": "art_0000000000000001",
+      "key": "k",
+      "value": "v"
+    },
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\n  \"artifactId\": \"art_0000000000000001\",\n  \"scope\": \"personal:alex\",\n  \"key\": \"k\",\n  \"value\": \"v\",\n  \"rev\": 1,\n  \"bytes\": 1,\n  \"updatedAt\": \"2026-01-01T00:00:00.000Z\"\n}"
+        }
+      ]
+    }
+  },
+  {
+    "name": "artifact_state_get",
+    "args": {
+      "id": "art_0000000000000001",
+      "key": "k"
+    },
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\n  \"artifactId\": \"art_0000000000000001\",\n  \"scope\": \"personal:alex\",\n  \"key\": \"k\",\n  \"value\": \"v\",\n  \"rev\": 1,\n  \"bytes\": 1,\n  \"updatedAt\": \"2026-01-01T00:00:00.000Z\"\n}"
+        }
+      ]
+    }
+  },
+  {
+    "name": "webhook_list",
+    "args": {},
+    "result": {
+      "isError": true,
+      "content": [
+        {
+          "type": "text",
+          "text": "{\n  \"error\": \"unsupported\",\n  \"message\": \"This deployment has no webhook delivery\"\n}"
+        }
+      ]
+    }
+  },
+  {
+    "name": "artifact_delete",
+    "args": {
+      "id": "art_0000000000000002"
+    },
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\n  \"id\": \"art_0000000000000002\",\n  \"deleted\": true,\n  \"bodiesDeleted\": 1\n}"
+        }
+      ]
+    }
+  },
+  {
+    "name": "artifact_nope",
+    "args": {},
+    "result": {
+      "isError": true,
+      "content": [
+        {
+          "type": "text",
+          "text": "{\n  \"error\": \"invalid\",\n  \"message\": \"Unknown tool: artifact_nope\"\n}"
+        }
+      ]
+    }
+  },
+  {
+    "name": "artifact_publish",
+    "args": {
+      "title": "",
+      "html": "<!doctype html><html><head><title>T</title></head><body><h1>Hello</h1><p>World</p></body></html>"
+    },
+    "result": {
+      "isError": true,
+      "content": [
+        {
+          "type": "text",
+          "text": "{\n  \"error\": \"invalid\",\n  \"message\": \"title is required\"\n}"
+        }
+      ]
+    }
+  }
+]

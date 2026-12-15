@@ -125,6 +125,84 @@ cannot tell "not allowed here" from "not a tool". `TOOL_GROUPS` also names opt-i
 `artifact_comment_add`, `artifact_comment_resolve`); they are listed only where the mount has opted in.
 `artifact_upgrade` and `artifact_usage` belong to no group; name them directly.
 
+## Shaping links, descriptions and results
+
+Four more options let a host that wraps these tools today delete the wrapping. All are optional and default to
+off: a mount that sets none of them answers byte for byte what it answered before they existed.
+
+```ts
+import { createArtifactTools, defaultUrlBuilder } from '@artifactkitdev/core/mcp';
+
+const tools = createArtifactTools(deps, {
+  auth,
+  baseUrl: 'https://artifacts.example.com',
+
+  // Where each link points. Any part you leave out keeps its default under `baseUrl`.
+  urls: {
+    view: (id, version) => `https://viewer.example.com/open/${id}${version ? `?v=${version}` : ''}`,
+    share: (token) => `https://public.example.com/a/${token}`,
+    upload: (scope, ticket) => `https://uploads.example.com/${scope}/${ticket}`,
+  },
+
+  // Adjust each tool's spec before it is listed: description text, trimmed schema properties.
+  // Must return the same `name`; a renamed tool throws at construction.
+  describe: (spec) => (spec.name === 'artifact_share' ? { ...spec, description: `${spec.description} Links never expire.` } : spec),
+
+  // Result keys the kit knows and does not send by default. Appended after the existing keys.
+  resultFields: { created: true, revoked: true, bytes: true, viewerUrl: true },
+
+  // The last word on every result.
+  responses: {
+    success: ({ tool, principal, args, payload, meta }) => ({ ...payload, mine: meta ? meta.owner === principal.id : undefined }),
+    failure: ({ tool, error, code }) => undefined,
+  },
+});
+```
+
+- **`urls`** takes `view(id, version?)`, `share(token)` and `upload(scope, ticket)`. The defaults are
+  `${baseUrl}/v/${id}` (plus `?v=<version>` when a version is given), `${baseUrl}/s/${token}` and
+  `${baseUrl}/api/artifacts/${scope}/upload/${ticket}`. `defaultUrlBuilder(baseUrl)` returns the defaults, to wrap
+  one. The builders are called synchronously, once per link.
+- **`describe`** runs once per listed tool, after `only` / `except` and the mount's own tailoring. It sees the
+  final spec; the `name` must not change.
+- **`resultFields`** turns on, individually: `created` (on `artifact_share`: this call minted the link, either
+  first share or a rotation; `false` when it returned the live one), `revoked` (on `artifact_unshare`: there was
+  a live link and this call killed it), `bytes` (on every artifact view: the size of the current version's HTML) and
+  `viewerUrl` (on every artifact view: an alias of `url`, built by `urls.view`).
+- **`responses.success`** receives `{ tool, principal, args, payload, meta?, notes }` and returns the payload to
+  serialise (the same object or a new one; it may be async). `meta` is present when the call acted on one
+  artifact (publish, update, get, share, unshare). It runs for every tool whose payload is an object, including
+  `artifact_review`, whose summary is also its `structuredContent`; a bare `null` or an array is left alone. A
+  throw from it is answered as a failure, like any other error.
+- **`responses.failure`** receives `{ tool, error, code }` for every failure, including an unknown tool and a
+  refused authentication. Return a `ToolResult` to replace the kit's answer, return `undefined` to keep it, or
+  **throw** a host error: it propagates out of `call()` untouched, for a host whose server converts its own error
+  type into wire errors. (The kit's own handler-level errors are still caught and passed to the hook; only what the
+  hook throws escapes.)
+
+`notes` is the page-policy notes the call produced (publish and update; an empty list for every other tool). An `allowed` set of actions is not offered: the kit has no authorization policy yet. Not part of this change: redacting share URLs.
+
+### Owner organisation
+
+`Principal` takes an optional `org`. `artifact_publish` (and an `artifact_upload_url` publish, through the
+redeeming request) records it as `ArtifactMeta.ownerOrg` when the store says it keeps it:
+
+```ts
+const adapter = createPostgresAdapter(pool, { keepsOwnerOrg: true });   // or createMemoryAdapter / createFsAdapter / createKvAdapter / createSupabaseAdapter
+```
+
+`keepsOwnerOrg` is a store flag (`StoreCapabilities.keepsOwnerOrg`), off unless the adapter is created with it.
+A store that does not keep it **drops the organisation at publish, without error**: an organisation is advisory,
+unlike a capability declaration, which is refused rather than lost. The kit never reads `ownerOrg` to authorise
+anything; a host's own policy does. It is set once at publish and carried through every later version.
+
+Memory, filesystem and Cloudflare KV keep the whole metadata record, so the flag is all they need. **Postgres and
+Supabase need the `owner_org` column:** run the idempotent schema (`adapter.schema`, `SCHEMA_SQL` /
+`SUPABASE_SCHEMA_SQL`) before enabling the flag; it adds a nullable `owner_org text` column, which no adapter
+reads or writes unless created with `keepsOwnerOrg: true`, so an unmigrated deployment that does not set the flag
+is unaffected. On Supabase, enabling the flag against a schema that has not been re-run would silently drop the
+organisation (the old `artifactkit_put` ignores the extra key), so re-run the migration first.
+
 ## Compatibility notes
 
 - **Ids.** artifactkit mints `art_` + 16 base36; it *accepts* a 22-character base64url form, so no key

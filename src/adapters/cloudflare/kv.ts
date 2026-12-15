@@ -12,7 +12,7 @@
 
 import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts';
 import { normalizeThread, type ThreadId, type ThreadState } from '../../domain/comment/thread.ts';
-import type { ArtifactStore, BodyStore, CommentStore, StateStore } from '../../ports/index.ts';
+import type { ArtifactStore, BodyStore, CommentStore, StateStore, OwnerOrgOption } from '../../ports/index.ts';
 import { createKvStateStore } from './state.ts';
 import { conflict } from '../../domain/errors.ts';
 
@@ -52,10 +52,10 @@ async function allKeys(kv: KVNamespaceLike, prefix: string): Promise<string[]> {
   }
 }
 
-export function createKvAdapter(kv: KVNamespaceLike): KvAdapter {
+export function createKvAdapter(kv: KVNamespaceLike, options: OwnerOrgOption = {}): KvAdapter {
   const state = createKvStateStore(kv);
   const store: ArtifactStore = {
-    capabilities: { atomicConditionalWrite: false, consistentListings: false, transactionalBodies: false, keepsRuntimeDeclaration: true },
+    capabilities: { atomicConditionalWrite: false, consistentListings: false, transactionalBodies: false, keepsRuntimeDeclaration: true, ...(options.keepsOwnerOrg === true ? { keepsOwnerOrg: true } : {}) },
 
     async get(id) {
       const raw = await kv.get(metaKey(id));

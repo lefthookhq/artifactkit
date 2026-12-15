@@ -27,6 +27,17 @@ export interface StoreCapabilities {
    * capabilities to such a store is refused as `unsupported` instead of silently losing them.
    */
   readonly keepsRuntimeDeclaration?: boolean;
+  /**
+   * Does the store keep `ArtifactMeta.ownerOrg` (ADR 0011)? Absent means false, and the use case then drops
+   * the organisation at publish rather than failing: it is advisory, unlike a capability declaration.
+   */
+  readonly keepsOwnerOrg?: boolean;
+}
+
+/** The adapter option that turns `keepsOwnerOrg` on. Off by default, so an existing store's capabilities do not change. */
+export interface OwnerOrgOption {
+  /** Keep `ArtifactMeta.ownerOrg` (ADR 0011). Postgres and Supabase also need the `owner_org` column; see docs/native-stores.md. */
+  readonly keepsOwnerOrg?: boolean;
 }
 
 /** A store with a transactional outbox accepts domain events on the same write as the mutation. */

@@ -43,6 +43,9 @@ alter table artifactkit.artifact_meta add column if not exists capabilities json
 alter table artifactkit.artifact_meta add column if not exists contract text;
 -- The passphrase on the share link, as a one-way hash (application/share-password.ts).
 alter table artifactkit.artifact_meta add column if not exists share_password_hash text;
+-- ADR 0011: the publisher's organisation, advisory metadata for the host's own policy (nullable; written at
+-- create only, and read back only by an adapter created with { keepsOwnerOrg: true }).
+alter table artifactkit.artifact_meta add column if not exists owner_org text;
 create unique index if not exists artifact_meta_share_token
   on artifactkit.artifact_meta (share_token) where share_token is not null;
 create index if not exists artifact_meta_owner
@@ -114,6 +117,7 @@ as $fn$
     'version', m.version, 'share_token', m.share_token,
     'created_at', m.created_at, 'updated_at', m.updated_at,
     'capabilities', m.capabilities, 'contract', m.contract, 'share_password_hash', m.share_password_hash,
+    'owner_org', m.owner_org,
     'versions', coalesce((
       select jsonb_agg(jsonb_build_object(
         'version', v.version, 'bytes', v.bytes, 'created_by', v.created_by, 'created_at', v.created_at
@@ -163,11 +167,12 @@ declare
   v_entry jsonb;
 begin
   if p_mode = 'create' then
-    insert into artifactkit.artifact_meta (id, title, description, owner, version, share_token, created_at, updated_at, capabilities, contract, share_password_hash)
+    insert into artifactkit.artifact_meta (id, title, description, owner, version, share_token, created_at, updated_at, capabilities, contract, share_password_hash, owner_org)
     values (v_id, p_meta->>'title', coalesce(p_meta->>'description', ''), p_meta->>'owner',
             (p_meta->>'version')::integer, p_meta->>'share_token',
             (p_meta->>'created_at')::timestamptz, (p_meta->>'updated_at')::timestamptz,
-            nullif(p_meta->'capabilities', 'null'::jsonb), p_meta->>'contract', p_meta->>'share_password_hash')
+            nullif(p_meta->'capabilities', 'null'::jsonb), p_meta->>'contract', p_meta->>'share_password_hash',
+            nullif(p_meta->>'owner_org', ''))
     on conflict (id) do nothing;
     get diagnostics v_rows = row_count;
     if v_rows = 0 then return jsonb_build_object('ok', false, 'code', 'exists'); end if;

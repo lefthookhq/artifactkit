@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts';
 import { normalizeThread, type ThreadId, type ThreadState } from '../../domain/comment/thread.ts';
 import { docStoreOverState } from '../docstore/over-state.ts';
-import type { ArtifactStore, BodyStore, CommentStore, AssetStore, DocStore, GrantStore, LeadStore, StateStore } from '../../ports/index.ts';
+import type { ArtifactStore, BodyStore, CommentStore, AssetStore, DocStore, GrantStore, LeadStore, StateStore, OwnerOrgOption } from '../../ports/index.ts';
 import { createFsStateStore } from './state.ts';
 import { createFsEventLog } from './events.ts';
 import { createFsLeadStore } from './lead.ts';
@@ -52,7 +52,7 @@ const readJson = async <T>(path: string): Promise<T | null> => {
   }
 };
 
-export function createFsAdapter(root: string): FsAdapter {
+export function createFsAdapter(root: string, options: OwnerOrgOption = {}): FsAdapter {
   const metaPath = (id: string) => join(root, 'artifacts', `${id}.json`);
   const bodyPath = (key: string) => join(root, 'bodies', `${key}.html`);
   const sharePath = (token: string) => join(root, 'shares', `${token}.json`);
@@ -61,7 +61,7 @@ export function createFsAdapter(root: string): FsAdapter {
   const events = createFsEventLog(root);
   const store: ArtifactStore = {
     defaultEventLog: events,
-    capabilities: { atomicConditionalWrite: false, consistentListings: true, transactionalBodies: false, keepsRuntimeDeclaration: true },
+    capabilities: { atomicConditionalWrite: false, consistentListings: true, transactionalBodies: false, keepsRuntimeDeclaration: true, ...(options.keepsOwnerOrg === true ? { keepsOwnerOrg: true } : {}) },
 
     async get(id) {
       return readJson<ArtifactMeta>(metaPath(id));

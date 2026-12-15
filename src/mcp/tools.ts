@@ -12,12 +12,12 @@ import {
   listArtifacts,
   publishArtifact,
   shareArtifact,
-  unshareArtifact,
+  unshareArtifactResult,
   updateArtifactDetailed,
   toCode,
   type Deps,
 } from '../application/artifacts.ts';
-import { noteFields } from '../application/page-policy.ts';
+import { noteFields, type PageNote } from '../application/page-policy.ts';
 import { createStateService } from '../application/state.ts';
 import { searchVersions, validateQuery, validateLimit, validateArtifactId, REGEX_UNSUPPORTED, SEARCH_BOUNDS } from '../application/search.ts';
 import { mintUploadTicket } from '../application/upload.ts';
@@ -27,7 +27,7 @@ import { createCapabilityService } from '../application/capabilities/service.ts'
 import { dbActorOf } from '../application/capabilities/db.ts';
 import { isLevel } from '../domain/level/level.ts';
 import { DEFAULT_LIMITS, type Limits } from '../domain/policy/contract.ts';
-import { DomainError } from '../domain/errors.ts';
+import { DomainError, type DomainErrorCode } from '../domain/errors.ts';
 import { assertWritesOpen, type WriteOp } from '../application/write-gate.ts';
 import type { ArtifactMeta } from '../domain/artifact/artifact.ts';
 import { readUsage, type UsageProvider } from './usage.ts';
@@ -54,6 +54,82 @@ export interface ToolResult {
   readonly _meta?: Record<string, unknown>;
 }
 
+/**
+ * Where each link the tools hand back points (ADR 0011, section 5). The defaults are the kit's own routes under
+ * `baseUrl`; a host whose viewer, public artifact origin or upload redemption lives elsewhere overrides the part
+ * it needs. Called once per link, with no I/O, so it can be a plain function of its arguments.
+ */
+export interface UrlBuilder {
+  /** Where a person opens the artifact. Default `${baseUrl}/v/${id}`, plus `?v=<version>` when a version is given. */
+  view(id: string, version?: number): string;
+  /** The public link for a share token. Default `${baseUrl}/s/${token}`. */
+  share(token: string): string;
+  /** Where the bytes of an upload ticket are PUT. Default `${baseUrl}/api/artifacts/${scope}/upload/${ticket}`. */
+  upload(scope: string, ticket: string): string;
+}
+
+/** The URL builder a mount uses when it is not given one: every link under `baseUrl` (or a bare path when there is none). */
+export function defaultUrlBuilder(baseUrl = ''): UrlBuilder {
+  const base = baseUrl.replace(/\/$/, '');
+  return {
+    view: (id, version) => `${base}/v/${id}${version === undefined ? '' : `?v=${version}`}`,
+    share: (token) => `${base}/s/${token}`,
+    upload: (scope, ticket) => `${base}/api/artifacts/${scope}/upload/${ticket}`,
+  };
+}
+
+/**
+ * Result fields the kit already knows and, by default, does not send. Each is off until asked for, so a mount's
+ * output stays byte for byte what it was. All are additive keys appended after the existing ones.
+ */
+export interface ResultFields {
+  /** `artifact_share`: `created`, true when this call minted the link (first share or a rotation), false when it returned the live one. */
+  readonly created?: boolean;
+  /** `artifact_unshare`: `revoked`, true when there was a live link and this call killed it. */
+  readonly revoked?: boolean;
+  /** Every artifact view (publish, update, get, list, unshare): `bytes`, the size of the current version's HTML. */
+  readonly bytes?: boolean;
+  /** Every artifact view: `viewerUrl`, an alias of `url` (built by `urls.view`) for hosts whose clients read that name. */
+  readonly viewerUrl?: boolean;
+}
+
+/** What a host's `responses.success` is told about the call that just succeeded. */
+export interface ToolSuccessContext {
+  readonly tool: string;
+  readonly principal: Principal;
+  readonly args: Readonly<Record<string, unknown>>;
+  /** The payload the kit would serialise. Treat as read-only and return a new object to change it. */
+  readonly payload: Record<string, unknown>;
+  /** The artifact this call acted on, when it has one (publish, update, get, share, unshare). */
+  readonly meta?: ArtifactMeta;
+  /** The page-policy notes this call produced (publish and update); empty for every other tool. */
+  readonly notes: readonly PageNote[];
+}
+
+/** What a host's `responses.failure` is told about a call that failed. */
+export interface ToolFailureContext {
+  readonly tool: string;
+  readonly error: unknown;
+  readonly code: DomainErrorCode | 'internal';
+}
+
+/**
+ * Host hooks over every tool result (ADR 0011, section 7). Both are optional and absent by default.
+ */
+export interface ToolResponses {
+  /**
+   * Final say on a successful payload before it is serialised. Return a new object (or the same one) to
+   * replace it. Runs for every tool whose payload is an object; a throw is handled like any other failure.
+   */
+  success?(ctx: ToolSuccessContext): Record<string, unknown> | Promise<Record<string, unknown>>;
+  /**
+   * Map a failure. Return a `ToolResult` to use instead of the kit's error shape, return `undefined` to keep
+   * the kit's own, or throw a host error: it propagates out of `call()` untouched, for a host whose registry
+   * converts its own error type into wire errors.
+   */
+  failure?(ctx: ToolFailureContext): ToolResult | undefined;
+}
+
 export interface ArtifactTools {
   readonly specs: readonly ToolSpec[];
   call(name: string, args: Record<string, unknown>, context?: AuthContext): Promise<ToolResult>;
@@ -62,8 +138,23 @@ export interface ArtifactTools {
 export interface ToolOptions {
   readonly auth: AuthPolicy;
   readonly limits?: Limits;
-  /** Public base URL used to build the links returned to the agent. */
+  /** Public base URL used to build the links returned to the agent. Feeds the default `urls`. */
   readonly baseUrl?: string;
+  /**
+   * Override where links point (ADR 0011). Any part you leave out keeps its default under `baseUrl`; start
+   * from `defaultUrlBuilder(baseUrl)` to wrap one.
+   */
+  readonly urls?: Partial<UrlBuilder>;
+  /** Hooks over every success and failure. See `ToolResponses`. */
+  readonly responses?: ToolResponses;
+  /**
+   * Adjust a spec before it is listed: description text, trimmed schema properties. Receives each tool's final
+   * spec (after `only`/`except` and the mount's own tailoring) and must return a spec with the same `name`;
+   * a renamed tool throws at construction. Runs once per tool when the tools are created.
+   */
+  readonly describe?: (spec: ToolSpec) => ToolSpec;
+  /** Additive result fields to send. Everything off by default. */
+  readonly resultFields?: ResultFields;
   /** Enable inline review after mounting the MCP App resource on this host. */
   readonly reviewApp?: boolean;
   /** Explicit opt-ins so existing read-only tool mounts never gain mutations. */
@@ -554,21 +645,32 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
   const except = checkedNames('except', options.except);
   const deps = withDefaultActivity(input);
   resolveSharePasswordHashers(deps); // a malformed hasher configuration fails here, not on the first share
-  const base = (options.baseUrl ?? '').replace(/\/$/, '');
-  const link = (path: string) => (base ? `${base}${path}` : path);
+  const fallbackUrls = defaultUrlBuilder(options.baseUrl);
+  const urls: UrlBuilder = {
+    view: options.urls?.view ?? fallbackUrls.view,
+    share: options.urls?.share ?? fallbackUrls.share,
+    upload: options.urls?.upload ?? fallbackUrls.upload,
+  };
+  const fields = options.resultFields ?? {};
 
-  const view = (meta: ArtifactMeta) => ({
-    id: meta.id,
-    title: meta.title,
-    description: meta.description,
-    version: meta.version,
-    versions: meta.versions.map((v) => ({ version: v.version, bytes: v.bytes, createdAt: v.createdAt })),
-    shareUrl: meta.shareToken ? link(`/s/${meta.shareToken}`) : null,
-    passwordProtected: Boolean(meta.sharePasswordHash),
-    url: link(`/v/${meta.id}`),
-    capabilities: meta.capabilities ?? {},
-    contract: meta.contract ?? null,
-  });
+  const view = (meta: ArtifactMeta) => {
+    const url = urls.view(meta.id);
+    return {
+      id: meta.id,
+      title: meta.title,
+      description: meta.description,
+      version: meta.version,
+      versions: meta.versions.map((v) => ({ version: v.version, bytes: v.bytes, createdAt: v.createdAt })),
+      shareUrl: meta.shareToken ? urls.share(meta.shareToken) : null,
+      passwordProtected: Boolean(meta.sharePasswordHash),
+      url,
+      capabilities: meta.capabilities ?? {},
+      contract: meta.contract ?? null,
+      // Additive and opt-in, appended last so the default payload is untouched.
+      ...(fields.bytes ? { bytes: meta.versions.find((v) => v.version === meta.version)?.bytes ?? 0 } : {}),
+      ...(fields.viewerUrl ? { viewerUrl: url } : {}),
+    };
+  };
 
   /** The origin an agent declared, validated; refused when this mount has not opted in to agent comments. */
   const declaredOrigin = (args: Record<string, unknown>): CommentOrigin | null => {
@@ -587,6 +689,7 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
     name: string,
     args: Record<string, unknown>,
     principal: Principal,
+    seen: { meta?: ArtifactMeta; notes?: readonly PageNote[] },
   ): Promise<unknown> => {
     // Authentication already happened in `call`; the gate comes next, before any argument is read or any store touched.
     const writeOp: WriteOp | undefined = name === 'artifact_data' && DATA_WRITE_ACTIONS.has(String(args.action))
@@ -624,7 +727,10 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
           ...('contract' in args ? { contract: args.contract } : {}),
           ...(args.normalize === true ? { normalize: true } : {}),
           owner: principal.id,
+          ...(principal.org === undefined ? {} : { ownerOrg: principal.org }),
         });
+        seen.meta = meta;
+        seen.notes = notes ?? [];
         return { ...view(meta), ...noteFields(notes) };
       }
       case 'artifact_update': {
@@ -640,6 +746,8 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
           ...('contract' in args ? { contract: args.contract } : {}),
           ...(args.normalize === true ? { normalize: true } : {}),
         });
+        seen.meta = meta;
+        seen.notes = notes ?? [];
         return { ...view(meta), ...noteFields(notes) };
       }
       case 'artifact_upload_url': {
@@ -654,11 +762,12 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
           ...(args.normalize === true ? { normalize: true } : {}),
           ...(typeof args.expectedVersion === 'number' ? { expectedVersion: args.expectedVersion } : {}),
           ...(typeof args.ttlSeconds === 'number' ? { ttlSeconds: args.ttlSeconds } : {}),
+          ...(principal.org === undefined ? {} : { ownerOrg: principal.org }),
         });
         return {
           operation: args.operation,
           method: 'PUT',
-          url: link(minted.path),
+          url: urls.upload(minted.scope, minted.ticket),
           expiresAt: new Date(minted.expiresAt * 1000).toISOString(),
           maxBytes: minted.maxBytes,
           singleUse: true,
@@ -668,6 +777,7 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
       case 'artifact_get': {
         const read = await getArtifact(deps, str(args, 'id'), typeof args.version === 'number' ? args.version : undefined);
         if (read.meta.owner !== principal.id) throw new DomainError('forbidden', 'That artifact belongs to someone else');
+        seen.meta = read.meta;
         return { ...view(read.meta), html: read.html };
       }
       case 'artifact_list': {
@@ -726,17 +836,24 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
         return pollReviewEvents(deps, str(args, 'id'), principal.id,
           integer(args, 'after', 0) ?? 0, integer(args, 'limit', 1, 100) ?? 25);
       case 'artifact_share': {
-        const { token, passwordProtected } = await shareArtifact(deps, {
+        const shared = await shareArtifact(deps, {
           id: str(args, 'id'),
           by: principal.id,
           ...(args.rotate === true ? { rotate: true } : {}),
           ...(args.password === undefined ? {} : { password: args.password as string | null }),
         });
-        return { id: str(args, 'id'), shareUrl: link(`/s/${token}`), passwordProtected };
+        seen.meta = shared.meta;
+        return {
+          id: str(args, 'id'),
+          shareUrl: urls.share(shared.token),
+          passwordProtected: shared.passwordProtected,
+          ...(fields.created ? { created: shared.created } : {}),
+        };
       }
       case 'artifact_unshare': {
-        const meta = await unshareArtifact(deps, { id: str(args, 'id'), by: principal.id });
-        return view(meta);
+        const { meta, revoked } = await unshareArtifactResult(deps, { id: str(args, 'id'), by: principal.id });
+        seen.meta = meta;
+        return { ...view(meta), ...(fields.revoked ? { revoked } : {}) };
       }
       case 'artifact_state_get': {
         if (!deps.state) throw new DomainError('unsupported', 'This deployment has no artifact state store');
@@ -909,6 +1026,15 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
         return { ...spec, inputSchema: { ...schema, properties: { ...schema.properties, origin: ORIGIN_SCHEMA } } };
       }
       return spec;
+    })
+    .map((spec) => {
+      if (!options.describe) return spec;
+      // A copy, so a host that trims a schema in place cannot change the module-level specs every other mount shares.
+      const described = options.describe(structuredClone(spec));
+      if (described.name !== spec.name) {
+        throw new Error(`describe() must not rename a tool (${spec.name} became ${described.name})`);
+      }
+      return described;
     });
   // `call` answers exactly what `specs` lists, so an unlisted tool and an unknown name get the same refusal.
   const listed: ReadonlySet<string> = new Set(specs.map((spec) => spec.name));
@@ -918,16 +1044,31 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
       try {
         if (!listed.has(name)) throw new DomainError('invalid', `Unknown tool: ${name}`);
         const principal = await options.auth.authenticate(context);
+        const seen: { meta?: ArtifactMeta; notes?: readonly PageNote[] } = {};
+        /** The host's last word on an object payload; anything else (a bare null, an array) is left alone. */
+        const finish = async <T>(raw: T): Promise<T> => {
+          const hook = options.responses?.success;
+          if (!hook || raw === null || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+          return (await hook({
+            tool: name,
+            principal,
+            args,
+            payload: raw as Record<string, unknown>,
+            notes: seen.notes ?? [],
+            ...(seen.meta === undefined ? {} : { meta: seen.meta }),
+          })) as T;
+        };
         if (name === 'artifact_review') {
-          const { summary, html } = await getReviewSnapshot(deps, str(args, 'id'), principal.id,
+          const { summary: raw, html } = await getReviewSnapshot(deps, str(args, 'id'), principal.id,
             integer(args, 'version', 1), Boolean(options.reviewApp));
+          const summary = await finish(raw);
           return {
             content: [{ type: 'text', text: JSON.stringify(summary, null, 2) }],
             structuredContent: summary,
             ...(html !== null ? { _meta: { previewHtml: html } } : {}),
           };
         }
-        const payload = await handler(name, args, principal);
+        const payload = await finish(await handler(name, args, principal, seen));
         if (name === 'artifact_upgrade' || name === 'artifact_usage' || name === 'artifact_restore' || name === 'artifact_comment_resolve' ||
             name === 'artifact_comments' || name === 'artifact_comment_reply' || name === 'artifact_comment_add' || name === 'artifact_events') {
           return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
@@ -936,6 +1077,9 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
         return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
       } catch (error) {
         const code = toCode(error);
+        // The host may answer instead, or throw its own error type: that escapes `call()` on purpose.
+        const hosted = options.responses?.failure?.({ tool: name, error, code });
+        if (hosted !== undefined) return hosted;
         const detail = error instanceof DomainError ? error.detail : {};
         return {
           isError: true,
