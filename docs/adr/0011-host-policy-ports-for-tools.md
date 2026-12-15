@@ -274,6 +274,12 @@ Reads, including `artifact_get` and serving, are never gated. Default: no gate, 
 Example: `check: async () => isPaused() ? { open: false, message: 'Artifact changes are temporarily paused. Viewing remains available. Please retry later.' } : { open: true }`,
 evaluated per call so a flag can change without a restart.
 
+**As built (PR 3).** `check` receives `{ op, principal? }` so a host can pause only some operations, and a closed state may
+carry `retryAfterSeconds`, which becomes `Retry-After` (default 30) and `retryAfterSeconds` in the MCP error. Comment
+writes are gated only when the host passes `gateComments: true`, so by default they stay open. The gate runs after
+authentication, so an unauthenticated caller never learns the pause state; the capability and data write routes and
+`redeemUpload` are gated too. Anything other than exactly `{ open: true }` counts as closed. See `docs/write-gate.md`.
+
 ### 7. Response decoration
 
 ```ts

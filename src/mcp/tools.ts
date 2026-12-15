@@ -28,6 +28,7 @@ import { dbActorOf } from '../application/capabilities/db.ts';
 import { isLevel } from '../domain/level/level.ts';
 import { DEFAULT_LIMITS, type Limits } from '../domain/policy/contract.ts';
 import { DomainError } from '../domain/errors.ts';
+import { assertWritesOpen, type WriteOp } from '../application/write-gate.ts';
 import type { ArtifactMeta } from '../domain/artifact/artifact.ts';
 import { readUsage, type UsageProvider } from './usage.ts';
 import { restoreVersion, resolveReviewThread, getReviewSnapshot, getReviewComments, postReviewReply, pollReviewEvents, addReviewComment } from '../application/review.ts';
@@ -521,6 +522,24 @@ export const TOOL_GROUPS = Object.freeze({
   webhook: Object.freeze(['webhook_subscribe', 'webhook_list', 'webhook_delete']),
 }) satisfies Readonly<Record<string, readonly string[]>>;
 
+/** The gate operation each mutating tool is checked as. Reads, usage and `artifact_review` are not here. */
+const TOOL_WRITE_OPS: Readonly<Record<string, WriteOp>> = Object.freeze({
+  artifact_publish: 'publish',
+  artifact_update: 'update',
+  artifact_upload_url: 'upload_mint',
+  artifact_share: 'share',
+  artifact_unshare: 'unshare',
+  artifact_delete: 'delete',
+  artifact_restore: 'restore',
+  artifact_state_set: 'state_write',
+  webhook_subscribe: 'webhook_write',
+  webhook_delete: 'webhook_write',
+  artifact_comment_reply: 'comment_write',
+  artifact_comment_add: 'comment_write',
+  artifact_comment_resolve: 'comment_write',
+});
+const DATA_WRITE_ACTIONS: ReadonlySet<string> = new Set(['set', 'update', 'str_replace', 'delete', 'batch']);
+
 const KNOWN_TOOLS: ReadonlySet<string> = new Set([...SPECS, ...AGENT_COMMENT_SPECS].map((spec) => spec.name));
 
 function checkedNames(label: 'only' | 'except', names: readonly string[] | undefined): ReadonlySet<string> | undefined {
@@ -569,6 +588,13 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
     args: Record<string, unknown>,
     principal: Principal,
   ): Promise<unknown> => {
+    // Authentication already happened in `call`; the gate comes next, before any argument is read or any store touched.
+    const writeOp: WriteOp | undefined = name === 'artifact_data' && DATA_WRITE_ACTIONS.has(String(args.action))
+      ? 'data_write'
+      : TOOL_WRITE_OPS[name];
+    if (writeOp !== undefined && (writeOp !== 'comment_write' || deps.gateComments === true)) {
+      await assertWritesOpen(deps, writeOp, principal.id);
+    }
     switch (name) {
       case 'artifact_upgrade':
       case 'artifact_usage':

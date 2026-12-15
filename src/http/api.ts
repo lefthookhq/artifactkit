@@ -53,6 +53,7 @@ import { errorResponse, fail, json } from './json.ts';
 import { buildDocument } from './openapi.ts';
 import { UPLOAD_PATH, handleUpload } from './upload.ts';
 import { mintUploadTicket } from '../application/upload.ts';
+import { assertWritesOpen, type WriteOp } from '../application/write-gate.ts';
 import type { EngagementSource } from '../ports/engagement-source.ts';
 
 export interface ApiOptions {
@@ -129,6 +130,32 @@ const EMBED_ROUTES = [
   { method: 'DELETE', path: '/api/artifacts/{id}/embeds/{grantId}', summary: 'Revoke an embed grant' },
 ] as const;
 
+/**
+ * Which gate operation a mutating request is, or `undefined` for a read or a route this handler does not have
+ * (an unknown path stays a 404 and is never reported as "paused"). Capability and data routes are gated where
+ * they resolve the caller (`http/cap.ts`), and the upload redemption route inside `redeemUpload`.
+ */
+export function writeOpFor(method: string, path: string, embeds = true): WriteOp | undefined {
+  const is = (verb: string, pattern: RegExp) => method === verb && pattern.test(path);
+  if (is('POST', /^\/api\/artifacts$/)) return 'publish';
+  if (is('POST', /^\/api\/uploads$/)) return 'upload_mint';
+  if (is('POST', /^\/api\/webhooks(?:\/drain|\/[^/]+\/rotate)?$/) || is('DELETE', /^\/api\/webhooks\/[^/]+$/)) return 'webhook_write';
+  if (is('PATCH', /^\/api\/artifacts\/[^/]+$/)) return 'update';
+  if (is('DELETE', /^\/api\/artifacts\/[^/]+$/)) return 'delete';
+  if (is('POST', /^\/api\/artifacts\/[^/]+\/share$/)) return 'share';
+  if (is('DELETE', /^\/api\/artifacts\/[^/]+\/share$/)) return 'unshare';
+  if (is('PUT', /^\/api\/artifacts\/[^/]+\/state\/[^/]+$/) || is('DELETE', /^\/api\/artifacts\/[^/]+\/state\/[^/]+$/)) return 'state_write';
+  if (
+    is('PUT', /^\/api\/artifacts\/[^/]+\/access$/) ||
+    is('POST', /^\/api\/artifacts\/[^/]+\/access\/requests\/(?:approve|deny)$/) ||
+    is('POST', /^\/api\/artifacts\/[^/]+\/access\/codes(?:\/verify)?$/)
+  ) return 'access_write';
+  if (is('POST', /^\/api\/artifacts\/[^/]+\/invites$/)) return 'invite';
+  if (embeds && (is('POST', /^\/api\/artifacts\/[^/]+\/embeds$/) || is('DELETE', /^\/api\/artifacts\/[^/]+\/embeds\/[^/]+$/))) return 'embed_write';
+  if (is('POST', /^\/api\/artifacts\/[^/]+\/comments$/) || is('POST', /^\/api\/comments\/[^/]+\/replies$/) || is('PATCH', /^\/api\/comments\/[^/]+$/)) return 'comment_write';
+  return undefined;
+}
+
 export function createApiHandler(options: ApiOptions): ApiHandler {
   const deps = withDefaultActivity(options.deps);
   const { auth } = options;
@@ -188,6 +215,11 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
     }
 
     try {
+      // After authentication (an unauthenticated caller never learns the pause state), before anything is read or written.
+      const writeOp = writeOpFor(method, path, embeds);
+      if (writeOp !== undefined && (writeOp !== 'comment_write' || deps.gateComments === true)) {
+        await assertWritesOpen(deps, writeOp, principal.id);
+      }
       if (path === '/api/contract') {
         if (method !== 'GET' && method !== 'HEAD') return fail(405, 'method_not_allowed', 'Use GET or HEAD');
         const response = json({ limits: { maxBytes: (deps.limits ?? DEFAULT_LIMITS).maxBytes }, uploadTickets: Boolean(deps.caps?.tickets) });
