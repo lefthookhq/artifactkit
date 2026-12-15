@@ -33,6 +33,7 @@ function state(
       authorId: 'u1',
       authorName: 'Sean',
       body,
+      origin: null,
       createdAt,
     })),
     createdAt,
@@ -91,6 +92,7 @@ function fakeApi(seed: readonly ThreadState[], failure?: { status: number; text:
               authorId: 'server-principal',
               authorName: 'server-principal',
               body: String(body?.body),
+              origin: (body?.origin as ThreadState['comments'][number]['origin'] | undefined) ?? null,
               createdAt: '2026-01-01T00:00:00.000Z',
             },
           ],
@@ -116,6 +118,7 @@ function fakeApi(seed: readonly ThreadState[], failure?: { status: number; text:
             authorId: 'server-principal',
             authorName: 'server-principal',
             body: String(body?.body),
+            origin: (body?.origin as ThreadState['comments'][number]['origin'] | undefined) ?? null,
             createdAt: '2026-01-01T00:00:01.000Z',
           },
         ],
@@ -266,4 +269,35 @@ test('malformed JSON throws rather than returning a partial list', async () => {
   });
 
   await assert.rejects(() => store.listThreads('art_1'), SyntaxError);
+});
+
+// ── ADR 0010: declared origin ─────────────────────────────────────────────────
+
+const AGENT = { kind: 'agent', agent: 'Claude Fable 5.2', client: 'Claude Code', session: 'sess_1', context: 'Review pass' } as const;
+
+test('origin goes over on create and reply only when present, and reads back unchanged', async () => {
+  const api = fakeApi([]);
+  const store = createHttpCommentStore(options(api.fetch));
+  const incoming = state('thr_eeeeeeeeeeeeeeee', { bodies: ['Agent opening', 'Human reply', 'Agent reply'] });
+  const withOrigins: ThreadState = {
+    ...incoming,
+    comments: incoming.comments.map((comment, index) => (index === 1 ? comment : { ...comment, origin: AGENT })),
+  };
+
+  await store.putThread(withOrigins);
+
+  const writes = api.calls.filter((call) => call.method === 'POST');
+  assert.deepEqual(writes[0]?.body?.origin, AGENT);
+  assert.equal('origin' in (writes[1]?.body ?? {}), false, 'a human reply sends no origin key at all');
+  assert.deepEqual(writes[2]?.body?.origin, AGENT);
+
+  const read = (await store.listThreads('art_1'))[0];
+  assert.deepEqual(read?.comments.map((comment) => comment.origin), [AGENT, null, AGENT]);
+});
+
+test('a list answered by an owning app that predates origins reads as null, not undefined', async () => {
+  const legacy = state('thr_ffffffffffffffff');
+  const stripped = { ...legacy, comments: legacy.comments.map(({ origin: _origin, ...rest }) => rest) } as unknown as ThreadState;
+  const store = createHttpCommentStore(options(fakeApi([stripped]).fetch));
+  assert.equal((await store.listThreads('art_1'))[0]?.comments[0]?.origin, null);
 });

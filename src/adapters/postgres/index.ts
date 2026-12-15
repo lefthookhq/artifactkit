@@ -13,6 +13,7 @@
 import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts';
 import type { DeclaredCapabilities } from '../../domain/capability/registry.ts';
 import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
+import { readOrigin } from '../../domain/comment/origin.ts';
 import { conflict } from '../../domain/errors.ts';
 import type { ArtifactStore, BodyStore, CommentStore, DocStore, GrantStore, InviteStore, StateStore, UploadTicketLedger } from '../../ports/index.ts';
 import { POSTGRES_DIALECT, runtimeSchemaSql } from '../sql/runtime-schema.ts';
@@ -107,6 +108,11 @@ create table if not exists comment (
   created_at   timestamptz not null
 );
 create index if not exists comment_thread_id on comment (thread_id, created_at);
+
+-- ADR 0010: the declared origin of an agent-authored comment. One nullable JSON column, so every comment
+-- written before it (and every human comment) reads as null. A host that owns its own tables adds this
+-- single statement before enabling agentComments; see docs/comments.md.
+alter table comment add column if not exists origin jsonb;
 
 -- ADR 0007: the runtime declaration a page published. Nullable, so rows written before it are valid
 -- and an older adapter that never names these columns neither fails nor erases them.
@@ -343,9 +349,17 @@ export function createPostgresAdapter(rawPool: PgLike, options: RpcDocStoreOptio
       );
       for (const [index, comment] of state.comments.entries()) {
         await pool.query(
-          `insert into comment (id, thread_id, author_id, author_name, body, created_at)
-           values ($1,$2,$3,$4,$5,$6) on conflict (id) do nothing`,
-          [comment.id, state.id, comment.authorId, comment.authorName, comment.body, comment.createdAt],
+          `insert into comment (id, thread_id, author_id, author_name, body, created_at, origin)
+           values ($1,$2,$3,$4,$5,$6,$7::jsonb) on conflict (id) do nothing`,
+          [
+            comment.id,
+            state.id,
+            comment.authorId,
+            comment.authorName,
+            comment.body,
+            comment.createdAt,
+            comment.origin ? JSON.stringify(comment.origin) : null,
+          ],
         );
         void index;
       }
@@ -406,7 +420,7 @@ function declaration(meta: ArtifactMeta): [string | null, string | null, string 
 
 async function hydrateThread(pool: PgLike, row: Record<string, unknown>): Promise<ThreadState> {
   const comments = await pool.query(
-    'select id, author_id, author_name, body, created_at from comment where thread_id = $1 order by created_at asc, id asc',
+    'select id, author_id, author_name, body, created_at, origin from comment where thread_id = $1 order by created_at asc, id asc',
     [row.id as string],
   );
   return {
@@ -423,6 +437,7 @@ async function hydrateThread(pool: PgLike, row: Record<string, unknown>): Promis
       authorId: (c.author_id as string | null) ?? null,
       authorName: c.author_name as string,
       body: c.body as string,
+      origin: readOrigin(c.origin),
       createdAt: iso(c.created_at),
     })),
     createdAt: iso(row.created_at),

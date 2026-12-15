@@ -1,5 +1,7 @@
 export * from './artifact/artifact.ts';
 export * from './anchor/binding.ts';
+export * from './anchor/keys.ts';
+export * from './comment/origin.ts';
 export * from './comment/thread.ts';
 export * from './errors.ts';
 export * from './events.ts';
