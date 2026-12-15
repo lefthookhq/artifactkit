@@ -52,6 +52,7 @@ import { errorResponse, fail, json } from './json.ts';
 import { buildDocument } from './openapi.ts';
 import { UPLOAD_PATH, handleUpload } from './upload.ts';
 import { mintUploadTicket } from '../application/upload.ts';
+import { assertWritesOpen, type WriteOp } from '../application/write-gate.ts';
 import type { EngagementSource } from '../ports/engagement-source.ts';
 
 export interface ApiOptions {
@@ -128,6 +129,30 @@ const EMBED_ROUTES = [
   { method: 'DELETE', path: '/api/artifacts/{id}/embeds/{grantId}', summary: 'Revoke an embed grant' },
 ] as const;
 
+/**
+ * Which gate operation a mutating request is, or `undefined` for a read or a route this handler does not have
+ * (an unknown path stays a 404 and is never reported as "paused"). Capability and data routes are gated where
+ * they resolve the caller (`http/cap.ts`), and the upload redemption route inside `redeemUpload`.
+ */
+export function writeOpFor(method: string, path: string): WriteOp | undefined {
+  if (method !== 'POST' && method !== 'PUT' && method !== 'PATCH' && method !== 'DELETE') return undefined;
+  if (path === '/api/artifacts') return method === 'POST' ? 'publish' : undefined;
+  if (path === '/api/uploads') return method === 'POST' ? 'upload_mint' : undefined;
+  if (path === '/api/webhooks' || path.startsWith('/api/webhooks/')) return 'webhook_write';
+  if (/^\/api\/comments\/[^/]+(\/replies)?$/.test(path)) return 'comment_write';
+  const artifact = /^\/api\/artifacts\/([^/]+)(?:\/(.+))?$/.exec(path);
+  if (!artifact) return undefined;
+  const sub = artifact[2];
+  if (sub === undefined) return method === 'PATCH' ? 'update' : method === 'DELETE' ? 'delete' : undefined;
+  if (sub === 'share') return method === 'DELETE' ? 'unshare' : 'share';
+  if (sub === 'comments') return 'comment_write';
+  if (sub === 'invites') return 'invite';
+  if (sub === 'access' || sub.startsWith('access/')) return 'access_write';
+  if (sub === 'state' || sub.startsWith('state/')) return 'state_write';
+  if (sub === 'embeds' || sub.startsWith('embeds/')) return 'embed_write';
+  return undefined;
+}
+
 export function createApiHandler(options: ApiOptions): ApiHandler {
   const deps = withDefaultActivity(options.deps);
   const { auth } = options;
@@ -187,6 +212,11 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
     }
 
     try {
+      // After authentication (an unauthenticated caller never learns the pause state), before anything is read or written.
+      const writeOp = writeOpFor(method, path);
+      if (writeOp !== undefined && (writeOp !== 'comment_write' || deps.gateComments === true)) {
+        await assertWritesOpen(deps, writeOp, principal.id);
+      }
       if (path === '/api/contract') {
         if (method !== 'GET' && method !== 'HEAD') return fail(405, 'method_not_allowed', 'Use GET or HEAD');
         const response = json({ limits: { maxBytes: (deps.limits ?? DEFAULT_LIMITS).maxBytes }, uploadTickets: Boolean(deps.caps?.tickets) });

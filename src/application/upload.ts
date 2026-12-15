@@ -16,7 +16,8 @@
  *
  * Order at redeem, and why: signature and expiry (cheap, no state) -> scope matches the URL (a ticket
  * for one artifact cannot be tried on another, and the mismatch does not burn it) -> declared size
- * against the cap (an honest oversize is a 413 that keeps the ticket) -> `take` (single use; from here
+ * against the cap (an honest oversize is a 413 that keeps the ticket) -> the write gate (paused is a 503
+ * that keeps the ticket) -> `take` (single use; from here
  * the ticket is spent whatever happens next) -> bounded read -> the ordinary use case, with the same
  * version guard and owner/admin rule as any other write.
  */
@@ -28,6 +29,7 @@ import { atLeast } from '../domain/level/level.ts';
 import type { UploadTicketRecord } from '../ports/index.ts';
 import { getArtifact, publishArtifact, updateArtifact, type Deps } from './artifacts.ts';
 import { createCapabilityService } from './capabilities/service.ts';
+import { assertWritesOpen } from './write-gate.ts';
 
 export const TICKET_VERSION = 'ut1';
 export const NEW_SCOPE = 'new';
@@ -152,6 +154,10 @@ export async function redeemUpload(deps: Deps, input: RedeemInput): Promise<Rede
   if (typeof input.declaredBytes === 'number' && input.declaredBytes > cap) {
     throw quotaExceeded(`The upload is ${input.declaredBytes} bytes; the limit is ${cap}`, { maxBytes: cap });
   }
+
+  // Paused: refuse here, so the ticket is NOT spent and the same URL works once writes resume. The ticket was
+  // proved genuine above, so a forged or foreign one is still refused first and never learns the pause state.
+  await assertWritesOpen(deps, 'upload_redeem');
 
   const record = await ledger.take(id, now);
   // Unknown to the ledger means spent (a replay), expired in the ledger, or minted by another instance.

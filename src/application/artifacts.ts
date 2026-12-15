@@ -15,6 +15,7 @@ import type { AccessRequestStore, AccessStore, AnalyticsStore, ArtifactRemovalHo
 import { commitMutation, type ActivityReader } from './events.ts';
 import { assertDeclarationServable } from './capabilities/declaration.ts';
 import { checkSharePassword, hashSharePassword } from './share-password.ts';
+import type { WriteGate } from './write-gate.ts';
 
 export interface Deps {
   readonly store: ArtifactStore;
@@ -75,6 +76,17 @@ export interface Deps {
    * See `ArtifactRemovalHook`.
    */
   readonly removalHooks?: readonly ArtifactRemovalHook[];
+  /**
+   * Optional: a switch that pauses every mutation while reads keep working (ADR 0011 section 6). Consulted by
+   * each mutating MCP tool, the stock REST handler's mutating routes and upload redemption, after the caller is
+   * authenticated. Absent means no check at all.
+   */
+  readonly writeGate?: WriteGate;
+  /**
+   * Also gate comment writes (comment, reply, resolve) through `writeGate`. Default false: comments usually stay
+   * open while artifact writes are paused, because they never touch the artifact's bytes.
+   */
+  readonly gateComments?: boolean;
 }
 
 export interface RuntimePorts {

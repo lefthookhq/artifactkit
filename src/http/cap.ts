@@ -33,6 +33,7 @@ import { parseSegments } from '../domain/db/path.ts';
 import { readActivity } from './events.ts';
 import { resolveActivity } from '../application/events.ts';
 import { errorResponse, fail, json } from './json.ts';
+import { assertWritesOpen } from '../application/write-gate.ts';
 
 export interface CapRoutesOptions {
   readonly deps: Deps;
@@ -179,6 +180,7 @@ export function createCapabilityRoutes(options: CapRoutesOptions) {
 
         if (!docPath) {
           if (method !== 'POST') return fail(405, 'method_not_allowed', 'POST { ops: [...] } to batch; use /data/{path} for one document');
+          await assertWritesOpen(deps, 'data_write', ctx.principal?.id);
           const body = await readBody(request);
           if (!Array.isArray(body.ops)) throw invalid('ops is an array of { op: set|update|delete, path, data?, ifVersion? }');
           return json(
@@ -212,12 +214,14 @@ export function createCapabilityRoutes(options: CapRoutesOptions) {
           return read.exists ? json(read) : fail(404, 'not_found', 'No such document', { path: docPath });
         }
         if (method === 'PUT' || method === 'PATCH') {
+          await assertWritesOpen(deps, 'data_write', ctx.principal?.id);
           const body = await readBody(request);
           const v = ifVersion(body.ifVersion);
           const options = v === undefined ? {} : { ifVersion: v };
           return json(method === 'PUT' ? await db.set(actor, docPath, body.data, options) : await db.update(actor, docPath, body.data, options), 200);
         }
         if (method === 'DELETE') {
+          await assertWritesOpen(deps, 'data_write', ctx.principal?.id);
           const v = params.get('ifVersion');
           return json(await db.delete(actor, docPath, v === null ? {} : { ifVersion: Number(v) }));
         }

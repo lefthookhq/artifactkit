@@ -13,7 +13,12 @@ export type DomainErrorCode =
   /** A cap is full (documents in the database); not transient. */
   | 'quota_exceeded'
   /** A budget (rows scanned, writes in a batch); narrow the call. */
-  | 'resource_exhausted';
+  | 'resource_exhausted'
+  /**
+   * The host has paused writes (maintenance, a storage migration); reads still work. Transient: retry later.
+   * `detail.retryAfterSeconds`, when present, is the host's own estimate.
+   */
+  | 'unavailable';
 
 export class DomainError extends Error {
   readonly code: DomainErrorCode;
@@ -45,3 +50,6 @@ export const quotaExceeded = (message: string, detail: Record<string, unknown> =
   new DomainError('quota_exceeded', message, detail);
 export const resourceExhausted = (message: string, detail: Record<string, unknown> = {}) =>
   new DomainError('resource_exhausted', message, detail);
+/** Writes are paused by the host. Reads are unaffected; the caller may retry. */
+export const unavailable = (message: string, detail: Record<string, unknown> = {}) =>
+  new DomainError('unavailable', message, detail);

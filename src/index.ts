@@ -11,6 +11,7 @@ export * from './application/artifacts.ts';
 export * from './application/embeds.ts';
 export * from './application/search.ts';
 export * from './application/gate.ts';
+export * from './application/write-gate.ts';
 export * from './application/comments.ts';
 export { createEventService, type ActivityReader, type EventService } from './application/events.ts';
 export * from './adapters/runtime/node.ts';
