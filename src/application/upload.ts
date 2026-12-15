@@ -47,6 +47,8 @@ export interface MintUploadInput {
   readonly contract?: unknown;
   /** Wrap an HTML fragment into a complete document on arrival. */
   readonly normalize?: boolean;
+  /** The publisher's organisation (ADR 0011), carried to the publish the upload performs. */
+  readonly ownerOrg?: string;
   /** Required for `update`: the version guard. */
   readonly expectedVersion?: number;
   readonly ttlSeconds?: number;
@@ -104,6 +106,7 @@ export async function mintUploadTicket(deps: Deps, input: MintUploadInput): Prom
   if (input.capabilities !== undefined) params.capabilities = input.capabilities;
   if (input.contract !== undefined) params.contract = input.contract;
   if (input.normalize === true) params.normalize = true;
+  if (input.operation === 'publish' && typeof input.ownerOrg === 'string' && input.ownerOrg !== '') params.ownerOrg = input.ownerOrg;
 
   const ttl = Math.min(Math.max(Math.floor(input.ttlSeconds ?? DEFAULT_TICKET_TTL_SECONDS), 10), MAX_TICKET_TTL_SECONDS);
   const now = Math.floor(deps.runtime.now().getTime() / 1000);
@@ -170,6 +173,7 @@ export async function redeemUpload(deps: Deps, input: RedeemInput): Promise<Rede
       ...('capabilities' in p ? { capabilities: p.capabilities } : {}),
       ...('contract' in p ? { contract: p.contract } : {}),
       ...(p.normalize === true ? { normalize: true } : {}),
+      ...(text('ownerOrg') === undefined ? {} : { ownerOrg: text('ownerOrg') as string }),
     });
     return { operation: 'publish', meta };
   }

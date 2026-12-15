@@ -15,7 +15,7 @@ import type { DeclaredCapabilities } from '../../domain/capability/registry.ts';
 import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
 import { readOrigin } from '../../domain/comment/origin.ts';
 import { conflict, invalid } from '../../domain/errors.ts';
-import type { ArtifactStore, BodyStore, CommentStore, DocStore, GrantStore, InviteStore, StateStore, UploadTicketLedger } from '../../ports/index.ts';
+import type { ArtifactStore, BodyStore, CommentStore, DocStore, GrantStore, InviteStore, StateStore, UploadTicketLedger, OwnerOrgOption } from '../../ports/index.ts';
 import { POSTGRES_DIALECT, postgresDialect, runtimeSchemaSql } from '../sql/runtime-schema.ts';
 import { createRpcDocStore, createRpcGrantStore, type RpcCall, type RpcDocStoreOptions } from '../sql/rpc-stores.ts';
 import { createPostgresStateStore, stateSchemaSql } from './state.ts';
@@ -62,7 +62,7 @@ export interface PgAdapter {
   readonly schemaName: string | null;
 }
 
-export interface PostgresAdapterOptions extends RpcDocStoreOptions, PgSchemaOption {}
+export interface PostgresAdapterOptions extends RpcDocStoreOptions, PgSchemaOption, OwnerOrgOption {}
 
 const coreSchemaSql = (names: PgNames): string => {
   const q = names.qualify;
@@ -142,6 +142,10 @@ alter table ${q('artifact_meta')} add column if not exists contract text;
 -- same reason as the declaration columns: rows written before it are valid, and an older adapter that
 -- never names the column neither fails nor erases it.
 alter table ${q('artifact_meta')} add column if not exists share_password_hash text;
+
+-- ADR 0011: the publisher's organisation, advisory metadata for the host's own policy. Nullable and only read
+-- or written by an adapter created with { keepsOwnerOrg: true }; every other adapter never names the column.
+alter table ${q('artifact_meta')} add column if not exists owner_org text;
 `;
 };
 
@@ -250,13 +254,16 @@ export function createPostgresAdapter(rawPool: PgLike, options: PostgresAdapterO
   };
 
   const events = createPostgresEventLog(pool, sub);
+  const keepsOwnerOrg = options.keepsOwnerOrg === true;
+  // The column list is unchanged unless the host opted in, so the default SQL is what it always was.
+  const metaColumns = `id, title, description, owner, version, share_token, created_at, updated_at, capabilities, contract, share_password_hash${keepsOwnerOrg ? ', owner_org' : ''}`;
   const store: ArtifactStore = {
     defaultEventLog: events,
-    capabilities: { atomicConditionalWrite: true, consistentListings: true, transactionalBodies: true, keepsRuntimeDeclaration: true },
+    capabilities: { atomicConditionalWrite: true, consistentListings: true, transactionalBodies: true, keepsRuntimeDeclaration: true, ...(keepsOwnerOrg ? { keepsOwnerOrg: true } : {}) },
 
     async get(id) {
       const meta = await pool.query(
-        `select id, title, description, owner, version, share_token, created_at, updated_at, capabilities, contract, share_password_hash
+        `select ${metaColumns}
            from ${q('artifact_meta')} where id = $1`,
         [id],
       );
@@ -274,11 +281,11 @@ export function createPostgresAdapter(rawPool: PgLike, options: PostgresAdapterO
       const expect = options?.expectVersion;
       if (expect === null) {
         const inserted = await pool.query(
-          `insert into ${q('artifact_meta')} (id, title, description, owner, version, share_token, created_at, updated_at, capabilities, contract, share_password_hash)
-           values ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11)
+          `insert into ${q('artifact_meta')} (id, title, description, owner, version, share_token, created_at, updated_at, capabilities, contract, share_password_hash${keepsOwnerOrg ? ', owner_org' : ''})
+           values ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11${keepsOwnerOrg ? ',$12' : ''})
            on conflict (id) do nothing
            returning id`,
-          [meta.id, meta.title, meta.description, meta.owner, meta.version, meta.shareToken, meta.createdAt, meta.updatedAt, ...declaration(meta)],
+          [meta.id, meta.title, meta.description, meta.owner, meta.version, meta.shareToken, meta.createdAt, meta.updatedAt, ...declaration(meta), ...(keepsOwnerOrg ? [meta.ownerOrg ?? null] : [])],
         );
         if (inserted.rows.length === 0) throw conflict('An artifact with this id already exists', { id: meta.id });
         await writeVersions(meta);
@@ -330,7 +337,7 @@ export function createPostgresAdapter(rawPool: PgLike, options: PostgresAdapterO
 
     async list(owner, options) {
       const rows = await pool.query(
-        `select id, title, description, owner, version, share_token, created_at, updated_at, capabilities, contract, share_password_hash
+        `select ${metaColumns}
            from ${q('artifact_meta')} where owner = $1 order by updated_at desc limit $2`,
         [owner, options?.limit ?? 50],
       );
@@ -492,6 +499,7 @@ function toMeta(row: Record<string, unknown>, versions: Record<string, unknown>[
     ...(row.share_password_hash == null ? {} : { sharePasswordHash: row.share_password_hash as string }),
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
+    ...(typeof row.owner_org === 'string' && row.owner_org !== '' ? { ownerOrg: row.owner_org } : {}),
     // A row with no declaration stays exactly as it was before ADR 0007 (no keys), so metadata read
     // from here equals what memory returns for the same publish.
     ...(row.capabilities == null

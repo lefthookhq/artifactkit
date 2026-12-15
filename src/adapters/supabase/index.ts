@@ -28,7 +28,7 @@ import { readOrigin } from '../../domain/comment/origin.ts';
 import type { DeclaredCapabilities } from '../../domain/capability/registry.ts';
 import { conflict, quotaExceeded, unsupported } from '../../domain/errors.ts';
 import type { StateEntry } from '../../domain/state/state.ts';
-import type { AccessStore, AnalyticsStore, ArtifactStore, ArtifactWriteOptions, BodyStore, CommentStore, DocStore, GrantStore, LeadStore, MutationOptions, StateStore, UploadTicketLedger } from '../../ports/index.ts';
+import type { AccessStore, AnalyticsStore, ArtifactStore, ArtifactWriteOptions, BodyStore, CommentStore, DocStore, GrantStore, LeadStore, MutationOptions, StateStore, UploadTicketLedger, OwnerOrgOption } from '../../ports/index.ts';
 import { createSupabaseEventLog, type SupabaseActivity } from './events.ts';
 import { RUNTIME_SCHEMA_VERSION, SUPABASE_EVENT_SCHEMA_VERSION } from '../sql/runtime-schema.ts';
 import { createRpcDocStore, createRpcGrantStore, type RpcDocStoreOptions } from '../sql/rpc-stores.ts';
@@ -82,7 +82,8 @@ const projectLogs = new WeakMap<SupabaseLike, SupabaseActivity>();
 
 const iso = (value: unknown): string => new Date(value as string | Date).toISOString();
 
-export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStoreOptions = {}): SupabaseAdapter {
+export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStoreOptions & OwnerOrgOption = {}): SupabaseAdapter {
+  const keepsOwnerOrg = options.keepsOwnerOrg === true;
   const rpc = async <T>(fn: string, args: Record<string, unknown>): Promise<T> => {
     const { data, error } = await client.rpc(fn, args);
     if (error) {
@@ -190,6 +191,8 @@ export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStore
           // Always sent, null when nothing is declared, so a write clears what the aggregate cleared.
           capabilities: meta.capabilities ?? null,
           contract: meta.contract ?? null,
+          // Only sent by a host that opted in, so the default payload is exactly what it always was.
+          ...(keepsOwnerOrg ? { owner_org: meta.ownerOrg ?? null } : {}),
         },
         p_mode: mode,
         p_expect_version: typeof expect === 'number' ? expect : null,
@@ -216,11 +219,11 @@ export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStore
   const store: ArtifactStore = {
     mutationLog,
     managesShareIndex: available,
-    capabilities: { atomicConditionalWrite: true, consistentListings: true, transactionalBodies: true, keepsRuntimeDeclaration: true },
+    capabilities: { atomicConditionalWrite: true, consistentListings: true, transactionalBodies: true, keepsRuntimeDeclaration: true, ...(keepsOwnerOrg ? { keepsOwnerOrg: true } : {}) },
 
     async get(id) {
       const row = await rpc<Row | null>('artifactkit_get', { p_id: id });
-      return row ? toMeta(row) : null;
+      return row ? toMeta(row, keepsOwnerOrg) : null;
     },
 
     async put(meta, options) {
@@ -237,7 +240,7 @@ export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStore
 
     async list(owner, options) {
       const rows = await rpc<Row[] | null>('artifactkit_list', { p_owner: owner, p_limit: options?.limit ?? 50 });
-      return (rows ?? []).map(toMeta);
+      return (rows ?? []).map((row) => toMeta(row, keepsOwnerOrg));
     },
 
     async putShare(token, id) {
@@ -383,6 +386,7 @@ type Row = {
   version: number | string;
   share_token?: string | null;
   share_password_hash?: string | null;
+  owner_org?: string | null;
   created_at: string;
   updated_at: string;
   capabilities?: DeclaredCapabilities | null;
@@ -402,7 +406,7 @@ type ThreadRow = {
   comments: { id: string; author_id: string | null; author_name: string; body: string; origin?: unknown; created_at: string }[];
 };
 
-function toMeta(row: Row): ArtifactMeta {
+function toMeta(row: Row, keepsOwnerOrg = false): ArtifactMeta {
   return {
     id: row.id as ArtifactId,
     title: row.title,
@@ -419,6 +423,7 @@ function toMeta(row: Row): ArtifactMeta {
     ...(row.share_password_hash ? { sharePasswordHash: row.share_password_hash } : {}),
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
+    ...(keepsOwnerOrg && row.owner_org ? { ownerOrg: row.owner_org } : {}),
     // No declaration stays as it was before ADR 0007 (no keys), matching what memory returns.
     ...(row.capabilities == null ? {} : { capabilities: row.capabilities, contract: row.contract ?? null }),
   };

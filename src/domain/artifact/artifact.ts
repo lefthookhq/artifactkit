@@ -68,6 +68,12 @@ export interface ArtifactMeta {
   readonly capabilities?: DeclaredCapabilities;
   /** The Claude runtime contract the page was written against, or null when it declares nothing. */
   readonly contract?: string | null;
+  /**
+   * The organisation the publisher belonged to when this was published (ADR 0011). Advisory metadata for the
+   * host's own authorization: the kit never reads it to authorise anything. Kept only by a store that sets
+   * `StoreCapabilities.keepsOwnerOrg`; any other store drops it at publish. Never changes after publish.
+   */
+  readonly ownerOrg?: string;
 }
 
 export type ArtifactEvent =
@@ -160,6 +166,8 @@ export interface CreateInput {
   /** Raw, unvalidated declaration from the publisher; validated here. */
   readonly capabilities?: unknown;
   readonly contract?: unknown;
+  /** Advisory owner organisation (ADR 0011); the application layer passes it only to a store that keeps it. */
+  readonly ownerOrg?: string;
 }
 
 export interface UpdateInput {
@@ -223,6 +231,7 @@ export class Artifact {
       shareToken: null,
       createdAt: now,
       updatedAt: now,
+      ...(input.ownerOrg === undefined ? {} : { ownerOrg: input.ownerOrg }),
       // Pages that declare nothing keep the exact metadata shape they always had.
       ...(declaresAny || declared.contract ? { capabilities: declared.capabilities, contract: declared.contract ?? CONTRACT } : {}),
     });

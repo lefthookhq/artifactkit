@@ -113,6 +113,8 @@ export async function publishArtifact(
     contract?: unknown;
     /** Opt in to wrapping an HTML fragment into the complete document the contract requires. */
     normalize?: boolean;
+    /** The owner's organisation (ADR 0011). Dropped, not refused, when the store does not keep it. */
+    ownerOrg?: string;
   },
 ): Promise<PublishResult> {
   const artifact = Artifact.create({
@@ -125,6 +127,7 @@ export async function publishArtifact(
     limits: limitsOf(deps),
     ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
     ...(input.contract === undefined ? {} : { contract: input.contract }),
+    ...(input.ownerOrg !== undefined && input.ownerOrg !== '' && deps.store.capabilities.keepsOwnerOrg === true ? { ownerOrg: input.ownerOrg } : {}),
   });
   assertStoreKeepsDeclaration(deps, artifact.snapshot());
   await assertDeclarationServable(deps, artifact.snapshot().capabilities, input.owner);
@@ -242,14 +245,16 @@ async function readSharePassword(input: unknown): Promise<{ changed: boolean; ha
 export async function shareArtifact(
   deps: Deps,
   input: { id: string; by: string; rotate?: boolean; password?: string | null },
-): Promise<{ token: string; passwordProtected: boolean }> {
+): Promise<{ token: string; passwordProtected: boolean; /** A token was minted by this call (first share or a rotation), not found already live. */ created: boolean; meta: ArtifactMeta }> {
   const asked = await readSharePassword(input.password);
   return mutate(deps, input.id, async (artifact) => {
     artifact.assertOwner(input.by);
     let token: string;
+    let created = false;
     if (artifact.meta.shareToken && !input.rotate) {
       token = artifact.meta.shareToken;
     } else {
+      created = true;
       const atomicShare = await deps.store.managesShareIndex?.();
       if (!atomicShare && artifact.meta.shareToken && input.rotate) await deps.store.removeShare(artifact.meta.shareToken);
       token = deps.runtime.ids.shareToken();
@@ -257,20 +262,28 @@ export async function shareArtifact(
       if (!atomicShare) await deps.store.putShare(token, artifact.id);
     }
     if (asked.changed) artifact.protectShare({ hash: asked.hash, by: input.by });
-    return { token, passwordProtected: Boolean(artifact.meta.sharePasswordHash), meta: artifact.snapshot() };
+    return { token, passwordProtected: Boolean(artifact.meta.sharePasswordHash), created, meta: artifact.snapshot() };
   });
 }
 
 export async function unshareArtifact(deps: Deps, input: { id: string; by: string }): Promise<ArtifactMeta> {
+  return (await unshareArtifactResult(deps, input)).meta;
+}
+
+/** `unshareArtifact`, plus whether there was a live link to revoke (`revoked`). Same write, same events. */
+export async function unshareArtifactResult(
+  deps: Deps,
+  input: { id: string; by: string },
+): Promise<{ meta: ArtifactMeta; revoked: boolean }> {
   const result = await mutate(deps, input.id, async (artifact) => {
     artifact.assertOwner(input.by);
     const previous = artifact.meta.shareToken;
     artifact.unshare({ by: input.by });
     if (previous && !(await deps.store.managesShareIndex?.())) await deps.store.removeShare(previous);
     // Signal a metadata-only commit to mutate, while keeping this use case's public return shape.
-    return { meta: artifact.snapshot() };
+    return { meta: artifact.snapshot(), revoked: Boolean(previous) };
   });
-  return result.meta;
+  return result;
 }
 
 /** One removal sweep that failed after the artifact's metadata was already gone. */

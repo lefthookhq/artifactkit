@@ -17,6 +17,11 @@ export interface Principal {
   /** Owner of everything this caller publishes. Scope the store by this and auth is done. */
   readonly id: string;
   readonly label?: string;
+  /**
+   * The caller's organisation, when the host has one. Stored as `ArtifactMeta.ownerOrg` at publish if the
+   * store keeps it (`keepsOwnerOrg`). The kit never reads it to authorise; a host's own policy does.
+   */
+  readonly org?: string;
 }
 
 export interface AuthPolicy {

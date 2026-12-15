@@ -6,7 +6,7 @@
 import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts';
 import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
 import { docStoreOverState } from '../docstore/over-state.ts';
-import type { AccessStore, AnalyticsStore, ArtifactStore, AssetStore, BodyStore, CommentStore, DocStore, GrantStore, InviteStore, LeadStore, StateStore, UploadTicketLedger } from '../../ports/index.ts';
+import type { AccessStore, AnalyticsStore, ArtifactStore, AssetStore, BodyStore, CommentStore, DocStore, GrantStore, InviteStore, LeadStore, StateStore, UploadTicketLedger, OwnerOrgOption } from '../../ports/index.ts';
 import { createMemoryStateStore } from './state.ts';
 import { createMemoryEventLog } from './events.ts';
 import { createMemoryLeadStore } from './lead.ts';
@@ -43,7 +43,7 @@ export interface MemoryAdapter {
   readonly inspect: { readonly metas: Map<string, ArtifactMeta>; readonly bodies: Map<string, string> };
 }
 
-export function createMemoryAdapter(): MemoryAdapter {
+export function createMemoryAdapter(options: OwnerOrgOption = {}): MemoryAdapter {
   const metas = new Map<string, ArtifactMeta>();
   const bodies = new Map<string, string>();
   const shares = new Map<string, ArtifactId>();
@@ -81,7 +81,7 @@ export function createMemoryAdapter(): MemoryAdapter {
 
   const store: ArtifactStore = {
     defaultEventLog: events,
-    capabilities: { atomicConditionalWrite: true, consistentListings: true, transactionalBodies: false, keepsRuntimeDeclaration: true },
+    capabilities: { atomicConditionalWrite: true, consistentListings: true, transactionalBodies: false, keepsRuntimeDeclaration: true, ...(options.keepsOwnerOrg === true ? { keepsOwnerOrg: true } : {}) },
 
     async get(id) {
       return metas.get(id) ?? null;

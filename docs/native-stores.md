@@ -67,6 +67,14 @@ Old and new code are compatible both ways during a rolling deploy, in this order
 | new schema | works; it never names the new columns, so declarations it did not write are left alone (Postgres: it does not touch them; Supabase: `artifactkit_put` keeps the stored declaration when the key is absent) | works |
 | old schema | works | Postgres: errors loudly. Supabase: reads work; a declaring publish is refused; grants/docs say the schema is missing |
 
+### The owner organisation column (ADR 0011)
+
+The core schema adds a nullable `owner_org text` column to `artifact_meta` (Postgres and Supabase; Supabase's
+`artifactkit_get` also returns it and `artifactkit_put` writes it on create). Nothing reads or writes it unless the
+adapter is created with `{ keepsOwnerOrg: true }`, which also sets `StoreCapabilities.keepsOwnerOrg`; without the flag
+the SQL the adapter sends is unchanged and an organisation on the publishing principal is dropped at publish. Run the
+schema before turning the flag on. See `docs/integrate-existing-mcp-server.md`.
+
 ### Applying it next to the collaboration schema
 
 A deployment that also adopts the collaboration features (persistent state, access settings, leads, analytics)
