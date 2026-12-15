@@ -96,19 +96,21 @@ JSON of `DeltaBlob`). A store therefore needs no capability to hold deltas, and 
 (a host's own adapter, a store that runs server-side search over bodies) keeps working because **the kit only writes
 deltas when `deps.deltas` is set** and the adapter has not declared `StoreCapabilities.keepsDeltas: false`.
 Compaction, expansion and retention must delete one blob, and `removeArtifact(id)` deletes all of an artifact's bodies,
-so the port gains an **optional per-key deletion**, additive like `putWithBodies`:
+so the port gains an **optional per-key deletion and key listing**, additive like `putWithBodies`:
 
 ```ts
 interface BodyStore {
   // put, get, removeArtifact unchanged
   /** Delete one body. Idempotent: a missing key is not an error. Returns whether something was removed. */
   remove?(key: string): Promise<boolean>;
+  /** List the keys under an artifact's prefix (`${id}/`), so unreferenced blobs can be found and collected. */
+  listKeys?(id: ArtifactId): Promise<string[]>;
 }
-interface StoreCapabilities { readonly removesBodies?: boolean }   // true when `remove` is implemented
+interface StoreCapabilities { readonly removesBodies?: boolean }   // true when `remove` and `listKeys` are both implemented
 ```
 
-Adapters implement it in PR 6 (memory, Postgres and Supabase are one `DELETE` by key, files and fs unlink, KV `delete`).
-A store without `remove` can still read and write deltas, but **compaction, expansion and retention refuse to run on it**
+Adapters implement both in PR 6 (memory, Postgres and Supabase: a `DELETE` by key and a `SELECT` by key prefix; files and fs: unlink and a directory read; KV: `delete` and `list({ prefix })`).
+A store without `remove` and `listKeys` can still read and write deltas, but **compaction, expansion and retention refuse to run on it**
 (`unsupported`) rather than leave both encodings in place and report success; it can only shed history by deleting the
 whole artifact. Retention's prefix delete is a loop of per-key removes, each of which is idempotent so an interrupted
 prune resumes.
@@ -243,8 +245,13 @@ Existing data is `full` with no `sha256`, and stays valid forever. There is no f
   superseded metadata named**, never a key derived from the version number. In the interleaving above, expansion writes
   `.g<n+1>.<nonce>`, compaction's cleanup deletes the legacy full key it replaced, and the active body is untouched. Two
   concurrent transitions are also serialized by the layout guard, so one of them loses and retries from fresh metadata.
-  Orphans from a lost transition are collected by the next compaction pass and by the delete sweep, both of which work
-  on the `${id}/` prefix. (This supersedes the `.d1` suffix named earlier, which was a fixed key per encoding; the
+  Orphans (a lost attempt, or a crash between the blob write and the metadata commit, where the random nonce
+  exists only in the body store) are found by **listing the artifact's keys** (`listKeys`) and subtracting every key the
+  metadata references. A listed key is collected only when its generation is **at most the current `layoutRev`**: an
+  attempt that loaded revision `r` writes generation `r+1`, so once the artifact has reached `r+1` or beyond its commit
+  can no longer succeed and its blob is garbage, while a blob of generation `current+1` may belong to an attempt still
+  in flight and is left alone until the next layout change. No timers or leases are involved. The delete sweep still
+  removes everything under the prefix. (This supersedes the `.d1` suffix named earlier, which was a fixed key per encoding; the
   suffix is now `.g<rev>` for any encoding.) A test interleaves compaction with expansion, re-keyframing and retention at every
   step boundary, **including two attempts that loaded the same `layoutRev` and write before either commits**, and asserts
   the active version always reads.
@@ -309,12 +316,12 @@ adapter, where the host controls tenancy. Revisit only with measurements.
 
 | Adapter | Change |
 |---|---|
-| Memory | Implement `remove`; read through `readVersionBody`; conformance suite gains the delta cases. |
+| Memory | Implement `remove` and `listKeys`; read through `readVersionBody`; conformance suite gains the delta cases. |
 | Postgres, Supabase | None to the schema: bodies are text keyed by string, and the new key suffix is a string. Add `storedBytes`, `encoding`, `base`, `sha256` to the version metadata (an additive migration, or already inside the JSON the adapter stores). Verify nothing runs SQL over body text; if it does, it goes through the service. |
 | Cloudflare KV | Value size and eventual consistency (section 5); the chain bound keeps reads at most 16 `get`s. |
 | Files, fs, docstore | Same string port; compaction frees real disk. |
 | Search scan | Reads bodies through `readVersionBody` (it must not `get` a `${id}/${v}` key directly). |
-| A host's own `BodyStore` | Unchanged; works with deltas off, and with them on as long as it stores arbitrary strings under arbitrary keys. A store that cannot declares `keepsDeltas: false`. Without `remove` it cannot compact or prune. |
+| A host's own `BodyStore` | Unchanged; works with deltas off, and with them on as long as it stores arbitrary strings under arbitrary keys. A store that cannot declares `keepsDeltas: false`. Without `remove` and `listKeys` it cannot compact or prune. |
 
 ## Size model
 
@@ -412,6 +419,8 @@ under 150 lines, M under 500, L over.
 - **Restore:** restore of a keyframe, of a delta version and of a pruned-and-rekeyed version round-trips byte for byte.
 - **Delete sweeps:** after delete nothing remains under the artifact's prefix, including `.d1` keys and orphans from a
   simulated crash in each compaction step.
+- **Orphans:** a crash after the blob write and before the commit leaves a key that the next pass collects once the
+  layout has advanced and does not collect while it could still be committed.
 - **Retention:** pruning a prefix re-keyframes the oldest retained delta first; a forced failure of that step leaves
   history intact.
 - **Migration:** a legacy fixture (the existing `tests/fixtures/schema-v1-postgres.sql` shape) with 66 full versions:
