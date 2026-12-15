@@ -11,7 +11,7 @@ import { accessFor, DEFAULT_ACCESS } from '../domain/access.ts';
 import { artifactCsp } from '../domain/policy/csp.ts';
 import { normalizeFragment } from '../domain/policy/fragment.ts';
 import { unsupported } from '../domain/errors.ts';
-import type { AccessRequestStore, AccessStore, AnalyticsStore, ArtifactStore, AssetStore, BodyStore, CommentStore, DocStore, EmbedGrantStore, FileSourceRegistry, GrantStore, InviteStore, LeadStore, MessageSender, PrincipalDirectory, RoomHub, Runtime, Sampler, SearchIndex, StateStore, ToolGateway, UploadTicketLedger, VerificationCodeStore } from '../ports/index.ts';
+import type { AccessRequestStore, AccessStore, AnalyticsStore, ArtifactRemovalHook, ArtifactStore, AssetStore, BodyStore, CommentStore, DocStore, EmbedGrantStore, FileSourceRegistry, GrantStore, InviteStore, LeadStore, MessageSender, PrincipalDirectory, RoomHub, Runtime, Sampler, SearchIndex, StateStore, ToolGateway, UploadTicketLedger, VerificationCodeStore } from '../ports/index.ts';
 import { commitMutation, type ActivityReader } from './events.ts';
 import { assertDeclarationServable } from './capabilities/declaration.ts';
 import { checkSharePassword, hashSharePassword } from './share-password.ts';
@@ -69,6 +69,12 @@ export interface Deps {
    * link roles above `viewer` are meaningful even with no `PrincipalDirectory` (ADR 0006 section 3).
    */
   readonly verifiesVisitors?: boolean;
+  /**
+   * Optional: removal sweeps for data the kit cannot see (a host's own tables, a search index, a CDN).
+   * `deleteArtifact` runs each one after the metadata is gone, best-effort, in registration order.
+   * See `ArtifactRemovalHook`.
+   */
+  readonly removalHooks?: readonly ArtifactRemovalHook[];
 }
 
 export interface RuntimePorts {
@@ -267,20 +273,94 @@ export async function unshareArtifact(deps: Deps, input: { id: string; by: strin
   return result.meta;
 }
 
-export async function deleteArtifact(deps: Deps, input: { id: string; by: string }): Promise<{ bodiesDeleted: number }> {
+/** One removal sweep that failed after the artifact's metadata was already gone. */
+export interface RemovalFailure {
+  /** The port (`comments`, `invites`, ...) or the host hook's `name`. */
+  readonly sweep: string;
+  readonly message: string;
+}
+
+export interface DeleteArtifactResult {
+  readonly bodiesDeleted: number;
+  /**
+   * Present only when at least one sweep failed. The artifact is deleted regardless (a failed sweep
+   * never brings it back); `purgeArtifactRemnants` re-runs every sweep and is safe to repeat.
+   */
+  readonly partial?: readonly RemovalFailure[];
+}
+
+/**
+ * Every per-artifact sweep, in a fixed order: the optional `removeArtifact` of each port that holds
+ * per-artifact data, then the host's hooks. Absent ports and absent methods are skipped, so a host that
+ * wires nothing extra sweeps exactly what its adapters implement.
+ */
+function removalSweeps(deps: Deps): { readonly name: string; readonly run: (id: ArtifactId) => Promise<number | void> }[] {
+  const sweeps: { name: string; run: (id: ArtifactId) => Promise<number | void> }[] = [];
+  const add = (name: string, port: { removeArtifact?: (id: never) => Promise<number | void> } | undefined) => {
+    const fn = port?.removeArtifact;
+    if (fn) sweeps.push({ name, run: (id) => fn.call(port, id as never) });
+  };
+  add('comments', deps.comments);
+  add('access', deps.access);
+  add('requests', deps.requests);
+  add('codes', deps.codes);
+  add('invites', deps.invites);
+  add('leads', deps.leads);
+  add('analytics', deps.analytics);
+  add('embedGrants', deps.embedGrants);
+  add('grants', deps.caps?.grants);
+  add('docs', deps.caps?.docs);
+  add('assets', deps.caps?.assets);
+  for (const hook of deps.removalHooks ?? []) sweeps.push({ name: hook.name, run: (id) => hook.removeArtifact(id) });
+  return sweeps;
+}
+
+const reason = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/** Run one sweep, recording a failure instead of throwing: the metadata is gone and cannot be restored. */
+async function settle(sweep: string, run: () => Promise<number | void>, partial: RemovalFailure[]): Promise<number> {
+  try {
+    return (await run()) || 0;
+  } catch (error) {
+    partial.push({ sweep, message: reason(error) });
+    return 0;
+  }
+}
+
+/** Every sweep runs even when an earlier one failed: one broken store must not strand the others' rows. */
+async function sweepAll(deps: Deps, id: ArtifactId, partial: RemovalFailure[]): Promise<number> {
+  const bodiesDeleted = await settle('bodies', () => deps.bodies.removeArtifact(id), partial);
+  for (const sweep of removalSweeps(deps)) await settle(sweep.name, () => sweep.run(id), partial);
+  return bodiesDeleted;
+}
+
+export async function deleteArtifact(deps: Deps, input: { id: string; by: string }): Promise<DeleteArtifactResult> {
   return mutate(deps, input.id, async (artifact) => {
     artifact.assertOwner(input.by);
     if (artifact.meta.shareToken) await deps.store.removeShare(artifact.meta.shareToken);
+    // State goes before the metadata on purpose: if it fails the artifact is still there and the delete
+    // can be retried whole. Everything below runs after the metadata is gone and cannot undo that.
     await deps.state?.removeArtifact?.(artifact.id);
     await deps.store.remove(artifact.id);
-    const bodiesDeleted = await deps.bodies.removeArtifact(artifact.id);
-    // Data and grants belong to the artifact and go with it.
-    await deps.embedGrants?.removeArtifact(artifact.id);
-    await deps.caps?.grants?.removeArtifact(artifact.id);
-    await deps.caps?.docs?.removeArtifact(artifact.id);
-    await deps.caps?.assets?.removeArtifact(artifact.id);
-    return { bodiesDeleted };
+    const partial: RemovalFailure[] = [];
+    const bodiesDeleted = await sweepAll(deps, artifact.id, partial);
+    return partial.length ? { bodiesDeleted, partial } : { bodiesDeleted };
   });
+}
+
+/**
+ * Re-run every removal sweep for an artifact whose metadata is already gone: the follow-up to a
+ * `deleteArtifact` that returned `partial`. Host-side only, deliberately not exposed over HTTP or MCP:
+ * with the metadata gone there is no owner left to authorise it. Refuses while the artifact still
+ * exists, so it cannot be used to strip a live artifact of its comments or state. Idempotent.
+ */
+export async function purgeArtifactRemnants(deps: Deps, input: { id: string }): Promise<DeleteArtifactResult> {
+  const id = asArtifactId(input.id);
+  if (await deps.store.get(id)) throw conflict('The artifact still exists; delete it first', { id });
+  const partial: RemovalFailure[] = [];
+  await settle('state', async () => (await deps.state?.removeArtifact?.(id)) ?? 0, partial);
+  const bodiesDeleted = await sweepAll(deps, id, partial);
+  return partial.length ? { bodiesDeleted, partial } : { bodiesDeleted };
 }
 
 /* ── read side ──────────────────────────────────────────────────────────── */

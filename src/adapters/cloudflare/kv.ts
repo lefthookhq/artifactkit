@@ -144,6 +144,17 @@ export function createKvAdapter(kv: KVNamespaceLike): KvAdapter {
     async putThread(state) {
       await kv.put(threadKey(state.id), JSON.stringify(state));
     },
+    async removeArtifact(artifactId) {
+      // Threads are keyed by thread id, so the artifact's threads are found by reading them (as listThreads does).
+      let removed = 0;
+      for (const key of await allKeys(kv, 'thread/')) {
+        const raw = await kv.get(key);
+        if (!raw || (JSON.parse(raw) as ThreadState).artifactId !== artifactId) continue;
+        await kv.delete(key);
+        removed++;
+      }
+      return removed;
+    },
   };
 
   return { store, bodies, comments, state };

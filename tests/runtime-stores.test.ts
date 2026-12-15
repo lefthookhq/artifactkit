@@ -749,7 +749,8 @@ test('docs: the postgres rollback block removes exactly what step 5 added and le
   const tables = await db.query<{ t: string }>(`select table_name as t from information_schema.tables where table_schema = 'public' order by 1`);
   // `artifact_invite` and `artifact_view` are ADR 0009's, not step 5's: this block must leave them alone, and
   // a deployment removing them uses the invites block documented beside it.
-  assert.deepEqual(tables.rows.map((r) => r.t), ['artifact_events', 'artifact_invite', 'artifact_meta', 'artifact_share', 'artifact_state', 'artifact_upload_ticket', 'artifact_version', 'artifact_view', 'comment', 'comment_thread']);
+  // `artifact_blob` is the base schema's table for non-version bodies: also not step 5's, so it stays.
+  assert.deepEqual(tables.rows.map((r) => r.t), ['artifact_blob', 'artifact_events', 'artifact_invite', 'artifact_meta', 'artifact_share', 'artifact_state', 'artifact_upload_ticket', 'artifact_version', 'artifact_view', 'comment', 'comment_thread']);
   const cols = await db.query<{ c: string }>(`select column_name as c from information_schema.columns where table_name = 'artifact_meta'`);
   assert.equal(cols.rows.some((r) => r.c === 'capabilities' || r.c === 'contract'), false);
   // and the previous release's own schema applies cleanly over what is left

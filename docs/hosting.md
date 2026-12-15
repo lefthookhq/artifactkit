@@ -152,6 +152,41 @@ building a second OAuth server for a self-hosted tool is the wrong default.
 - **Backups**: the store is the source of truth. For KV, `wrangler kv key list` → export; for fs, copy
   the data directory; for Postgres, `pg_dump`.
 
+### Deleting an artifact
+
+`deleteArtifact` (also `DELETE /api/artifacts/:id` and `artifact_delete`) removes the metadata first, then
+sweeps everything that belongs to the artifact so nothing is left behind:
+
+1. artifact state (before the metadata: if it fails, the artifact is still there and the whole delete can be
+   retried);
+2. the metadata and the share link;
+3. bodies, then each port's optional `removeArtifact(artifactId)`: `comments`, `access`, `requests`, `codes`,
+   `invites`, `leads`, `analytics`, `embedGrants`, `caps.grants`, `caps.docs`, `caps.assets`. A port without the
+   method is skipped; one you do not wire is not touched;
+4. every `ArtifactRemovalHook` in `deps.removalHooks`, in order. This is how a host sweeps data the kit cannot
+   see: its own tables, a search index, a CDN. A hook is `{ name, removeArtifact(id) }` and must be idempotent.
+
+Steps 3 and 4 are best-effort and independent: a sweep that throws never brings the artifact back and never stops
+the sweeps after it. The result is `{ bodiesDeleted }`, plus `partial: [{ sweep, message }]` (also in the HTTP
+and MCP responses) when something failed. To finish the job, call `purgeArtifactRemnants(deps, { id })` once the
+cause is fixed. It runs every sweep again, refuses an artifact that still exists, and is safe to repeat. It is a
+host-side function on purpose: with the metadata gone there is no owner left to authorise it.
+
+| | memory | filesystem | Cloudflare KV | Postgres | Supabase |
+|---|---|---|---|---|---|
+| comment threads | sweep | sweep | sweep | `store.remove` + sweep | `artifactkit_remove` |
+| state, all scopes | sweep | sweep | sweep | sweep | sweep |
+| access settings, leads, views | sweep | leads | n/a | n/a | foreign-key cascade |
+| invites and their views | sweep | n/a | n/a | sweep | n/a |
+| bodies that are not versions | stored, swept | stored, swept | stored, swept | `artifact_blob`, swept | refused (`unsupported`) |
+
+Bodies are keyed `<artifactId>/<version>`; a host may also store `<artifactId>/<name>` (a proposal, a draft).
+Postgres persists those in `artifact_blob` (created by `adapter.schema`; a host that owns its tables adds that
+one table, or its writes fail with the "schema is out of date" error rather than losing data). Supabase stores
+version bodies only and now throws `unsupported` for any other key, where it used to buffer it in memory and drop it.
+The upload-ticket ledger is not swept: tickets expire on their own and one for a deleted artifact redeems to
+`not_found`.
+
 ## 5. What each adapter gives you
 
 | | memory | filesystem | Cloudflare KV | Postgres |

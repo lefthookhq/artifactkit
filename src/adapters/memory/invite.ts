@@ -56,6 +56,14 @@ export function createMemoryInviteStore(now: () => Date = () => new Date()): Mem
       return record;
     },
 
+    async removeArtifact(artifactId) {
+      const order = byArtifact.get(artifactId) ?? [];
+      for (const hash of order) byHash.delete(hash);
+      byArtifact.delete(artifactId);
+      for (let i = views.length - 1; i >= 0; i--) if (views[i]!.artifactId === artifactId) views.splice(i, 1);
+      return order.length;
+    },
+
     async byTokenHash(tokenHash) {
       return byHash.get(tokenHash) ?? null;
     },
