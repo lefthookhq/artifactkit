@@ -5,6 +5,7 @@ import { createCommentHost } from './comment-host.ts';
 import type { AnchorRect, CommentAnchor } from './comment-protocol.ts';
 import { CommentRequestError, type CommentClient } from './comment-client.ts';
 import { COMMENT_VIEWER_CSS } from './comment-styles.ts';
+import { placeCard as placeCardBox, type Box } from './comment-placement.ts';
 import { mountViewerControls, type ViewerControlActions } from './viewer-controls.ts';
 
 export const COMMENT_EXPERIENCES = {
@@ -336,7 +337,7 @@ export function mountCommentViewer(options: CommentViewerOptions) {
   // Markers, cards and every comment field live in this shadow root as text content; the frame only supplies numbers.
   interface WidgetItem {
     key: string; kind: 'block' | 'page' | 'orphan'; anchorId: string | null;
-    wrap: HTMLElement; marker: HTMLButtonElement; card: HTMLElement; x: number; y: number;
+    wrap: HTMLElement; marker: HTMLButtonElement; card: HTMLElement; bridge: HTMLElement; x: number; y: number; block: Box | null;
   }
   let items: WidgetItem[] = [], placeFrame = 0, highlightId: string | null = null, lastState = '';
   const active = { key: '', hover: false, focus: false, pinned: false, suppressed: false };
@@ -393,15 +394,20 @@ export function mountCommentViewer(options: CommentViewerOptions) {
     marker.setAttribute('aria-label', kind === 'block' ? `${count} comment ${noun} on ${title}` : `${count} ${kind === 'page' ? 'page comment' : 'comment'} ${noun}${kind === 'orphan' ? ', not on this version' : ''}`);
     const card = element('section', '', 'wcard'); card.id = cardId; card.hidden = true; card.tabIndex = -1; card.setAttribute('part', 'widget');
     card.setAttribute('aria-label', kind === 'block' ? `Comments on ${title}` : title);
-    const head = element('div', '', 'wcard-head'); head.append(element('h3', title));
+    const head = element('div', '', 'wcard-head'); const heading = element('h3', title); heading.title = title; head.append(heading);
     const closeCard = button('', () => dismissWidget(), 'icon'); closeCard.setAttribute('aria-label', 'Close comments'); closeCard.append(icon('M6 6l12 12M18 6 6 18'));
     head.append(closeCard); card.append(head);
+    const body = element('div', '', 'wcard-body'); body.setAttribute('part', 'widget-body');
     // A failed reply or status change must be visible where it was made, even with the panel closed.
-    if (error) { const failure = element('p', error, 'error'); failure.setAttribute('role', 'alert'); failure.setAttribute('part', 'widget-error'); card.append(failure); }
-    for (const row of rows) card.append(widgetThread(row));
-    card.append(button('Open in discussion', () => { dismissWidget(false); setOpen(true); }, 'wlink'));
-    wrap.append(marker, card);
-    const item: WidgetItem = { key, kind, anchorId, wrap, marker, card, x: 0, y: 0 };
+    if (error) { const failure = element('p', error, 'error'); failure.setAttribute('role', 'alert'); failure.setAttribute('part', 'widget-error'); body.append(failure); }
+    for (const row of rows) body.append(widgetThread(row));
+    // The head and this footer stay put; only the threads between them scroll.
+    const foot = element('div', '', 'wcard-foot'); foot.append(button('Open in discussion', () => { dismissWidget(false); setOpen(true); }, 'wlink'));
+    card.append(body, foot);
+    // Invisible strip that joins the marker to a card placed below or above its block, so a hover can cross the gap.
+    const bridge = element('span', '', 'wbridge'); bridge.hidden = true; bridge.setAttribute('aria-hidden', 'true');
+    wrap.append(marker, card, bridge);
+    const item: WidgetItem = { key, kind, anchorId, wrap, marker, card, bridge, x: 0, y: 0, block: null };
     wrap.addEventListener('pointerenter', (event: PointerEvent) => { if (event.pointerType === 'touch') return; engage(key); active.hover = true; applyExpansion(); });
     // A dismissed card stays dismissed until both the pointer and focus have left, or the marker is pressed again.
     const settle = () => { if (!active.hover && !active.focus) active.suppressed = false; };
@@ -458,17 +464,42 @@ export function mountCommentViewer(options: CommentViewerOptions) {
       item.wrap.dataset.open = on ? 'true' : 'false';
       if (on) open = item;
       if (item.card.hidden === on) item.card.hidden = !on;
+      if (!on) item.bridge.hidden = true;
     }
     if (open) placeCard(open);
     setHighlight(open?.anchorId ?? null);
   }
+  /**
+   * Open the card in the margin on the side away from its block, inside the viewer (the frame, within the window),
+   * sized to its content up to the viewer height. Flips or moves below the block only when the margin has no room.
+   */
   function placeCard(item: WidgetItem) {
-    const width = Math.min(320, win.innerWidth - 24);
-    item.card.style.width = `${width}px`;
-    const height = item.card.offsetHeight || 180;
-    const left = side === 'right' ? item.x - width : item.x + WIDGET_SIZE;
-    item.card.style.left = `${Math.min(Math.max(8, left), Math.max(8, win.innerWidth - width - 8))}px`;
-    item.card.style.top = `${Math.min(Math.max(8, item.y), Math.max(8, win.innerHeight - height - 8))}px`;
+    const frame = frameBox(), pad = 8;
+    const bounds: Box = {
+      left: Math.max(frame.left, 0) + pad, top: Math.max(frame.top, 0) + pad,
+      right: Math.min(frame.left + frame.width, win.innerWidth) - pad, bottom: Math.min(frame.top + frame.height, win.innerHeight) - pad,
+    };
+    const marker: Box = { left: item.x, top: item.y, right: item.x + WIDGET_SIZE, bottom: item.y + WIDGET_SIZE };
+    // Wrapping depends on width, so measure the content height at the width the placement picks, then place again with it.
+    let width = Math.max(0, Math.min(320, bounds.right - bounds.left)), spot = null as ReturnType<typeof placeCardBox> | null;
+    for (let pass = 0; pass < 3; pass++) {
+      item.card.style.width = `${width}px`; item.card.style.maxHeight = 'none';
+      const next = placeCardBox({ marker, block: item.block, bounds, side, width: 320, naturalHeight: item.card.offsetHeight || 180 });
+      const settled = spot !== null && next.width === width;
+      spot = next; width = next.width;
+      if (settled) break;
+    }
+    spot = spot!;
+    item.card.style.width = `${spot.width}px`; item.card.style.maxHeight = `${spot.maxHeight}px`;
+    item.card.style.left = `${spot.left}px`; item.card.style.top = `${spot.top}px`;
+    item.card.dataset.placement = spot.placement;
+    const vertical = spot.placement === 'below' || spot.placement === 'above';
+    const from = Math.max(marker.left, spot.left), to = Math.min(marker.right, spot.left + spot.width);
+    const span = spot.placement === 'below' ? [marker.bottom, spot.top] : [spot.top + spot.height, marker.top];
+    item.bridge.hidden = !(vertical && to > from && span[1]! > span[0]!);
+    if (!item.bridge.hidden) {
+      Object.assign(item.bridge.style, { left: `${from}px`, width: `${to - from}px`, top: `${span[0]}px`, height: `${span[1]! - span[0]!}px` });
+    }
   }
   /** Position only: runs on every rectangle update, scroll and resize, and never rebuilds the DOM. */
   function placeWidgets() {
@@ -487,6 +518,7 @@ export function mountCommentViewer(options: CommentViewerOptions) {
       if (item.kind === 'block') {
         if (!rect || rect.y + rect.height < 0 || rect.y > box.height) { item.wrap.hidden = true; continue; }
         const x = side === 'right' ? box.left + rect.x + rect.width + WIDGET_GAP : box.left + rect.x - WIDGET_SIZE - WIDGET_GAP;
+        item.block = { left: box.left + rect.x, top: box.top + rect.y, right: box.left + rect.x + rect.width, bottom: box.top + rect.y + rect.height };
         wanted.push({ item, x: Math.min(Math.max(minX, x), Math.max(minX, maxX)), y: box.top + rect.y });
       }
     }

@@ -63,19 +63,23 @@ textarea{width:100%;resize:vertical;min-height:54px;max-height:160px;padding:7px
 /* Margin widgets (opt-in): a marker beside each commented block, expanding to a thread card. */
 .widget-layer{position:fixed;inset:0;z-index:999;pointer-events:none}
 .wg{display:contents}
-.marker{position:fixed;pointer-events:auto;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;min-width:28px;min-height:28px;padding:0;border:1.5px solid var(--ak-comment-accent);border-radius:14px 14px 14px 4px;background:var(--ak-comment-paper);color:var(--ak-comment-accent);font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;box-shadow:0 2px 8px rgba(20,20,30,.18)}
+.marker{position:fixed;pointer-events:auto;z-index:2;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;min-width:28px;min-height:28px;padding:0;border:1.5px solid var(--ak-comment-accent);border-radius:14px 14px 14px 4px;background:var(--ak-comment-paper);color:var(--ak-comment-accent);font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;box-shadow:0 2px 8px rgba(20,20,30,.18)}
 .marker:hover,.marker[aria-expanded=true]{background:var(--ak-comment-accent);color:var(--ak-comment-paper)}
 .wg[data-kind=orphan] .marker{border-style:dashed}
-.wcard{position:fixed;pointer-events:auto;z-index:1002;max-height:min(70vh,460px);overflow:auto;overscroll-behavior:contain;padding:8px 12px 10px;background:var(--ak-comment-paper);border:1px solid var(--ak-comment-line);border-radius:12px;box-shadow:0 12px 40px rgba(20,20,30,.2)}
+.wcard{position:fixed;pointer-events:auto;z-index:1002;display:flex;flex-direction:column;max-height:calc(100vh - 16px);overflow:hidden;background:var(--ak-comment-paper);border:1px solid var(--ak-comment-line);border-radius:12px;box-shadow:0 12px 40px rgba(20,20,30,.2)}
+.wbridge{position:fixed;pointer-events:auto;z-index:1;background:transparent}
 .wcard:focus-visible{outline:2px solid var(--ak-comment-accent);outline-offset:-2px}
-.wcard-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:2px}
-.wcard-head h3{min-width:0;margin:0;overflow-wrap:anywhere;font-size:12.5px;line-height:1.35;font-weight:600}
+.wcard-head{flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px 2px}
+.wcard-body{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;padding:0 12px;scrollbar-color:var(--ak-comment-line) transparent}
+.wcard-foot{flex:none;padding:6px 12px 10px;border-top:1px solid var(--ak-comment-line)}
+.wcard-head h3{min-width:0;margin:0;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;font-size:12.5px;line-height:1.35;font-weight:600}
+.wcard-body .error{padding-left:0;padding-right:0}
 .wthread{overflow-wrap:anywhere;padding:8px 0;border-top:1px solid var(--ak-comment-line)}
 .wthread p{white-space:pre-wrap;overflow-wrap:anywhere;margin:2px 0 8px;font-size:13px}
 .wreply{display:flex;flex-direction:column;gap:6px;margin-top:6px}
 .wreply textarea{min-height:44px;font-size:12.5px}
 .wreply .submit{align-self:flex-end;margin-top:0}
-.wlink{margin-top:4px;width:100%;font-size:12px}
+.wlink{width:100%;font-size:12px}
 @media(prefers-reduced-motion:no-preference){.wcard{animation:ak-widget-in .12s ease-out}@keyframes ak-widget-in{from{opacity:0;transform:translateY(3px)}}}
 @media(prefers-reduced-motion:reduce){.marker,.wcard{animation:none;transition:none}}
 ::selection{background:#f7c3d7;color:#32132d}
