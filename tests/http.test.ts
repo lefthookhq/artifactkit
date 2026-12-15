@@ -8,7 +8,7 @@ const HOST = 'artifacts.example.com';
 
 async function setup() {
   const harness = await memoryHarness();
-  const { meta } = await publishArtifact(harness.deps, { title: 'T', html: PAGE, owner: 'sean' });
+  const { meta } = await publishArtifact(harness.deps, { title: 'T', html: PAGE, owner: 'alex' });
   const handler = createArtifactHandler({
     deps: harness.deps,
     artifactsHost: HOST,
@@ -44,7 +44,7 @@ test('an expired view token is a 403 with an actionable message', async () => {
 
 test('a token minted for one artifact does not open another', async () => {
   const { deps, id, handler } = await setup();
-  const other = await publishArtifact(deps, { title: 'Other', html: PAGE, owner: 'sean' });
+  const other = await publishArtifact(deps, { title: 'Other', html: PAGE, owner: 'alex' });
   const token = await mintViewToken(deps, { id: other.meta.id, exp: 1_000_300 });
   assert.equal((await handler(req(`/v/${id}?t=${encodeURIComponent(token)}`))).status, 403);
 });
@@ -67,7 +67,7 @@ test('the handler answers only on the artifacts host', async () => {
 
 test('a share link serves top-level and refuses framing', async () => {
   const { deps, id, handler } = await setup();
-  const { token } = await shareArtifact(deps, { id, by: 'sean' });
+  const { token } = await shareArtifact(deps, { id, by: 'alex' });
   const response = await handler(req(`/s/${token}`));
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('x-frame-options'), 'DENY');
@@ -98,7 +98,7 @@ test('comment picker is opt-in on framed staff views, never on raw shares, witho
   const response = await handler(req(`/v/${id}?t=${encodeURIComponent(token)}`));
   assert.match(await response.text(), /id="artifactkit-comment-picker"/);
   assert.match(response.headers.get('content-security-policy')!, /connect-src 'none'/);
-  const shared = await shareArtifact(deps, { id, by: 'sean' });
+  const shared = await shareArtifact(deps, { id, by: 'alex' });
   assert.equal(await (await handler(req(`/s/${shared.token}`))).text(), PAGE);
   assert.equal(await deps.bodies.get(`${id}/1`), PAGE);
 });

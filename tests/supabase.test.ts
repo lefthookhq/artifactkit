@@ -49,14 +49,14 @@ test('capabilities are the strong ones, because the RPCs are single transactions
 
 test('two writers racing on one version: exactly one wins, and the body is the winner’s', async () => {
   const first = await depsFor();
-  const { meta } = await publishArtifact(first.deps, { title: 'Race', html: PAGE, owner: 'sean' });
+  const { meta } = await publishArtifact(first.deps, { title: 'Race', html: PAGE, owner: 'alex' });
 
   // Separate adapter instances, as separate requests would be.
   const a = await depsFor();
   const b = await depsFor();
   const edit = (word: string) => ({
     id: meta.id,
-    by: 'sean',
+    by: 'alex',
     expectedVersion: 1,
     edits: [{ oldStr: '<h1>Hello</h1>', newStr: `<h1>${word}</h1>` }],
   });
@@ -79,7 +79,7 @@ test('two writers racing on one version: exactly one wins, and the body is the w
 
 test('concurrent updates sharing one adapter commit exactly the winning operation body', async () => {
   const { adapter, deps } = await depsFor();
-  const { meta } = await publishArtifact(deps, { title: 'Shared race', html: PAGE, owner: 'sean' });
+  const { meta } = await publishArtifact(deps, { title: 'Shared race', html: PAGE, owner: 'alex' });
   let arrived = 0;
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -103,7 +103,7 @@ test('concurrent updates sharing one adapter commit exactly the winning operatio
   };
   const settled = await Promise.allSettled(Array.from({ length: 8 }, (_, i) => updateArtifact(
     { ...deps, store },
-    { id: meta.id, by: 'sean', expectedVersion: 1, title: `Writer ${i}`, html: PAGE.replace('Hello', `Writer ${i}`) },
+    { id: meta.id, by: 'alex', expectedVersion: 1, title: `Writer ${i}`, html: PAGE.replace('Hello', `Writer ${i}`) },
   )));
   const winners = settled.filter((result): result is PromiseFulfilledResult<ArtifactMeta> => result.status === 'fulfilled');
   assert.equal(winners.length, 1);
@@ -123,23 +123,23 @@ test('core writes use operation bundles and metadata-only changes cannot flush s
     ...deps,
     bodies: { ...adapter.bodies, put: async () => { throw new Error('core must not stage bodies'); } },
   };
-  const { meta } = await publishArtifact(noStaging, { title: 'Atomic', html: PAGE, owner: 'sean' });
+  const { meta } = await publishArtifact(noStaging, { title: 'Atomic', html: PAGE, owner: 'alex' });
   await updateArtifact(noStaging, {
-    id: meta.id, by: 'sean', expectedVersion: 1, html: PAGE.replace('Hello', 'Committed'),
+    id: meta.id, by: 'alex', expectedVersion: 1, html: PAGE.replace('Hello', 'Committed'),
   });
   await adapter.bodies.put(`${meta.id}/2`, PAGE.replace('Hello', 'UNCOMMITTED'));
   assert.equal(await adapter.bodies.get(`${meta.id}/2`), PAGE.replace('Hello', 'Committed'));
-  await shareArtifact(noStaging, { id: meta.id, by: 'sean' });
-  await unshareArtifact(noStaging, { id: meta.id, by: 'sean' });
+  await shareArtifact(noStaging, { id: meta.id, by: 'alex' });
+  await unshareArtifact(noStaging, { id: meta.id, by: 'alex' });
   assert.equal((await getArtifact(deps, meta.id)).html, PAGE.replace('Hello', 'Committed'));
 });
 
 test('a failing operation-owned bundle rolls back without exposing its body', async () => {
   const { adapter, deps } = await depsFor();
-  const { meta } = await publishArtifact(deps, { title: 'Bundle rollback', html: PAGE, owner: 'sean' });
+  const { meta } = await publishArtifact(deps, { title: 'Bundle rollback', html: PAGE, owner: 'alex' });
   const next: ArtifactMeta = {
     ...meta, title: 'Invalid body', version: 2,
-    versions: [...meta.versions, { version: 2, bytes: Number.NaN, createdAt: meta.updatedAt, createdBy: 'sean' }],
+    versions: [...meta.versions, { version: 2, bytes: Number.NaN, createdAt: meta.updatedAt, createdBy: 'alex' }],
   };
   await assert.rejects(adapter.store.putWithBodies!(
     next, [{ key: `${meta.id}/2`, html: '<p>never committed</p>' }], { expectVersion: 1 },
@@ -151,10 +151,10 @@ test('a failing operation-owned bundle rolls back without exposing its body', as
 
 test('a stale write after the race is a conflict and leaves the stored version alone', async () => {
   const { deps, adapter } = await depsFor();
-  const { meta } = await publishArtifact(deps, { title: 'Stale', html: PAGE, owner: 'sean' });
-  await updateArtifact(deps, { id: meta.id, by: 'sean', expectedVersion: 1, edits: [{ oldStr: 'Hello', newStr: 'One' }] });
+  const { meta } = await publishArtifact(deps, { title: 'Stale', html: PAGE, owner: 'alex' });
+  await updateArtifact(deps, { id: meta.id, by: 'alex', expectedVersion: 1, edits: [{ oldStr: 'Hello', newStr: 'One' }] });
   await assert.rejects(
-    updateArtifact(deps, { id: meta.id, by: 'sean', expectedVersion: 1, edits: [{ oldStr: 'Hello', newStr: 'Two' }] }),
+    updateArtifact(deps, { id: meta.id, by: 'alex', expectedVersion: 1, edits: [{ oldStr: 'Hello', newStr: 'Two' }] }),
   );
   assert.equal((await adapter.store.get(meta.id))?.version, 2);
   assert.equal(await rowCount('select count(*)::int as n from artifactkit.artifact_version where artifact_id = $1', meta.id), 2);
@@ -168,7 +168,7 @@ const badMeta = (meta: ArtifactMeta): ArtifactMeta => ({
 
 test('atomic create: a failing body write rolls the metadata row back too', async () => {
   const { adapter, deps } = await depsFor();
-  const { meta } = await publishArtifact(deps, { title: 'Seed', html: PAGE, owner: 'sean' });
+  const { meta } = await publishArtifact(deps, { title: 'Seed', html: PAGE, owner: 'alex' });
   const doomed: ArtifactMeta = badMeta({ ...meta, id: 'art_doomed0000000000' as ArtifactMeta['id'] });
   await adapter.bodies.put(`${doomed.id}/1`, PAGE);
   await assert.rejects(adapter.store.put(doomed, { expectVersion: null }), /artifactkit artifactkit_put failed/);
@@ -178,12 +178,12 @@ test('atomic create: a failing body write rolls the metadata row back too', asyn
 
 test('atomic update: a failing body write leaves the previous version and metadata untouched', async () => {
   const { adapter, deps } = await depsFor();
-  const { meta } = await publishArtifact(deps, { title: 'Keep', html: PAGE, owner: 'sean' });
+  const { meta } = await publishArtifact(deps, { title: 'Keep', html: PAGE, owner: 'alex' });
   const next: ArtifactMeta = {
     ...meta,
     title: 'Changed',
     version: 2,
-    versions: [...meta.versions, { version: 2, bytes: Number.NaN, createdAt: meta.updatedAt, createdBy: 'sean' }],
+    versions: [...meta.versions, { version: 2, bytes: Number.NaN, createdAt: meta.updatedAt, createdBy: 'alex' }],
   };
   await adapter.bodies.put(`${meta.id}/2`, '<p>new</p>');
   await assert.rejects(adapter.store.put(next, { expectVersion: 1 }));
@@ -195,8 +195,8 @@ test('atomic update: a failing body write leaves the previous version and metada
 
 test('share, serve, unshare and delete round trip, and delete clears threads and bodies', async () => {
   const { adapter, deps } = await depsFor();
-  const { meta } = await publishArtifact(deps, { title: 'Life', html: PAGE, owner: 'sean' });
-  const shared = await shareArtifact(deps, { id: meta.id, by: 'sean' });
+  const { meta } = await publishArtifact(deps, { title: 'Life', html: PAGE, owner: 'alex' });
+  const shared = await shareArtifact(deps, { id: meta.id, by: 'alex' });
   const token = shared.token;
   assert.equal(await adapter.store.resolveShare(token), meta.id);
   const served = await serveArtifact(deps, { kind: 'share', token }, { frameAncestors: [], nowSeconds: 0, viewTokenTtl: 0 });
@@ -213,7 +213,7 @@ test('share, serve, unshare and delete round trip, and delete clears threads and
   };
   await adapter.comments.putThread(thread);
 
-  await deleteArtifact(deps, { id: meta.id, by: 'sean' });
+  await deleteArtifact(deps, { id: meta.id, by: 'alex' });
   assert.equal(await adapter.store.get(meta.id), null);
   assert.equal(await adapter.store.resolveShare(token), null);
   assert.equal(await adapter.bodies.get(`${meta.id}/1`), null);
@@ -222,7 +222,7 @@ test('share, serve, unshare and delete round trip, and delete clears threads and
 
 test('comments: create, add a reply idempotently, resolve, list in order', async () => {
   const { adapter, deps } = await depsFor();
-  const { meta } = await publishArtifact(deps, { title: 'Talk', html: PAGE, owner: 'sean' });
+  const { meta } = await publishArtifact(deps, { title: 'Talk', html: PAGE, owner: 'alex' });
   const base: ThreadState = {
     id: 'thr_a' as ThreadId,
     artifactId: meta.id,

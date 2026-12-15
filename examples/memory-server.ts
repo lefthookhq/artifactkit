@@ -82,7 +82,7 @@ await openThread(deps, {
   anchorText: 'Why this matters now',
   version: 1,
   authorId: 'demo',
-  authorName: 'Sean',
+  authorName: 'Alex',
   body: 'Lead with this — the renewal date is the whole argument.',
 });
 

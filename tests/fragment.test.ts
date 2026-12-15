@@ -53,7 +53,7 @@ test('the scanner skips comments, raw text and quoted attribute values', () => {
 
 test('publish with normalize wraps the fragment; without it the strict validator still refuses', async () => {
   const { deps } = await memoryHarness();
-  await assert.rejects(() => publishArtifact(deps, { title: 'T', html: FRAGMENT, owner: 'sean' }), /complete HTML document/);
-  const { meta } = await publishArtifact(deps, { title: 'T', html: FRAGMENT, owner: 'sean', normalize: true });
+  await assert.rejects(() => publishArtifact(deps, { title: 'T', html: FRAGMENT, owner: 'alex' }), /complete HTML document/);
+  const { meta } = await publishArtifact(deps, { title: 'T', html: FRAGMENT, owner: 'alex', normalize: true });
   assert.equal((await getArtifact(deps, meta.id)).html, normalizeFragment(FRAGMENT));
 });

@@ -167,7 +167,7 @@ test('createApp threads the home options through to the artifacts handler', asyn
   const harness = await memoryHarness();
   const app = createApp({
     deps: harness.deps,
-    auth: anonymousAuth('sean'),
+    auth: anonymousAuth('alex'),
     artifactsHost: HOST,
     frameAncestors: [],
     home: { signInUrl: SIGN_IN },

@@ -11,7 +11,7 @@ const anchors = [
 
 async function withArtifact() {
   const harness = await memoryHarness();
-  const { meta } = await publishArtifact(harness.deps, { title: 'Frigg 2.0', html: PAGE, owner: 'sean' });
+  const { meta } = await publishArtifact(harness.deps, { title: 'Frigg 2.0', html: PAGE, owner: 'alex' });
   return { ...harness, id: meta.id };
 }
 
@@ -23,7 +23,7 @@ test('a comment opens a thread bound to an anchor and a version', async () => {
     anchorText: 'What changes for partners',
     version: 1,
     authorId: 'u1',
-    authorName: 'Sean',
+    authorName: 'Alex',
     body: 'Can we lead with the timeline?',
   });
   assert.equal(thread.status, 'open');
@@ -39,7 +39,7 @@ test('replies append, resolve closes, and replying to a resolved thread is refus
     anchorText: null,
     version: 1,
     authorId: 'u1',
-    authorName: 'Sean',
+    authorName: 'Alex',
     body: 'Whole-document note',
   });
 
@@ -51,7 +51,7 @@ test('replies append, resolve closes, and replying to a resolved thread is refus
   assert.ok(resolved.resolvedAt);
 
   await assert.rejects(
-    () => replyToThread(deps, { threadId: opened.id, authorId: 'u1', authorName: 'Sean', body: 'one more' }),
+    () => replyToThread(deps, { threadId: opened.id, authorId: 'u1', authorName: 'Alex', body: 'one more' }),
     (error: any) => error.code === 'conflict',
   );
 
@@ -63,7 +63,7 @@ test('replies append, resolve closes, and replying to a resolved thread is refus
 test('empty comments are refused', async () => {
   const { deps, id } = await withArtifact();
   await assert.rejects(
-    () => openThread(deps, { artifactId: id, anchorId: null, anchorText: null, version: 1, authorId: 'u1', authorName: 'Sean', body: '   ' }),
+    () => openThread(deps, { artifactId: id, anchorId: null, anchorText: null, version: 1, authorId: 'u1', authorName: 'Alex', body: '   ' }),
     (error: any) => error.code === 'invalid',
   );
 });
@@ -76,7 +76,7 @@ test('binding is computed per read against the anchors of the version being show
     anchorText: 'What changes for partners',
     version: 1,
     authorId: 'u1',
-    authorName: 'Sean',
+    authorName: 'Alex',
     body: 'note',
   });
 
@@ -104,7 +104,7 @@ test('commenting an artifact that does not exist is a not_found', async () => {
         anchorText: null,
         version: 1,
         authorId: 'u1',
-        authorName: 'Sean',
+        authorName: 'Alex',
         body: 'x',
       }),
     (error: any) => error.code === 'not_found',

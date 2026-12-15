@@ -22,10 +22,10 @@ async function api() {
   const deps = { ...harness.deps, codes, sender };
   const handler = createApiHandler({
     deps,
-    auth: bearerAuth({ 'tok-sean': 'sean', 'tok-priya': 'priya' }),
+    auth: bearerAuth({ 'tok-alex': 'alex', 'tok-priya': 'priya' }),
     baseUrl: 'https://artifactkit.dev',
   });
-  const call = (method: string, path: string, body?: unknown, token = 'tok-sean') =>
+  const call = (method: string, path: string, body?: unknown, token = 'tok-alex') =>
     handler(
       new Request(`https://artifactkit.dev${path}`, {
         method,
@@ -33,7 +33,7 @@ async function api() {
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       }),
     );
-  const created = await call('POST', '/api/artifacts', { title: 'Clockwork proposal', html: PAGE });
+  const created = await call('POST', '/api/artifacts', { title: 'Acme proposal', html: PAGE });
   const { id } = (await created.json()) as { id: string };
   return { call, id, sender, codes, deps };
 }
@@ -67,12 +67,12 @@ test('a named grant round-trips, normalised, and the link can be closed', async 
 
   const put = await call('PUT', `/api/artifacts/${id}/access`, {
     expectRev: null,
-    settings: settings({ linkRole: null, grants: [{ email: 'Jay@ClockworkRecruiting.com', role: 'commenter' }] }),
+    settings: settings({ linkRole: null, grants: [{ email: 'Jay@Example.com', role: 'commenter' }] }),
   });
   assert.equal(put.status, 200);
   const body = (await put.json()) as { settings: { linkRole: string | null; grants: { email: string; role: string }[] }; rev: number };
   assert.equal(body.settings.linkRole, null);
-  assert.deepEqual(body.settings.grants, [{ email: 'jay@clockworkrecruiting.com', role: 'commenter' }]);
+  assert.deepEqual(body.settings.grants, [{ email: 'jay@example.com', role: 'commenter' }]);
   assert.equal(body.rev, 1);
 
   const stale = await call('PUT', `/api/artifacts/${id}/access`, { expectRev: null, settings: settings() });
@@ -95,11 +95,11 @@ test('an access code is sent to an invited address and never echoed in the respo
 
   await call('PUT', `/api/artifacts/${id}/access`, {
     expectRev: null,
-    settings: settings({ linkRole: null, grants: [{ email: 'jay@clockworkrecruiting.com', role: 'viewer' }] }),
+    settings: settings({ linkRole: null, grants: [{ email: 'jay@example.com', role: 'viewer' }] }),
   });
 
   const res = await call('POST', `/api/artifacts/${id}/access/codes`, {
-    email: 'Jay@ClockworkRecruiting.com',
+    email: 'Jay@Example.com',
     transaction: 'trg_art_code',
   });
   assert.equal(res.status, 202);
@@ -111,7 +111,7 @@ test('an access code is sent to an invited address and never echoed in the respo
   const sent = sender.sent[0];
   assert.ok(sent);
   assert.equal(sent.transaction, 'trg_art_code');
-  assert.equal(sent.to, 'jay@clockworkrecruiting.com');
+  assert.equal(sent.to, 'jay@example.com');
   assert.match(String(sent.data?.code), /^\d{6}$/);
   assert.match(sent.idempotencyKey, /^artifact-code:art_/);
   // The key must not carry the code itself.
@@ -137,27 +137,27 @@ test('a code works exactly once, and a wrong code does not spend the real one', 
   const { call, id, sender, deps } = await api();
   await call('PUT', `/api/artifacts/${id}/access`, {
     expectRev: null,
-    settings: settings({ linkRole: null, grants: [{ email: 'jay@clockworkrecruiting.com', role: 'commenter' }] }),
+    settings: settings({ linkRole: null, grants: [{ email: 'jay@example.com', role: 'commenter' }] }),
   });
   await call('POST', `/api/artifacts/${id}/access/codes`, {
-    email: 'jay@clockworkrecruiting.com',
+    email: 'jay@example.com',
     transaction: 'trg_art_code',
   });
   const code = String(sender.sent[0]?.data?.code);
 
-  assert.deepEqual(await checkCode(deps, { id, email: 'jay@clockworkrecruiting.com', code: '000000' }), { ok: false });
-  assert.deepEqual(await checkCode(deps, { id, email: 'jay@clockworkrecruiting.com', code }), { ok: true, role: 'commenter' });
-  assert.deepEqual(await checkCode(deps, { id, email: 'jay@clockworkrecruiting.com', code }), { ok: false });
+  assert.deepEqual(await checkCode(deps, { id, email: 'jay@example.com', code: '000000' }), { ok: false });
+  assert.deepEqual(await checkCode(deps, { id, email: 'jay@example.com', code }), { ok: true, role: 'commenter' });
+  assert.deepEqual(await checkCode(deps, { id, email: 'jay@example.com', code }), { ok: false });
 });
 
 test('an expired code stops working', async () => {
   const { call, id, sender } = await api();
   await call('PUT', `/api/artifacts/${id}/access`, {
     expectRev: null,
-    settings: settings({ linkRole: null, grants: [{ email: 'jay@clockworkrecruiting.com', role: 'viewer' }] }),
+    settings: settings({ linkRole: null, grants: [{ email: 'jay@example.com', role: 'viewer' }] }),
   });
   await call('POST', `/api/artifacts/${id}/access/codes`, {
-    email: 'jay@clockworkrecruiting.com',
+    email: 'jay@example.com',
     transaction: 'trg_art_code',
     ttlSeconds: 60,
   });
@@ -165,5 +165,5 @@ test('an expired code stops working', async () => {
 
   // A clock one minute and one second later: past the TTL the store was given.
   const later = createMemoryVerificationCodeStore({ now: () => Date.now() + 61_000 });
-  assert.deepEqual(await later.consume({ artifactId: id, email: 'jay@clockworkrecruiting.com', code }), false);
+  assert.deepEqual(await later.consume({ artifactId: id, email: 'jay@example.com', code }), false);
 });

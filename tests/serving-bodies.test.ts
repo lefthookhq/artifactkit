@@ -35,11 +35,11 @@ function countingBodies(inner: BodyStore): { bodies: BodyStore; reads: string[] 
 /** Publish, then version up to `versions`, so the history is as deep as a real page's. */
 async function deepArtifact(deps: Deps): Promise<{ id: string; pages: string[] }> {
   const pages = [PAGE];
-  const { meta } = await publishArtifact(deps, { title: 'Roadmap', html: PAGE, owner: 'sean' });
+  const { meta } = await publishArtifact(deps, { title: 'Roadmap', html: PAGE, owner: 'alex' });
   let version = meta.version;
   for (let next = 2; next <= VERSIONS; next += 1) {
     const html = PAGE.replace('<h1>Hello</h1>', `<h1>Version ${next}</h1>`);
-    const updated = await updateArtifact(deps, { id: meta.id, by: 'sean', expectedVersion: version, html });
+    const updated = await updateArtifact(deps, { id: meta.id, by: 'alex', expectedVersion: version, html });
     version = updated.version;
     pages.push(html);
   }
@@ -52,7 +52,7 @@ test('serving a 20-version artifact reads exactly one body: the version it rende
   const { bodies, reads } = countingBodies(base.deps.bodies);
   const deps = { ...base.deps, bodies };
   const { id, pages } = await deepArtifact(deps);
-  const { token } = await shareArtifact(deps, { id, by: 'sean' });
+  const { token } = await shareArtifact(deps, { id, by: 'alex' });
   const view = await mintViewToken(deps, { id, exp: 9999999999 });
 
   reads.length = 0;

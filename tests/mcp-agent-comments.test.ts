@@ -16,7 +16,7 @@ const HTML = `<!doctype html><html><body>
 </body></html>`;
 
 const ORIGIN = { kind: 'agent', agent: 'Claude Fable 5.2', client: 'Claude Code', session: 'sess_1', context: 'Reviewing the Q3 plan' };
-const sean = { principal: { id: 'sean', label: 'Sean Matthews' } };
+const sean = { principal: { id: 'alex', label: 'Sean Matthews' } };
 const other = { principal: { id: 'other', label: 'Other' } };
 const payload = (result: { content: { text: string }[] }) => JSON.parse(result.content[0]!.text);
 
@@ -90,14 +90,14 @@ test('add pins to a data-artifact-key; the author is the principal, the byline n
 
   const created = events.seen.find((e) => e.type === 'comment.thread.created') as unknown as { via?: string; by: string };
   assert.equal(created.via, 'agent');
-  assert.equal(created.by, 'sean', 'the event names the principal, not the agent');
+  assert.equal(created.by, 'alex', 'the event names the principal, not the agent');
 });
 
 test('the stored author id is the principal, whatever the arguments say', async () => {
   const { tools, id, deps } = await setup();
   const { threadId } = payload(await tools.call('artifact_comment_add', { id, body: 'Note', origin: ORIGIN, authorId: 'mallory' }, sean));
   const thread = await deps.comments.getThread(threadId);
-  assert.equal(thread?.comments[0]?.authorId, 'sean');
+  assert.equal(thread?.comments[0]?.authorId, 'alex');
   assert.equal(thread?.artifactId, id);
 });
 
@@ -132,7 +132,7 @@ test('quote only anchors by text; neither anchors the whole page; version defaul
 test('add targets a named version, and defaults to the latest after an update', async () => {
   const { tools, id, deps } = await setup();
   const { updateArtifact } = await import('../src/application/artifacts.ts');
-  await updateArtifact(deps, { id, by: 'sean', expectedVersion: 1, html: HTML.replace('"pricing"', '"costs"') });
+  await updateArtifact(deps, { id, by: 'alex', expectedVersion: 1, html: HTML.replace('"pricing"', '"costs"') });
   assert.equal(payload(await tools.call('artifact_comment_add', { id, body: 'n', anchorKey: 'costs' }, sean)).version, 2);
   assert.equal(payload(await tools.call('artifact_comment_add', { id, body: 'n', anchorKey: 'pricing', version: 1 }, sean)).version, 1);
   assert.equal(payload(await tools.call('artifact_comment_add', { id, body: 'n', anchorKey: 'pricing' }, sean)).error, 'anchor_not_found');
@@ -204,7 +204,7 @@ test('the host can supply the byline; an empty answer falls back to the default'
   const second = payload(await empty.tools.call('artifact_comment_add', { id: empty.id, body: 'n', origin: ORIGIN }, sean));
   assert.equal(second.comment.authorName, 'Claude Fable 5.2 for Sean Matthews');
   // A principal with no display name falls back to the same default the reply tool has always used.
-  const unnamed = payload(await empty.tools.call('artifact_comment_add', { id: empty.id, body: 'n', origin: { kind: 'agent', agent: 'Bot' } }, { principal: { id: 'sean' } }));
+  const unnamed = payload(await empty.tools.call('artifact_comment_add', { id: empty.id, body: 'n', origin: { kind: 'agent', agent: 'Bot' } }, { principal: { id: 'alex' } }));
   assert.equal(unnamed.comment.authorName, 'Bot for Artifact owner');
 });
 

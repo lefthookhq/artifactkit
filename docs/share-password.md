@@ -10,9 +10,9 @@ All three surfaces send the same field, so a script and an agent say the same th
 
 | Surface | Call |
 |---|---|
-| MCP | `artifact_share({ id, password: "clockwork" })` — `password: ""` removes it |
-| HTTP | `POST /api/artifacts/{id}/share` with `{ "password": "clockwork" }`, or `{ "password": "" }` |
-| CLI | `artifactkit share <id> --password clockwork` — `--no-password` removes it |
+| MCP | `artifact_share({ id, password: "correct horse" })` — `password: ""` removes it |
+| HTTP | `POST /api/artifacts/{id}/share` with `{ "password": "correct horse" }`, or `{ "password": "" }` |
+| CLI | `artifactkit share <id> --password "correct horse"` — `--no-password` removes it |
 
 Omitting the field leaves an existing passphrase alone; `rotate: true` carries it over, because
 rotating is how you kill a leaked link, not how you unlock one. Every response reports
