@@ -227,7 +227,40 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Artifact"
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Artifact"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "notes": {
+                          "type": "array",
+                          "description": "What the kit or the host did to the page, for example wrapping a fragment. Absent when nothing was said.",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "code",
+                              "message"
+                            ],
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "example": "wrapped_fragment"
+                              },
+                              "message": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        },
+                        "note": {
+                          "type": "string",
+                          "description": "The message of the one note, when there is exactly one."
+                        }
+                      }
+                    }
+                  ]
                 }
               }
             }
@@ -702,7 +735,40 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Artifact"
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Artifact"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "notes": {
+                          "type": "array",
+                          "description": "What the kit or the host did to the page, for example wrapping a fragment. Absent when nothing was said.",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "code",
+                              "message"
+                            ],
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "example": "wrapped_fragment"
+                              },
+                              "message": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        },
+                        "note": {
+                          "type": "string",
+                          "description": "The message of the one note, when there is exactly one."
+                        }
+                      }
+                    }
+                  ]
                 }
               }
             }
@@ -2981,10 +3047,90 @@
         },
         "responses": {
           "200": {
-            "description": "Updated"
+            "description": "Updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Artifact"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "notes": {
+                          "type": "array",
+                          "description": "What the kit or the host did to the page, for example wrapping a fragment. Absent when nothing was said.",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "code",
+                              "message"
+                            ],
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "example": "wrapped_fragment"
+                              },
+                              "message": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        },
+                        "note": {
+                          "type": "string",
+                          "description": "The message of the one note, when there is exactly one."
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
           },
           "201": {
-            "description": "Published"
+            "description": "Published",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Artifact"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "notes": {
+                          "type": "array",
+                          "description": "What the kit or the host did to the page, for example wrapping a fragment. Absent when nothing was said.",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "code",
+                              "message"
+                            ],
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "example": "wrapped_fragment"
+                              },
+                              "message": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        },
+                        "note": {
+                          "type": "string",
+                          "description": "The message of the one note, when there is exactly one."
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid request",

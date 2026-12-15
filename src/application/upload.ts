@@ -26,7 +26,7 @@ import { forbidden, invalid, quotaExceeded, unsupported } from '../domain/errors
 import { DEFAULT_LIMITS } from '../domain/policy/contract.ts';
 import { atLeast } from '../domain/level/level.ts';
 import type { UploadTicketRecord } from '../ports/index.ts';
-import { getArtifact, publishArtifact, updateArtifact, type Deps } from './artifacts.ts';
+import { getArtifact, publishArtifact, updateArtifactDetailed, type Deps, type UpdateResult } from './artifacts.ts';
 import { createCapabilityService } from './capabilities/service.ts';
 
 export const TICKET_VERSION = 'ut1';
@@ -131,7 +131,9 @@ export interface RedeemInput {
 
 export interface RedeemedUpload {
   readonly operation: 'publish' | 'update';
-  readonly meta: Awaited<ReturnType<typeof updateArtifact>>;
+  readonly meta: UpdateResult['meta'];
+  /** What the page policy said about the page; absent when nothing was said. */
+  readonly notes?: UpdateResult['notes'];
 }
 
 export async function redeemUpload(deps: Deps, input: RedeemInput): Promise<RedeemedUpload> {
@@ -162,7 +164,7 @@ export async function redeemUpload(deps: Deps, input: RedeemInput): Promise<Rede
   const text = (key: string) => (typeof p[key] === 'string' ? (p[key] as string) : undefined);
 
   if (record.operation === 'publish') {
-    const { meta } = await publishArtifact(deps, {
+    const { meta, notes } = await publishArtifact(deps, {
       title: text('title') ?? '',
       html,
       owner: record.owner,
@@ -171,11 +173,11 @@ export async function redeemUpload(deps: Deps, input: RedeemInput): Promise<Rede
       ...('contract' in p ? { contract: p.contract } : {}),
       ...(p.normalize === true ? { normalize: true } : {}),
     });
-    return { operation: 'publish', meta };
+    return { operation: 'publish', meta, ...(notes ? { notes } : {}) };
   }
 
   const { viaGrant } = await assertMayUpdate(deps, record.scope, record.owner);
-  const meta = await updateArtifact(deps, {
+  const { meta, notes } = await updateArtifactDetailed(deps, {
     id: record.scope,
     by: record.owner,
     expectedVersion: p.expectedVersion as number,
@@ -187,5 +189,5 @@ export async function redeemUpload(deps: Deps, input: RedeemInput): Promise<Rede
     ...('contract' in p ? { contract: p.contract } : {}),
     ...(p.normalize === true ? { normalize: true } : {}),
   });
-  return { operation: 'update', meta };
+  return { operation: 'update', meta, ...(notes ? { notes } : {}) };
 }

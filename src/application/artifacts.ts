@@ -9,7 +9,7 @@ import { DomainError, conflict, forbidden, notFound, invalid, type DomainErrorCo
 import { DEFAULT_LIMITS, type Limits } from '../domain/policy/contract.ts';
 import { accessFor, DEFAULT_ACCESS } from '../domain/access.ts';
 import { artifactCsp } from '../domain/policy/csp.ts';
-import { normalizeFragment } from '../domain/policy/fragment.ts';
+import { normalizePage, pageValidator, type PageNote, type PagePolicy } from './page-policy.ts';
 import { unsupported } from '../domain/errors.ts';
 import type { AccessRequestStore, AccessStore, AnalyticsStore, ArtifactRemovalHook, ArtifactStore, AssetStore, BodyStore, CommentStore, DocStore, EmbedGrantStore, FileSourceRegistry, GrantStore, InviteStore, LeadStore, MessageSender, PrincipalDirectory, RoomHub, Runtime, Sampler, SearchIndex, StateStore, ToolGateway, UploadTicketLedger, VerificationCodeStore } from '../ports/index.ts';
 import { commitMutation, type ActivityReader } from './events.ts';
@@ -58,6 +58,8 @@ export interface Deps {
   readonly events?: ActivityReader;
   readonly runtime: Runtime;
   readonly limits?: Limits;
+  /** Optional page policy (ADR 0011): default normalization, a host validator, notes for the agent. Absent means today's behaviour. */
+  readonly pages?: PagePolicy;
   /**
    * The capability runtime's ports (ADR 0007). All optional: a deployment that wires none of them is
    * the single-owner deployment it always was. `docs` defaults to a state-backed store when `state`
@@ -115,6 +117,8 @@ const limitsOf = (deps: Deps): Limits => deps.limits ?? DEFAULT_LIMITS;
 
 export interface PublishResult {
   readonly meta: ArtifactMeta;
+  /** What the kit or the host's page policy did to the page; absent when nothing was said. */
+  readonly notes?: readonly PageNote[];
 }
 
 export async function publishArtifact(
@@ -131,14 +135,17 @@ export async function publishArtifact(
     normalize?: boolean;
   },
 ): Promise<PublishResult> {
+  const page = normalizePage(deps.pages, { html: input.html, title: input.title, requested: input.normalize === true });
+  const validate = pageValidator(deps.pages);
   const artifact = Artifact.create({
     id: deps.runtime.ids.artifactId(),
     title: input.title,
     ...(input.description === undefined ? {} : { description: input.description }),
-    html: input.normalize === true ? normalizeFragment(input.html) : input.html,
+    html: page.html,
     owner: input.owner,
     now: deps.runtime.now(),
     limits: limitsOf(deps),
+    ...(validate ? { validate } : {}),
     ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
     ...(input.contract === undefined ? {} : { contract: input.contract }),
   });
@@ -146,7 +153,7 @@ export async function publishArtifact(
   await assertDeclarationServable(deps, artifact.snapshot().capabilities, input.owner);
 
   await persistWithBodies(deps, artifact.snapshot(), artifact.bodies(), { expectVersion: null }, artifact.pullEvents());
-  return { meta: artifact.snapshot() };
+  return { meta: artifact.snapshot(), ...(page.notes.length ? { notes: page.notes } : {}) };
 }
 
 export interface UpdateArtifactInput {
@@ -168,11 +175,23 @@ export interface UpdateArtifactInput {
   readonly authorised?: boolean;
 }
 
+/** `updateArtifact`, plus what the page policy said about the page. */
+export interface UpdateResult {
+  readonly meta: ArtifactMeta;
+  readonly notes?: readonly PageNote[];
+}
+
 export async function updateArtifact(deps: Deps, input: UpdateArtifactInput): Promise<ArtifactMeta> {
+  return (await updateArtifactDetailed(deps, input)).meta;
+}
+
+export async function updateArtifactDetailed(deps: Deps, input: UpdateArtifactInput): Promise<UpdateResult> {
   if (input.edits && input.edits.length > limitsOf(deps).maxEdits) {
     throw invalid(`At most ${limitsOf(deps).maxEdits} edits per update`);
   }
-  return mutate(deps, input.id, async (artifact) => {
+  const outcome: { notes: readonly PageNote[] } = { notes: [] };
+  const validate = pageValidator(deps.pages);
+  const meta = await mutate(deps, input.id, async (artifact) => {
     let editorAuthorized = false;
     if (input.editor && deps.access) {
       const { identity, token } = input.editor;
@@ -182,6 +201,9 @@ export async function updateArtifact(deps: Deps, input: UpdateArtifactInput): Pr
     }
     const authorised = input.authorised === true || editorAuthorized;
     if (!authorised) artifact.assertOwner(input.by);
+    // After the owner check, so a caller who may not write never learns what the host's policy thinks of a page.
+    const prepared = input.html === undefined ? null : normalizePage(deps.pages, { html: input.html, ...(input.title === undefined ? {} : { title: input.title }), requested: input.normalize === true });
+    outcome.notes = prepared?.notes ?? [];
     artifact.update({
       editorAuthorized,
       ...(input.authorised === true ? { authorised: true } : {}),
@@ -191,7 +213,8 @@ export async function updateArtifact(deps: Deps, input: UpdateArtifactInput): Pr
       by: input.by,
       now: deps.runtime.now(),
       limits: limitsOf(deps),
-      ...(input.html === undefined ? {} : { html: input.normalize === true ? normalizeFragment(input.html) : input.html }),
+      ...(validate ? { validate } : {}),
+      ...(prepared ? { html: prepared.html } : {}),
       ...(input.edits === undefined ? {} : { edits: input.edits }),
       ...(input.title === undefined ? {} : { title: input.title }),
       ...(input.description === undefined ? {} : { description: input.description }),
@@ -201,6 +224,7 @@ export async function updateArtifact(deps: Deps, input: UpdateArtifactInput): Pr
     if (input.capabilities !== undefined) await assertDeclarationServable(deps, artifact.snapshot().capabilities, input.by, authorised ? 'admin' : 'owner');
     return artifact.snapshot();
   });
+  return { meta, ...(outcome.notes.length ? { notes: outcome.notes } : {}) };
 }
 
 /**
