@@ -51,6 +51,13 @@ export function createFsLeadStore(root: string): LeadStore {
       return (await readLeads(pathFor(artifactId))).sort((a, b) => a.capturedAt.localeCompare(b.capturedAt));
     },
 
+    async removeArtifact(artifactId: ArtifactId) {
+      const path = pathFor(artifactId);
+      const count = (await readLeads(path)).length;
+      await rm(path, { force: true });
+      return count;
+    },
+
     async count(artifactId: ArtifactId) {
       return (await readLeads(pathFor(artifactId))).length;
     },

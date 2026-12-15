@@ -189,7 +189,7 @@ export async function freshPglite(schema?: string): Promise<PgliteDb> {
   const key = schema ?? '';
   if (!sharedPglite.has(key)) sharedPglite.set(key, pgliteDb(schema));
   const handle = await (sharedPglite.get(key) as Promise<PgliteDb>);
-  const tables = ['artifact_meta', 'artifact_version', 'artifact_share', 'comment_thread', 'comment', 'artifact_grant', 'artifact_document'];
+  const tables = ['artifact_meta', 'artifact_version', 'artifact_blob', 'artifact_share', 'comment_thread', 'comment', 'artifact_grant', 'artifact_document'];
   await handle.db.exec(`truncate ${tables.map((t) => (schema === undefined ? t : `"${schema}".${t}`)).join(', ')} cascade`);
   return handle;
 }

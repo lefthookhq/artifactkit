@@ -40,7 +40,7 @@ function pgliteLike(db: PGlite): PgLike {
 }
 
 const NAMES = [
-  'artifact_meta', 'artifact_version', 'artifact_share', 'comment_thread', 'comment', 'artifact_state',
+  'artifact_meta', 'artifact_version', 'artifact_blob', 'artifact_share', 'comment_thread', 'comment', 'artifact_state',
   'artifact_events', 'artifact_grant', 'artifact_document', 'artifact_upload_ticket', 'artifact_invite', 'artifact_view',
 ];
 
@@ -175,6 +175,9 @@ describe('living next to a host that already has these table names', () => {
       create table public.artifact_state (k text primary key);
       create table public.artifact_events (n integer);
       create table public.artifact_invite (who text);
+      create table public.artifact_blob (path text);
+      create table public.artifact_view (n integer);
+      insert into public.artifact_blob values ('host-blob');
       create function public.artifact_upload_ticket_put(integer) returns integer language sql as 'select 1';
       insert into public.artifact_meta values ('host-row', 'host@example.com', '{"kept": true}');
       insert into public.comment (text_body) values ('host comment');
@@ -190,6 +193,7 @@ describe('living next to a host that already has these table names', () => {
     columns: (await db.query("select table_name, column_name from information_schema.columns where table_schema = 'public' order by 1, ordinal_position")).rows,
     comments: (await db.query('select * from public.comment')).rows,
     state: (await db.query('select * from public.artifact_state')).rows,
+    blob: (await db.query('select * from public.artifact_blob')).rows,
   });
 
   it('without the option, the adapter would silently no-op on the host table (the problem being solved)', async () => {
@@ -243,10 +247,15 @@ describe('living next to a host that already has these table names', () => {
     await adapter.invites.recordView({ artifactId: id, tokenHash: 'h1', source: 'link', version: 1, userAgent: 'UA' });
     assert.equal((await adapter.invites.byTokenHash('h1'))?.viewCount, 1);
     assert.equal(await adapter.invites.markEngagement({ email: 'jay@example.com', kind: 'opened', at: '2026-01-02T00:00:00.000Z' }), true);
+    await adapter.bodies.put(`${id}/proposal-1`, '<p>blob</p>');
+    assert.equal(await adapter.bodies.get(`${id}/proposal-1`), '<p>blob</p>');
     await adapter.store.put({ ...meta(id), version: 1 });
-    assert.equal(await adapter.bodies.removeArtifact(id), 1);
+    assert.equal(await adapter.bodies.removeArtifact(id), 2);
+    assert.equal(await adapter.state.removeArtifact?.(id), 1);
+    assert.equal(await adapter.invites.removeArtifact?.(id), 1);
     await adapter.store.remove(id);
     assert.equal(await adapter.store.get(id), null);
+    assert.deepEqual(await adapter.comments.listThreads(id), [], 'remove also swept the comment threads');
 
     // nothing changed outside the schema: same tables, functions, columns and rows as before
     assert.deepEqual(await snapshot(db), before);

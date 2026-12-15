@@ -1,0 +1,5 @@
+---
+"@artifactkitdev/core": minor
+---
+
+Deleting an artifact now leaves no orphan data. `deleteArtifact` sweeps comment threads, access settings, access requests, verification codes, invites and their views, leads, analytics views and artifact state (previously only bodies, grants, docs, assets and embed grants), and runs host-registered `removalHooks` for data the kit cannot see. Sweeps run after the metadata is removed, are best-effort and idempotent, and report failures as `partial` on the result; the new `purgeArtifactRemnants` re-runs them. The memory, filesystem, KV and Postgres adapters implement the new optional `removeArtifact` methods (state was previously never swept on them), and the Postgres `store.remove` also deletes comment threads. Postgres now persists bodies whose key is not `<artifactId>/<version>` in a new `artifact_blob` table (added to `adapter.schema`; hosts that own their tables add that one table), and Supabase throws `unsupported` for such keys instead of silently dropping them. Minor rather than patch because it adds public ports, a Deps field, an exported function, a result field and one table.

@@ -74,6 +74,20 @@ export function createKvStateStore(kv: StateKvLike): StateStore {
       return true;
     },
 
+    async removeArtifact(artifactId: ArtifactId) {
+      let removed = 0;
+      let cursor: string | undefined;
+      do {
+        const page = await kv.list({ prefix: `state/${artifactId}/`, ...(cursor ? { cursor } : {}) });
+        for (const { name } of page.keys) {
+          await kv.delete(name);
+          removed++;
+        }
+        cursor = page.list_complete === false ? page.cursor : undefined;
+      } while (cursor);
+      return removed;
+    },
+
     async list(artifactId: ArtifactId, scope, prefix): Promise<StateSummary[]> {
       const names = await allKeys(artifactId, scope);
       const out: StateSummary[] = [];

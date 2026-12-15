@@ -10,6 +10,9 @@ export const COMMENT_PICKER_SCRIPT = String.raw`(() => {
   const HOST = 'artifactkit.comments.host';
   let session = '', mode = false, selected = null, targets = new Map(), anchors = [], originals = new Map();
   let overlay, notice, scheduled = false, previousCursor = '';
+  // Opt-in tracking: the host names anchor ids and receives their viewport rectangles, nothing else.
+  let tracked = new Set(), highlightEl = null, rectFrame = false, lastRects = '';
+  const MAX = 1500, num = (v, min) => Number.isFinite(v) ? Math.max(min, Math.min(99999, Math.round(v))) : 0;
   const send = (data) => window.parent.postMessage({channel: CHANNEL, v: 1, session, ...data}, '*');
   const label = el => {
     const named = el.getAttribute('aria-label') || el.getAttribute('alt');
@@ -42,10 +45,42 @@ export const COMMENT_PICKER_SCRIPT = String.raw`(() => {
       anchors.push(anchor); targets.set(anchor.id, el);
     }
     send({type:'anchors', anchors});
+    scheduleRects();
+  };
+  // A block scrolled out of an overflow container keeps a rectangle inside the viewport but is not visible.
+  const clipped = (el, b) => {
+    for (let p = el.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+      const cs = getComputedStyle(p);
+      if (cs.overflowX === 'visible' && cs.overflowY === 'visible') continue;
+      const r = p.getBoundingClientRect();
+      if (b.right <= r.left || b.left >= r.right || b.bottom <= r.top || b.top >= r.bottom) return true;
+    }
+    return false;
+  };
+  const measure = force => {
+    rectFrame = false;
+    if (highlightEl) paint(highlightEl);
+    if (!session || !tracked.size) return;
+    const rects = Object.create(null); let n = 0;
+    for (const id of tracked) {
+      const el = targets.get(id);
+      if (!el || !el.isConnected) continue;
+      const b = el.getBoundingClientRect();
+      if (!(b.width > 0 && b.height > 0) || clipped(el, b)) continue;
+      rects[id] = {x:num(b.left,-99999), y:num(b.top,-99999), width:num(b.width,0), height:num(b.height,0)};
+      if (++n >= MAX) break;
+    }
+    const signature = JSON.stringify(rects);
+    if (!force && signature === lastRects) return;
+    lastRects = signature; send({type:'anchor-rects', rects});
+  };
+  const scheduleRects = () => {
+    if (rectFrame || !session || (!tracked.size && !highlightEl)) return;
+    rectFrame = true; requestAnimationFrame(() => measure(false));
   };
   const hide = () => { if (overlay) overlay.hidden = true; };
-  const draw = el => {
-    selected = el;
+  const draw = el => { selected = el; paint(el); };
+  const paint = el => {
     if (!overlay) return;
     if (!el || !usable(el)) { hide(); return; }
     const r = el.getBoundingClientRect();
@@ -54,7 +89,7 @@ export const COMMENT_PICKER_SCRIPT = String.raw`(() => {
   const setMode = enabled => {
     const wasMode = mode;
     if (enabled && !mode) previousCursor = document.documentElement.style.cursor;
-    mode = enabled; hide(); selected = null;
+    mode = enabled; hide(); selected = null; highlightEl = null;
     if (notice) notice.hidden = !mode;
     if (mode || wasMode) document.documentElement.style.cursor = mode ? 'crosshair' : previousCursor;
     for (const [el, old] of originals) { if (old === null) el.removeAttribute('tabindex'); else el.setAttribute('tabindex',old); }
@@ -89,10 +124,12 @@ export const COMMENT_PICKER_SCRIPT = String.raw`(() => {
   const message = event => {
     const m = event.data;
     if (event.source !== window.parent || !m || m.channel !== HOST || m.v !== 1 || typeof m.session !== 'string' || !m.session || m.session.length > 64) return;
-    if (m.type === 'connect') { session = m.session; scan(); return; }
+    if (m.type === 'connect') { session = m.session; tracked = new Set(); highlightEl = null; lastRects = ''; scan(); return; }
     if (m.session !== session) return;
     if (m.type === 'mode' && typeof m.enabled === 'boolean') setMode(m.enabled);
     if (m.type === 'rescan') scan();
+    if (m.type === 'track' && Array.isArray(m.ids) && m.ids.length <= MAX && m.ids.every(id => typeof id === 'string' && id.length > 0 && id.length <= 200)) { tracked = new Set(m.ids); lastRects = ''; measure(true); }
+    if (m.type === 'highlight' && !mode && (m.id === null || typeof m.id === 'string')) { highlightEl = m.id === null ? null : targets.get(m.id) || null; paint(highlightEl); }
     if (m.type === 'focus' && typeof m.id === 'string') { const el = targets.get(m.id); if (el) { el.scrollIntoView({block:'center',behavior:'auto'}); draw(el); setTimeout(hide,1600); } }
   };
   const start = () => {
@@ -104,8 +141,13 @@ export const COMMENT_PICKER_SCRIPT = String.raw`(() => {
     document.body.append(overlay,notice);
     document.addEventListener('pointermove',move,true); document.addEventListener('focusin',move,true);
     document.addEventListener('click',click,true); document.addEventListener('keydown',keydown,true);
-    window.addEventListener('message',message); window.addEventListener('scroll',() => { if (mode) draw(selected); },true); window.addEventListener('resize',schedule);
-    const observer = new MutationObserver(records => { if (records.some(r => !r.target.closest?.('[data-artifactkit-picker]'))) schedule(); });
+    window.addEventListener('message',message); window.addEventListener('scroll',() => { if (mode) draw(selected); scheduleRects(); },true); window.addEventListener('resize',() => { schedule(); scheduleRects(); });
+    // Layout can change with no DOM mutation, scroll or window resize: images and fonts arriving, content resizing, animations.
+    for (const type of ['load','transitionend','animationend']) document.addEventListener(type,scheduleRects,true);
+    window.addEventListener('load',scheduleRects);
+    if (document.fonts && document.fonts.addEventListener) document.fonts.addEventListener('loadingdone',scheduleRects);
+    if (typeof ResizeObserver === 'function') new ResizeObserver(scheduleRects).observe(document.body);
+    const observer = new MutationObserver(records => { if (records.some(r => !r.target.closest?.('[data-artifactkit-picker]'))) { schedule(); scheduleRects(); } });
     observer.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class','style','hidden','aria-hidden','aria-label','alt']});
     send({type:'ready'});
   };

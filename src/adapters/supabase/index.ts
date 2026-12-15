@@ -251,13 +251,26 @@ export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStore
     },
   };
 
+  /**
+   * This adapter stores version bodies only (`<artifactId>/<version>`). A key of any other shape would
+   * be buffered per instance, never flushed with a metadata write, and read back as null: silently
+   * lost data. Refuse it so a host finds out at the first write. Hosts that keep other bodies use a
+   * `ArtifactRemovalHook` over their own storage, or the Postgres adapter's `artifact_blob` table.
+   */
+  const versionKey = (key: string): { id: string; version: number } => {
+    const match = /^([^/]+)\/([1-9]\d*)$/.exec(key);
+    if (!match) throw unsupported('The Supabase adapter stores only "<artifactId>/<version>" bodies', { key });
+    return { id: match[1]!, version: Number(match[2]) };
+  };
+
   const bodies: BodyStore = {
     async put(key, html) {
+      versionKey(key);
       pending.set(key, html);
     },
     async get(key) {
-      const [id, version] = key.split('/');
-      return rpc<string | null>('artifactkit_get_body', { p_id: id, p_version: Number(version) });
+      const { id, version } = versionKey(key);
+      return rpc<string | null>('artifactkit_get_body', { p_id: id, p_version: version });
     },
     async removeArtifact(id) {
       for (const key of [...pending.keys()]) if (key.startsWith(`${id}/`)) pending.delete(key);

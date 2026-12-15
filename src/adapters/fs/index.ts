@@ -163,6 +163,18 @@ export function createFsAdapter(root: string): FsAdapter {
     async putThread(state) {
       await writeAtomic(threadPath(state.id), JSON.stringify(state));
     },
+    async removeArtifact(artifactId) {
+      const dir = join(root, 'threads');
+      const files = await readdir(dir).catch(() => [] as string[]);
+      let removed = 0;
+      for (const file of files.filter((f) => f.endsWith('.json'))) {
+        const thread = await readJson<ThreadState>(join(dir, file));
+        if (thread?.artifactId !== artifactId) continue;
+        await rm(join(dir, file), { force: true });
+        removed++;
+      }
+      return removed;
+    },
   };
 
   const state = createFsStateStore(root);

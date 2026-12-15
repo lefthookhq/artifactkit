@@ -35,6 +35,12 @@ export function createMemoryLeadStore(): MemoryLeadStore {
       return [...(byArtifact.get(artifactId)?.values() ?? [])].sort((a, b) => a.capturedAt.localeCompare(b.capturedAt));
     },
 
+    async removeArtifact(artifactId: ArtifactId) {
+      const count = byArtifact.get(artifactId)?.size ?? 0;
+      byArtifact.delete(artifactId);
+      return count;
+    },
+
     async count(artifactId: ArtifactId) {
       return byArtifact.get(artifactId)?.size ?? 0;
     },

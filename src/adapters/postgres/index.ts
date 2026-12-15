@@ -14,7 +14,7 @@ import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts
 import type { DeclaredCapabilities } from '../../domain/capability/registry.ts';
 import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
 import { readOrigin } from '../../domain/comment/origin.ts';
-import { conflict } from '../../domain/errors.ts';
+import { conflict, invalid } from '../../domain/errors.ts';
 import type { ArtifactStore, BodyStore, CommentStore, DocStore, GrantStore, InviteStore, StateStore, UploadTicketLedger } from '../../ports/index.ts';
 import { POSTGRES_DIALECT, postgresDialect, runtimeSchemaSql } from '../sql/runtime-schema.ts';
 import { createRpcDocStore, createRpcGrantStore, type RpcCall, type RpcDocStoreOptions } from '../sql/rpc-stores.ts';
@@ -91,6 +91,16 @@ create table if not exists ${q('artifact_version')} (
   primary key (artifact_id, version)
 );
 
+-- Bodies whose key is not "artifactId/version" (a proposal or draft body a host stores, for example).
+-- Written through immediately, never buffered, so nothing is silently dropped; swept with the artifact.
+create table if not exists ${q('artifact_blob')} (
+  artifact_id  text not null,
+  name         text not null,
+  body         text not null,
+  updated_at   timestamptz not null default now(),
+  primary key (artifact_id, name)
+);
+
 create table if not exists ${q('artifact_share')} (
   token        text primary key,
   artifact_id  text not null references ${q('artifact_meta')}(id) on delete cascade
@@ -163,6 +173,21 @@ export function postgresSchemaSql(options: PgSchemaOption & { readonly embedGran
 }
 
 const iso = (value: unknown): string => new Date(value as string | Date).toISOString();
+
+/**
+ * `<artifactId>/<version>` is a version body; any other `<artifactId>/<name>` is a blob. A key with no
+ * artifact prefix is refused loudly: no sweep could ever find it, and dropping it silently is what
+ * this function exists to prevent.
+ */
+function parseBodyKey(key: string):
+  | { kind: 'version'; artifactId: string; version: number }
+  | { kind: 'blob'; artifactId: string; name: string } {
+  const slash = key.indexOf('/');
+  if (slash <= 0 || slash === key.length - 1) throw invalid('A body key must be "<artifactId>/<version>" or "<artifactId>/<name>"', { key });
+  const artifactId = key.slice(0, slash);
+  const rest = key.slice(slash + 1);
+  return /^[1-9]\d*$/.test(rest) ? { kind: 'version', artifactId, version: Number(rest) } : { kind: 'blob', artifactId, name: rest };
+}
 
 const isJson = (value: unknown): boolean => value !== null && typeof value === 'object';
 
@@ -293,7 +318,14 @@ export function createPostgresAdapter(rawPool: PgLike, options: PostgresAdapterO
     },
 
     async remove(id) {
-      await pool.query(`delete from ${q('artifact_meta')} where id = $1`, [id]);
+      // One statement, so the metadata and its comment threads go together or not at all. (The comment
+      // rows follow their thread through the foreign key; `comment_thread.artifact_id` deliberately has
+      // none, so an older schema without one is swept here too.)
+      await pool.query(
+        `with gone as (delete from ${q('comment_thread')} where artifact_id = $1)
+         delete from ${q('artifact_meta')} where id = $1`,
+        [id],
+      );
     },
 
     async list(owner, options) {
@@ -331,21 +363,38 @@ export function createPostgresAdapter(rawPool: PgLike, options: PostgresAdapterO
 
   const bodies: BodyStore = {
     async put(key, html) {
-      pending.set(key, html);
+      const parsed = parseBodyKey(key);
+      if (parsed.kind === 'version') {
+        pending.set(key, html); // flushed with the metadata row, in one transaction
+        return;
+      }
+      // Not a version body, so no metadata write will ever carry it: persist it now rather than buffer
+      // it forever (the buffer is per instance and is never flushed for such a key).
+      await pool.query(
+        `insert into ${q('artifact_blob')} (artifact_id, name, body, updated_at) values ($1,$2,$3,now())
+         on conflict (artifact_id, name) do update set body = excluded.body, updated_at = excluded.updated_at`,
+        [parsed.artifactId, parsed.name, html],
+      );
     },
     async get(key) {
+      const parsed = parseBodyKey(key);
+      if (parsed.kind === 'blob') {
+        const result = await pool.query(`select body from ${q('artifact_blob')} where artifact_id = $1 and name = $2`, [parsed.artifactId, parsed.name]);
+        return (result.rows[0]?.body as string | undefined) ?? null;
+      }
       const buffered = pending.get(key);
       if (buffered !== undefined) return buffered;
-      const [id, version] = key.split('/');
       const result = await pool.query(
         `select body from ${q('artifact_version')} where artifact_id = $1 and version = $2`,
-        [id, Number(version)],
+        [parsed.artifactId, parsed.version],
       );
       return (result.rows[0]?.body as string | undefined) ?? null;
     },
     async removeArtifact(id) {
-      const result = await pool.query(`delete from ${q('artifact_version')} where artifact_id = $1`, [id]);
-      return result.rowCount ?? result.rows.length;
+      for (const key of [...pending.keys()]) if (key.startsWith(`${id}/`)) pending.delete(key);
+      const versions = await pool.query(`delete from ${q('artifact_version')} where artifact_id = $1`, [id]);
+      const blobs = await pool.query(`delete from ${q('artifact_blob')} where artifact_id = $1`, [id]);
+      return (versions.rowCount ?? versions.rows.length) + (blobs.rowCount ?? blobs.rows.length);
     },
   };
 
@@ -400,6 +449,11 @@ export function createPostgresAdapter(rawPool: PgLike, options: PostgresAdapterO
         );
         void index;
       }
+    },
+    async removeArtifact(artifactId) {
+      // `comment` rows follow their thread (on delete cascade).
+      const result = await pool.query(`delete from ${q('comment_thread')} where artifact_id = $1`, [artifactId]);
+      return result.rowCount ?? result.rows.length;
     },
   };
 

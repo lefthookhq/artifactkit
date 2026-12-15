@@ -770,6 +770,21 @@
                     },
                     "bodiesDeleted": {
                       "type": "integer"
+                    },
+                    "partial": {
+                      "type": "array",
+                      "description": "Present only when a removal sweep failed after the artifact was deleted.",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "sweep": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        }
+                      }
                     }
                   }
                 }
