@@ -337,7 +337,7 @@ export function mountCommentViewer(options: CommentViewerOptions) {
   // Markers, cards and every comment field live in this shadow root as text content; the frame only supplies numbers.
   interface WidgetItem {
     key: string; kind: 'block' | 'page' | 'orphan'; anchorId: string | null;
-    wrap: HTMLElement; marker: HTMLButtonElement; card: HTMLElement; x: number; y: number; block: Box | null;
+    wrap: HTMLElement; marker: HTMLButtonElement; card: HTMLElement; bridge: HTMLElement; x: number; y: number; block: Box | null;
   }
   let items: WidgetItem[] = [], placeFrame = 0, highlightId: string | null = null, lastState = '';
   const active = { key: '', hover: false, focus: false, pinned: false, suppressed: false };
@@ -404,8 +404,10 @@ export function mountCommentViewer(options: CommentViewerOptions) {
     // The head and this footer stay put; only the threads between them scroll.
     const foot = element('div', '', 'wcard-foot'); foot.append(button('Open in discussion', () => { dismissWidget(false); setOpen(true); }, 'wlink'));
     card.append(body, foot);
-    wrap.append(marker, card);
-    const item: WidgetItem = { key, kind, anchorId, wrap, marker, card, x: 0, y: 0, block: null };
+    // Invisible strip that joins the marker to a card placed below or above its block, so a hover can cross the gap.
+    const bridge = element('span', '', 'wbridge'); bridge.hidden = true; bridge.setAttribute('aria-hidden', 'true');
+    wrap.append(marker, card, bridge);
+    const item: WidgetItem = { key, kind, anchorId, wrap, marker, card, bridge, x: 0, y: 0, block: null };
     wrap.addEventListener('pointerenter', (event: PointerEvent) => { if (event.pointerType === 'touch') return; engage(key); active.hover = true; applyExpansion(); });
     // A dismissed card stays dismissed until both the pointer and focus have left, or the marker is pressed again.
     const settle = () => { if (!active.hover && !active.focus) active.suppressed = false; };
@@ -462,6 +464,7 @@ export function mountCommentViewer(options: CommentViewerOptions) {
       item.wrap.dataset.open = on ? 'true' : 'false';
       if (on) open = item;
       if (item.card.hidden === on) item.card.hidden = !on;
+      if (!on) item.bridge.hidden = true;
     }
     if (open) placeCard(open);
     setHighlight(open?.anchorId ?? null);
@@ -490,6 +493,13 @@ export function mountCommentViewer(options: CommentViewerOptions) {
     item.card.style.width = `${spot.width}px`; item.card.style.maxHeight = `${spot.maxHeight}px`;
     item.card.style.left = `${spot.left}px`; item.card.style.top = `${spot.top}px`;
     item.card.dataset.placement = spot.placement;
+    const vertical = spot.placement === 'below' || spot.placement === 'above';
+    const from = Math.max(marker.left, spot.left), to = Math.min(marker.right, spot.left + spot.width);
+    const span = spot.placement === 'below' ? [marker.bottom, spot.top] : [spot.top + spot.height, marker.top];
+    item.bridge.hidden = !(vertical && to > from && span[1]! > span[0]!);
+    if (!item.bridge.hidden) {
+      Object.assign(item.bridge.style, { left: `${from}px`, width: `${to - from}px`, top: `${span[0]}px`, height: `${span[1]! - span[0]!}px` });
+    }
   }
   /** Position only: runs on every rectangle update, scroll and resize, and never rebuilds the DOM. */
   function placeWidgets() {

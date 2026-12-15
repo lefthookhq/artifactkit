@@ -567,3 +567,20 @@ test('a card squeezed narrower than 320px is re-measured at that width, so wrapp
   assert.ok(c.top >= frame.top && c.bottom <= frame.top + frame.height, `inside the viewer (${c.top}..${c.bottom})`);
   v.ui.destroy(); v.dom.window.close();
 });
+
+test('a card placed below its block stays reachable by hover: an invisible bridge joins it to the marker inside the same hover area', async () => {
+  const v = await widgetViewer([thread(ids.a, 'one')]);
+  const frame = { left: 100, top: 50, width: 800, height: 600 }, lay = stubLayout(v, { width: 1024, height: 768 }, frame, () => 200);
+  v.rects({ [ids.a]: rect(10, 100, 770, 60) });
+  const marker = v.markers()[0]!, wrap = marker.closest('.wg')!, card = cardOf(v, marker), bridge = wrap.querySelector<HTMLElement>('.wbridge')!;
+  assert.equal(bridge.hidden, true, 'no bridge while the card is closed');
+  wrap.dispatchEvent(new v.win.Event('pointerenter')); assert.equal(card.dataset.placement, 'below');
+  const m = lay.markerRect(marker), c = lay.cardRect(card), top = parseFloat(bridge.style.top), bottom = top + parseFloat(bridge.style.height), left = parseFloat(bridge.style.left), right = left + parseFloat(bridge.style.width);
+  assert.equal(bridge.hidden, false); assert.ok(wrap.contains(bridge), 'inside the wrapper whose pointerleave closes the card');
+  assert.equal(top, m.bottom); assert.equal(bottom, c.top, 'no hole between the marker and the card');
+  assert.ok(left >= m.left && right <= m.right && right > left, 'as wide as the marker, so it does not cover the block text');
+  wrap.dispatchEvent(new v.win.Event('pointerleave')); assert.equal(card.hidden, true); assert.equal(bridge.hidden, true);
+  v.rects({ [ids.a]: rect(10, 100, 300, 20) }); wrap.dispatchEvent(new v.win.Event('pointerenter'));
+  assert.equal(card.dataset.placement, 'side'); assert.equal(bridge.hidden, true, 'no bridge when the card touches the marker');
+  v.ui.destroy(); v.dom.window.close();
+});

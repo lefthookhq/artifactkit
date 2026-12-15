@@ -67,6 +67,7 @@ textarea{width:100%;resize:vertical;min-height:54px;max-height:160px;padding:7px
 .marker:hover,.marker[aria-expanded=true]{background:var(--ak-comment-accent);color:var(--ak-comment-paper)}
 .wg[data-kind=orphan] .marker{border-style:dashed}
 .wcard{position:fixed;pointer-events:auto;z-index:1002;display:flex;flex-direction:column;max-height:calc(100vh - 16px);overflow:hidden;background:var(--ak-comment-paper);border:1px solid var(--ak-comment-line);border-radius:12px;box-shadow:0 12px 40px rgba(20,20,30,.2)}
+.wbridge{position:fixed;pointer-events:auto;z-index:1002;background:transparent}
 .wcard:focus-visible{outline:2px solid var(--ak-comment-accent);outline-offset:-2px}
 .wcard-head{flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px 2px}
 .wcard-body{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;padding:0 12px;scrollbar-color:var(--ak-comment-line) transparent}
