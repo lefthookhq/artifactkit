@@ -43,9 +43,10 @@ export function placeCard(input: CardPlacementInput): CardPlacement {
   const width = Math.max(0, Math.min(input.width, boundsWidth));
   const minWidth = Math.min(input.minWidth ?? 200, width);
   const maxHeight = Math.floor(Math.min(cap, boundsHeight));
-  const height = Math.max(0, Math.min(input.naturalHeight, maxHeight));
-  const result = (left: number, top: number, w: number, h: number, maxH: number, placement: CardPlacementKind): CardPlacement =>
-    ({ left: Math.round(left), top: Math.round(top), width: Math.round(w), height: Math.round(h), maxHeight: Math.round(maxH), placement });
+  const height = Math.max(0, Math.min(Math.ceil(input.naturalHeight), maxHeight));
+  // The returned maxHeight is the height the position was computed for, so the rendered card can never outgrow it.
+  const result = (left: number, top: number, w: number, h: number, placement: CardPlacementKind): CardPlacement =>
+    ({ left: Math.round(left), top: Math.round(top), width: Math.round(w), height: Math.ceil(h), maxHeight: Math.ceil(h), placement });
   const free = (card: Box) => !block || !intersects(card, block);
 
   // Beside the marker: vertical start at the marker, slid up when it would run off the bottom.
@@ -58,22 +59,22 @@ export function placeCard(input: CardPlacementInput): CardPlacement {
     return { left, w, box: { left, top: sideTop, right: left + w, bottom: sideTop + height } };
   };
   const preferred = beside(side === 'right'), opposite = beside(side !== 'right');
-  if (preferred && free(preferred.box)) return result(preferred.left, sideTop, preferred.w, height, maxHeight, 'side');
-  if (opposite && free(opposite.box)) return result(opposite.left, sideTop, opposite.w, height, maxHeight, 'opposite');
+  if (preferred && free(preferred.box)) return result(preferred.left, sideTop, preferred.w, height, 'side');
+  if (opposite && free(opposite.box)) return result(opposite.left, sideTop, opposite.w, height, 'opposite');
 
   // No room in the margin: stack the card under (then over) the block, lined up with the marker.
   const left = clamp(side === 'right' ? marker.right - width : marker.left, bounds.left, bounds.right - width);
   const minVertical = Math.min(height, 140);
   const belowTop = (block ? block.bottom : marker.bottom) + vgap, belowRoom = bounds.bottom - belowTop;
   if (belowRoom >= minVertical && belowRoom > 0) {
-    const h = Math.min(height, belowRoom);
-    return result(left, belowTop, width, h, belowRoom, 'below');
+    const h = Math.min(height, Math.floor(belowRoom));
+    return result(left, belowTop, width, h, 'below');
   }
   const aboveBottom = (block ? block.top : marker.top) - vgap, aboveRoom = aboveBottom - bounds.top;
   if (aboveRoom >= minVertical && aboveRoom > 0) {
-    const h = Math.min(height, aboveRoom);
-    return result(left, aboveBottom - h, width, h, aboveRoom, 'above');
+    const h = Math.min(height, Math.floor(aboveRoom));
+    return result(left, aboveBottom - h, width, h, 'above');
   }
   const fallbackLeft = clamp(side === 'right' ? marker.right + gap : marker.left - gap - width, bounds.left, bounds.right - width);
-  return result(fallbackLeft, sideTop, width, height, maxHeight, 'overlap');
+  return result(fallbackLeft, sideTop, width, height, 'overlap');
 }

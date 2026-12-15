@@ -72,3 +72,12 @@ test('degenerate bounds never produce a card larger than the viewer or NaN', () 
   for (const n of [p.left, p.top, p.width, p.height, p.maxHeight]) assert.ok(Number.isFinite(n));
   assert.ok(p.width <= 150 && p.height <= 90 && inside(cardBox(p), tiny));
 });
+
+test('the returned max-height equals the height the position was computed for, above and below as well', () => {
+  const tall = box(8, 8, 1000, 1000), b = box(8, 900, 1000, 100);
+  const above = placeCard({ marker: box(980, 900, 28, 28), block: b, bounds: tall, side: 'right', width: 320, naturalHeight: 1000 });
+  assert.equal(above.placement, 'above'); assert.equal(above.height, 560); assert.equal(above.maxHeight, above.height);
+  assert.equal(overlaps(cardBox(above), b), false); assert.ok(above.top + above.maxHeight <= b.top, 'a card as tall as its max-height still clears the block');
+  const below = placeCard({ marker: box(980, 20, 28, 28), block: box(8, 20, 1000, 40), bounds: tall, side: 'right', width: 320, naturalHeight: 3000 });
+  assert.equal(below.placement, 'below'); assert.equal(below.maxHeight, below.height); assert.ok(below.top + below.maxHeight <= tall.bottom);
+});

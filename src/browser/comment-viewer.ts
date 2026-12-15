@@ -476,11 +476,17 @@ export function mountCommentViewer(options: CommentViewerOptions) {
       left: Math.max(frame.left, 0) + pad, top: Math.max(frame.top, 0) + pad,
       right: Math.min(frame.left + frame.width, win.innerWidth) - pad, bottom: Math.min(frame.top + frame.height, win.innerHeight) - pad,
     };
-    // Measure the content height with no limit, then apply the limit the placement chose.
-    item.card.style.width = `${Math.max(0, Math.min(320, bounds.right - bounds.left))}px`; item.card.style.maxHeight = 'none';
-    const natural = item.card.offsetHeight || 180;
     const marker: Box = { left: item.x, top: item.y, right: item.x + WIDGET_SIZE, bottom: item.y + WIDGET_SIZE };
-    const spot = placeCardBox({ marker, block: item.block, bounds, side, width: 320, naturalHeight: natural });
+    // Wrapping depends on width, so measure the content height at the width the placement picks, then place again with it.
+    let width = Math.max(0, Math.min(320, bounds.right - bounds.left)), spot = null as ReturnType<typeof placeCardBox> | null;
+    for (let pass = 0; pass < 3; pass++) {
+      item.card.style.width = `${width}px`; item.card.style.maxHeight = 'none';
+      const next = placeCardBox({ marker, block: item.block, bounds, side, width: 320, naturalHeight: item.card.offsetHeight || 180 });
+      const settled = spot !== null && next.width === width;
+      spot = next; width = next.width;
+      if (settled) break;
+    }
+    spot = spot!;
     item.card.style.width = `${spot.width}px`; item.card.style.maxHeight = `${spot.maxHeight}px`;
     item.card.style.left = `${spot.left}px`; item.card.style.top = `${spot.top}px`;
     item.card.dataset.placement = spot.placement;

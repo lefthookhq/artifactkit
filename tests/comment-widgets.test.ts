@@ -472,15 +472,15 @@ test('a dismissed card stays closed while the pointer or focus is still on its m
 // ── card placement and sizing ─────────────────────────────────────────────────
 
 /** jsdom has no layout, so give the card a content height and derive its rectangle from the styles the viewer set. */
-function stubLayout(v: Awaited<ReturnType<typeof widgetViewer>>, viewport: { width: number; height: number }, frame: { left: number; top: number; width: number; height: number }, natural: () => number) {
+function stubLayout(v: Awaited<ReturnType<typeof widgetViewer>>, viewport: { width: number; height: number }, frame: { left: number; top: number; width: number; height: number }, natural: (width: number) => number) {
   Object.defineProperty(v.win, 'innerWidth', { value: viewport.width, configurable: true }); Object.defineProperty(v.win, 'innerHeight', { value: viewport.height, configurable: true });
   v.frame.getBoundingClientRect = () => ({ ...frame, right: frame.left + frame.width, bottom: frame.top + frame.height, x: frame.left, y: frame.top, toJSON() {} });
   const proto = v.win.HTMLElement.prototype as unknown as Record<string, unknown>;
   const px = (value: string) => (value === 'none' || value === '' ? Infinity : parseFloat(value));
-  Object.defineProperty(proto, 'offsetHeight', { configurable: true, get(this: HTMLElement) { return this.classList.contains('wcard') ? Math.min(natural(), px(this.style.maxHeight)) : 0; } });
+  Object.defineProperty(proto, 'offsetHeight', { configurable: true, get(this: HTMLElement) { return this.classList.contains('wcard') ? Math.min(natural(parseFloat(this.style.width)), px(this.style.maxHeight)) : 0; } });
   const rectOf = (el: Element) => {
     const s = (el as HTMLElement).style, left = parseFloat(s.left), top = parseFloat(s.top);
-    const width = el.classList.contains('wcard') ? parseFloat(s.width) : 28, height = el.classList.contains('wcard') ? Math.min(natural(), px(s.maxHeight)) : 28;
+    const width = el.classList.contains('wcard') ? parseFloat(s.width) : 28, height = el.classList.contains('wcard') ? Math.min(natural(width), px(s.maxHeight)) : 28;
     return { left, top, width, height, right: left + width, bottom: top + height };
   };
   return { cardRect: (el: Element) => rectOf(el), markerRect: (el: Element) => rectOf(el) };
@@ -553,5 +553,17 @@ test('side: left opens the card to the left of the marker, mirrored', async () =
   const marker = v.markers()[0]!; marker.click(); const c = lay.cardRect(cardOf(v, marker)), m = lay.markerRect(marker);
   assert.equal(c.right, m.left, 'card ends at the marker\'s left edge'); assert.equal(cardOf(v, marker).dataset.placement, 'side');
   assert.equal(meets(c, { left: 520, top: 150, right: 820, bottom: 170 }), false);
+  v.ui.destroy(); v.dom.window.close();
+});
+
+test('a card squeezed narrower than 320px is re-measured at that width, so wrapping cannot push it out of the viewer', async () => {
+  const v = await widgetViewer([thread(ids.a, 'one')]);
+  const frame = { left: 100, top: 0, width: 800, height: 700 }, lay = stubLayout(v, { width: 1024, height: 700 }, frame, width => (width < 320 ? 450 : 300));
+  // Marker near the right edge (216px of room after the frame inset) and low in the viewer: 300px at 320 would fit, 450px at 216 would not.
+  v.rects({ [ids.a]: rect(10, 480, 540, 20) });
+  const marker = v.markers()[0]!; marker.click();
+  const card = cardOf(v, marker), c = lay.cardRect(card);
+  assert.ok(c.width < 320, `squeezed (${c.width})`); assert.equal(c.height, 450, 'height measured at the squeezed width');
+  assert.ok(c.top >= frame.top && c.bottom <= frame.top + frame.height, `inside the viewer (${c.top}..${c.bottom})`);
   v.ui.destroy(); v.dom.window.close();
 });
