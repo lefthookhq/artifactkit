@@ -99,6 +99,32 @@ for await (const { blobs } of store.list({ prefix: 'meta/' })) {
 Ids and share tokens are copied verbatim, so `/s/<token>` links that are already out in the world keep
 working, and legacy 22-character ids are accepted by the domain (added for exactly this reason).
 
+## Choosing which tools to mount
+
+`createArtifactTools` and `registerArtifactTools` take three additive options, so a host does not need to wrap the
+tool list or filter names itself:
+
+```ts
+import { createArtifactTools, TOOL_GROUPS } from '@artifactkitdev/core/mcp';
+
+const tools = createArtifactTools(deps, {
+  auth,
+  // Only these tools. Unknown names throw at construction. Groups: read, comment, write, share, state, webhook.
+  only: [...TOOL_GROUPS.read, ...TOOL_GROUPS.write, ...TOOL_GROUPS.share],
+  // Or everything except these. `only` wins if both are given.
+  // except: [...TOOL_GROUPS.webhook],
+  // Do not list tools whose dependency is not wired here (webhook_*, artifact_state_*, artifact_data,
+  // artifact_upload_url). Default false: they are listed and answer `unsupported`.
+  hideUnwired: true,
+});
+```
+
+`specs` and `call` apply the same selection. A tool that is not listed is refused in `call()` with the same
+`invalid` / `Unknown tool: <name>` answer as a name that never existed, before authentication runs, so a client
+cannot tell "not allowed here" from "not a tool". `TOOL_GROUPS` also names opt-in tools (`artifact_restore`,
+`artifact_comment_add`, `artifact_comment_resolve`); they are listed only where the mount has opted in.
+`artifact_upgrade` and `artifact_usage` belong to no group; name them directly.
+
 ## Compatibility notes
 
 - **Ids.** artifactkit mints `art_` + 16 base36; it *accepts* a 22-character base64url form, so no key
