@@ -179,7 +179,7 @@ async function widgetViewer(rows: ThreadView[], overrides: Partial<CommentViewer
   const client: CommentClient = { list: async () => rows, create: async () => {}, reply: async (id, body) => { if (failure) { const message = failure; failure = ''; throw new Error(message); } replies.push([id, body]); }, setStatus: async (id, status) => { statuses.push([id, status]); } };
   const ui = mountCommentViewer({ frame, version: 3, client, canComment: true, canResolve: () => true, widgets: true, onChange: s => states.push(s), ...overrides });
   const shadow = ui.element.shadowRoot!;
-  const session = () => sent.find(m => m.type === 'connect')!.session;
+  const session = () => sent.filter(m => m.type === 'connect').at(-1)!.session;
   const send = (type: string, extra = {}) => win.dispatchEvent(new win.MessageEvent('message', { source: frame.contentWindow!, data: { ...wire(type, extra), session: session() } }));
   const rects = (value: Record<string, AnchorRect>) => send('anchor-rects', { rects: value });
   const tracks = () => sent.filter(m => m.type === 'track').map(m => m.ids as string[]);
@@ -390,6 +390,9 @@ test('a navigating frame clears markers until the new document reports, and dest
   v.frame.dispatchEvent(new v.win.Event('load'));
   assert.equal(v.markers().length, 1, 'anchored threads wait for the new document instead of flashing as "not on this version"');
   assert.match(v.markers()[0]!.getAttribute('aria-label')!, /page comment/);
+  v.send('anchors', { anchors: [] }); await wait();
+  assert.equal(v.markers().length, 2, 'a completed but empty inventory means the block is gone: the thread moves to "Not on this version"');
+  assert.match(v.markers()[1]!.getAttribute('aria-label')!, /not on this version/);
   assert.ok(v.sent.filter(m => m.type === 'track').length >= 2, 'tracking is re-sent to the new document');
   v.ui.destroy(); assert.equal(v.win.document.querySelector('[data-artifactkit-comments]'), null);
   v.win.dispatchEvent(new v.win.Event('scroll')); v.dom.window.close();

@@ -76,6 +76,7 @@ export function mountCommentViewer(options: CommentViewerOptions) {
   let target: CommentAnchor | null = null, targetRect: AnchorRect | null = null, replyId: string | null = null, generation = 0, anchorSignature = '';
   const drafts = new Map<string, string>();
   let rects: ReadonlyMap<string, AnchorRect> = new Map();
+  let anchorsReady = false, resetting = false;
   const wasInert = options.frame.inert;
   const widgetOptions = options.widgets === true ? {} : options.widgets || null;
   const widgetsOn = widgetOptions !== null;
@@ -151,9 +152,11 @@ export function mountCommentViewer(options: CommentViewerOptions) {
   const host = createCommentHost({
     frame: () => options.frame.contentWindow,
     onAnchors(next) {
-      const signature = JSON.stringify(next);
+      const signature = JSON.stringify(next), wasReady = anchorsReady;
       anchors = next;
-      if (signature !== anchorSignature) { anchorSignature = signature; renderThreads(); renderComposer(); }
+      // The host also calls this with [] when it resets for a new document; only a message from the picker counts.
+      if (!resetting) anchorsReady = true;
+      if (signature !== anchorSignature || wasReady !== anchorsReady) { anchorSignature = signature; renderThreads(); renderComposer(); }
     },
     onRects(next) { rects = next; placeWidgets(); },
     onSelect(anchor, rect) {
@@ -424,8 +427,9 @@ export function mountCommentViewer(options: CommentViewerOptions) {
     const page: ThreadView[] = [], orphans: ThreadView[] = [], blocks = new Map<string, ThreadView[]>();
     for (const row of threads.filter(t => filter.value === 'all' || t.thread.status === filter.value)) {
       const binding = bindAnchor(row.thread.anchor, anchors);
-      // Until the picker has reported, an anchored thread can be neither placed nor judged gone: leave it to the panel.
-      if (binding.status !== 'document' && anchors.length === 0) continue;
+      // Until the picker has reported (an empty inventory counts), an anchored thread can be neither placed nor
+      // judged gone: leave it to the panel.
+      if (binding.status !== 'document' && !anchorsReady) continue;
       if (binding.status === 'document') page.push(row);
       else if (binding.status === 'orphaned') orphans.push(row);
       else blocks.set(binding.anchorId, [...(blocks.get(binding.anchorId) ?? []), row]);
@@ -603,7 +607,7 @@ export function mountCommentViewer(options: CommentViewerOptions) {
       event.preventDefault(); cancelSelection();
     }
   };
-  const onLoad = () => { host.reset(); if (picking) cancelSelection(); };
+  const onLoad = () => { anchorsReady = false; resetting = true; try { host.reset(); } finally { resetting = false; } if (picking) cancelSelection(); };
   win.addEventListener('message', host.onMessage); shadow.addEventListener('keydown', onKey as EventListener); options.frame.addEventListener('load', onLoad);
   doc.addEventListener('keydown', onShortcut as EventListener, true);
   // A press anywhere outside the badge and its card closes the card (Safari does not focus a button on click).
