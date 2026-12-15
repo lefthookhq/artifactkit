@@ -49,6 +49,9 @@ test('stylesheet URL and nonce modes support strict style policies', () => {
   assert.equal(linked.element.shadowRoot!.querySelector('link')!.getAttribute('href'), '/controls.css');
   assert.equal(linked.element.shadowRoot!.querySelector('style'), null);
   linked.destroy();
+  const linkedWithNonce = mountViewerControls({ document: dom.window.document, styleHref: '/controls.css', styleNonce: 'nonce-value', actions: { close: { onClick() {} } } });
+  assert.equal(linkedWithNonce.element.shadowRoot!.querySelector('link')!.nonce, 'nonce-value');
+  linkedWithNonce.destroy();
   const nonce = mountViewerControls({ document: dom.window.document, styleNonce: 'nonce-value' });
   assert.equal(nonce.element.shadowRoot!.querySelector('style')!.nonce, 'nonce-value');
   assert.match(VIEWER_CONTROLS_CSS, /prefers-reduced-motion/);

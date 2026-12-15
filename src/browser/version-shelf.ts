@@ -75,7 +75,16 @@ function validateEntries(entries: readonly VersionShelfEntry[], currentVersion: 
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
-  }).slice().sort((a, b) => b.version - a.version);
+  }).map(entry => {
+    // Host-supplied display fields are text only; a malformed one is dropped rather than breaking the whole shelf.
+    const { author, summary, ...rest } = entry;
+    const authorOk = author === undefined || (!!author && typeof author.name === 'string' && typeof author.confirmed === 'boolean');
+    if (authorOk && (summary === undefined || typeof summary === 'string')) return entry;
+    const safe: VersionShelfEntry = { ...rest };
+    if (typeof summary === 'string') safe.summary = summary;
+    if (author && typeof author.name === 'string' && typeof author.confirmed === 'boolean') safe.author = author;
+    return safe;
+  }).sort((a, b) => b.version - a.version);
 }
 
 /** Mounts accessible, dependency-free version history chrome in a scoped shadow root. */
@@ -116,6 +125,8 @@ export function mountVersionShelf(options: VersionShelfOptions): VersionShelfCon
     ariaHidden: string | null;
   };
   let frameState: FrameState | null = null;
+  // The transition the shelf itself wrote while closing; only that value is ours to clear later.
+  let closingTransition: string | null = null;
   let restoreTimer: ReturnType<typeof setTimeout> | undefined;
   const live = make('span', '', 'sr-only'); live.setAttribute('role', 'status'); live.setAttribute('aria-live', 'polite');
   const trigger = button('Version history', 'trigger', () => show());
@@ -187,22 +198,34 @@ export function mountVersionShelf(options: VersionShelfOptions): VersionShelfCon
     if (event.shiftKey && (active === first || active === root)) { event.preventDefault(); last.focus(); }
     else if (!event.shiftKey && (active === last || active === root)) { event.preventDefault(); first.focus(); }
   }
-  function restoreFrame() {
-    const original = frameState;
-    if (!original) return;
+  /** Hand inert and aria-hidden back, once, and only where the shelf's own value is still in place. */
+  function restoreAccessibility(original: FrameState) {
+    const frame = options.frame;
+    // Another component (for example a modal comments panel) may own these by now. Leave its changes alone.
+    if (frame.inert === true) frame.inert = original.inert;
+    if (frame.getAttribute('inert') === '') {
+      if (original.inertAttribute) frame.setAttribute('inert', ''); else frame.removeAttribute('inert');
+    }
+    if (frame.getAttribute('aria-hidden') === 'true') {
+      if (original.ariaHidden === null) frame.removeAttribute('aria-hidden'); else frame.setAttribute('aria-hidden', original.ariaHidden);
+    }
+  }
+  /** Clear the close animation. Never touches inert or aria-hidden, which are restored at close time. */
+  function finishClose() {
     if (restoreTimer !== undefined) { clearTimeout(restoreTimer); restoreTimer = undefined; }
-    const style = options.frame.style;
-    style.transform = original.transform; style.transition = original.transition; style.opacity = original.opacity;
-    style.filter = original.filter; style.transformOrigin = original.transformOrigin;
-    options.frame.inert = original.inert;
-    if (original.inertAttribute) options.frame.setAttribute('inert', ''); else options.frame.removeAttribute('inert');
-    if (original.ariaHidden === null) options.frame.removeAttribute('aria-hidden'); else options.frame.setAttribute('aria-hidden', original.ariaHidden);
+    const original = frameState;
+    if (original && closingTransition !== null && options.frame.style.transition === closingTransition) options.frame.style.transition = original.transition;
+    closingTransition = null;
     frameState = null;
+  }
+  function restoreStyles(original: FrameState) {
+    const style = options.frame.style;
+    style.transform = original.transform; style.opacity = original.opacity; style.filter = original.filter; style.transformOrigin = original.transformOrigin;
   }
   function show() {
     if (destroyed || open) return;
     // A second open during the close animation starts from the last host-owned baseline.
-    if (restoreTimer !== undefined) restoreFrame();
+    if (restoreTimer !== undefined) finishClose();
     const style = options.frame.style;
     frameState = {
       transform: style.transform, transition: style.transition, opacity: style.opacity,
@@ -223,16 +246,14 @@ export function mountVersionShelf(options: VersionShelfOptions): VersionShelfCon
     open = false; veil.hidden = true; trigger.setAttribute('aria-expanded', 'false');
     doc.removeEventListener('keydown', onKey, true);
     const reduceMotion = win.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
-    if (reduceMotion) restoreFrame();
+    const original = frameState!;
+    restoreAccessibility(original);
+    restoreStyles(original);
+    if (reduceMotion) { options.frame.style.transition = original.transition; frameState = null; }
     else {
-      const original = frameState!;
-      const style = options.frame.style;
-      style.transition = 'transform .44s cubic-bezier(.2,.8,.2,1), opacity .36s ease, filter .36s ease';
-      style.transform = original.transform; style.opacity = original.opacity; style.filter = original.filter; style.transformOrigin = original.transformOrigin;
-      options.frame.inert = original.inert;
-      if (original.inertAttribute) options.frame.setAttribute('inert', ''); else options.frame.removeAttribute('inert');
-      if (original.ariaHidden === null) options.frame.removeAttribute('aria-hidden'); else options.frame.setAttribute('aria-hidden', original.ariaHidden);
-      restoreTimer = setTimeout(() => restoreFrame(), 460);
+      options.frame.style.transition = 'transform .44s cubic-bezier(.2,.8,.2,1), opacity .36s ease, filter .36s ease';
+      closingTransition = options.frame.style.transition; // read back: the engine normalises the value
+      restoreTimer = setTimeout(finishClose, 460);
     }
     const target = restoreTarget?.isConnected ? restoreTarget : options.trigger !== false ? trigger : null;
     target?.focus();
@@ -254,7 +275,7 @@ export function mountVersionShelf(options: VersionShelfOptions): VersionShelfCon
     destroy() {
       if (destroyed) return;
       hide(); destroyed = true; doc.removeEventListener('keydown', onKey, true);
-      if (frameState) restoreFrame();
+      if (frameState) finishClose();
       root.remove();
     },
   };

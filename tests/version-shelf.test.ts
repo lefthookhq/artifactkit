@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { mountVersionShelf, VERSION_SHELF_CSS, type VersionShelfEntry } from '../src/browser/version-shelf.ts';
@@ -134,4 +134,62 @@ test('live updates keep focus on the selected version or Close if removed', () =
   assert.equal(shadow.activeElement, shadow.querySelector('.close'));
   ui.destroy();
   dom.window.close();
+});
+
+const withTimers = (run: () => void) => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try { run(); } finally { mock.timers.reset(); }
+};
+
+test('delayed close cleanup never re-enables a frame another component made inert in the meantime', () => withTimers(() => {
+  const dom = new JSDOM('<!doctype html><main id="doc"></main>', { pretendToBeVisual: true });
+  const frame = dom.window.document.querySelector<HTMLElement>('#doc')!;
+  const ui = mountVersionShelf({ frame, currentVersion: 4, versions, onSelect() {} });
+  ui.open(); ui.close();
+  assert.equal(frame.inert, false, 'restored once, at close time');
+  // Another owner (the mobile comments panel) takes the frame during the close animation.
+  frame.inert = true; frame.setAttribute('inert', ''); frame.setAttribute('aria-hidden', 'true');
+  mock.timers.tick(460);
+  assert.equal(frame.inert, true);
+  assert.equal(frame.hasAttribute('inert'), true);
+  assert.equal(frame.getAttribute('aria-hidden'), 'true');
+  ui.destroy(); dom.window.close();
+}));
+
+test('reopening during the close animation snapshots the other owner, and the delayed cleanup only touches animation styles', () => withTimers(() => {
+  const dom = new JSDOM('<!doctype html><main id="doc" style="opacity:.9"></main>', { pretendToBeVisual: true });
+  const frame = dom.window.document.querySelector<HTMLElement>('#doc')!;
+  const ui = mountVersionShelf({ frame, currentVersion: 4, versions, onSelect() {} });
+  ui.open(); ui.close();
+  assert.match(frame.style.transition, /transform/, 'animation-owned transition is set while closing');
+  mock.timers.tick(460);
+  assert.equal(frame.style.transition, '');
+  assert.equal(frame.style.opacity, '0.9');
+  ui.open(); ui.close();
+  frame.style.transition = 'opacity 2s'; // the host changed it mid-animation
+  mock.timers.tick(460);
+  assert.equal(frame.style.transition, 'opacity 2s', 'a style the shelf no longer owns is left alone');
+  ui.destroy(); dom.window.close();
+}));
+
+test('close leaves inert and aria-hidden alone when another component changed them while the shelf was open', () => {
+  const dom = new JSDOM('<!doctype html><main id="doc"></main>', { pretendToBeVisual: true });
+  const frame = dom.window.document.querySelector<HTMLElement>('#doc')!;
+  const ui = mountVersionShelf({ frame, currentVersion: 4, versions, onSelect() {} });
+  ui.open();
+  frame.setAttribute('aria-hidden', 'host-owned');
+  ui.close();
+  assert.equal(frame.getAttribute('aria-hidden'), 'host-owned');
+  ui.destroy(); dom.window.close();
+});
+
+test('malformed host author and summary values do not break the shelf', () => {
+  const dom = new JSDOM('<!doctype html><main id="doc"></main>', { pretendToBeVisual: true });
+  const frame = dom.window.document.querySelector<HTMLElement>('#doc')!;
+  const bad = [{ id: 'a', version: 1, createdAt: '2026-03-01T00:00:00Z', author: { confirmed: true }, summary: { toString: () => '<b>x</b>' } }] as unknown as VersionShelfEntry[];
+  const ui = mountVersionShelf({ frame, currentVersion: 4, versions: bad, onSelect() {} });
+  const card = dom.window.document.querySelector('[data-artifactkit-version-shelf]')!.shadowRoot!.querySelector('.card')!;
+  assert.equal(card.querySelector('.author'), null);
+  assert.equal(card.querySelector('.summary')!.textContent, 'Open this saved version to review its contents.');
+  ui.destroy(); dom.window.close();
 });

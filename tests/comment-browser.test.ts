@@ -293,3 +293,23 @@ test('a refresh closes an open card instead of leaving it stranded', async () =>
   assert.equal(f.cards().every(card => card.hidden), true);
   f.ui.destroy(); f.dom.window.close();
 });
+
+test('closing history then opening the mobile comments panel inside the close animation keeps the frame inert', async () => {
+  const { mock } = await import('node:test');
+  const dom = new JSDOM('<!doctype html><iframe title="Artifact"></iframe>', { url: 'https://host.example', pretendToBeVisual: true });
+  (dom.window as unknown as { matchMedia: unknown }).matchMedia = (query: string) => ({ matches: query.includes('max-width'), media: query, addEventListener() {}, removeEventListener() {} });
+  const frame = dom.window.document.querySelector('iframe')!;
+  const client: CommentClient = { list: async () => [], create: async () => {}, reply: async () => {}, setStatus: async () => {} };
+  let shelf: ReturnType<typeof mountVersionShelf> | undefined;
+  const ui = mountCommentViewer({ frame, version: 3, client, canComment: true, viewerActions: { history: { onClick: () => shelf?.open() } } });
+  shelf = mountVersionShelf({ frame, currentVersion: 3, versions: [{ id: 'r', version: 2, createdAt: '2026-01-01T00:00:00.000Z' }], onSelect() {}, trigger: false });
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    shelf.open(); shelf.close();
+    ui.open();
+    assert.equal(frame.inert, true, 'comments panel is modal on a phone');
+    mock.timers.tick(460);
+    assert.equal(frame.inert, true, 'the shelf cleanup must not hand the artifact back behind aria-modal');
+  } finally { mock.timers.reset(); }
+  shelf.destroy(); ui.destroy(); dom.window.close();
+});

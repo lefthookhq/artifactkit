@@ -48,7 +48,9 @@ export function mountViewerControls(options: ViewerControlsOptions = {}) {
   const shadow = root.attachShadow({ mode: 'open' });
   if (options.styles !== false) {
     if (options.styleHref) {
-      const link = doc.createElement('link'); link.rel = 'stylesheet'; link.href = options.styleHref; shadow.append(link);
+      const link = doc.createElement('link'); link.rel = 'stylesheet'; link.href = options.styleHref;
+      if (options.styleNonce) link.nonce = options.styleNonce;
+      shadow.append(link);
     } else {
       const style = doc.createElement('style');
       if (options.styleNonce) style.nonce = options.styleNonce;
