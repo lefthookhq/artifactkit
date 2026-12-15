@@ -2,6 +2,8 @@
 
 **Status:** proposed · **Date:** 2026-12-15
 
+**Amended:** 2026-12-15 (guest identity record and host hook, host-chosen agent admission, OAuth for any MCP-authorization client)
+
 ## Context
 
 A person outside the owner's organisation reviewing a page, a client reading a proposal or a prospect reading a deck,
@@ -54,7 +56,7 @@ Three tiers, strictly ordered. The kit never invents a fourth.
 
 | Tier | How established | Who it is | Highest role | Can mint an agent key |
 |---|---|---|---|---|
-| **Anonymous** | holds a bare share link | nobody | `viewer` (read, no comment: ADR 0006 section 3) | **No** |
+| **Anonymous** | holds a bare share link | nobody | `viewer` (read, no comment: ADR 0006 section 3) | **No** (unless the host admits it, below) |
 | **Invited** | holds the credential mailed by `POST /api/artifacts/{id}/invites` (ADR 0009) | the address the owner typed, proven by receipt at send time | `commenter` | yes, up to `commenter` |
 | **Verified** | proved the address with a single-use code just now (ADR 0004, `checkCode` in `application/verification.ts`) | that address | whatever the grant or link allows | yes, up to the grant |
 
@@ -70,6 +72,49 @@ keeps its own ids: the directory entry's `id` (with `guest: true`, `domain/princ
 beside it. The comment `authorName` byline is `"<agent> for <guest display name>"`, the same `bylineFor` rule as
 ADR 0010 (`tools.ts:512`), where the display name is what the guest typed when minting the key (1 to 60 characters,
 plain text) and is never the full address: other readers of a comment must not learn a guest's email from a byline.
+
+**Host persistence and claiming (amended).** The kit emits a `GuestIdentity` record whenever a guest is established or
+seen on an artifact, and exposes one optional host hook so a host may keep guests as contacts or accounts and later let a
+guest *claim* a fuller profile (an agency's client portal is the typical case). The kit never requires an account for a
+guest and never creates one itself.
+
+```ts
+interface GuestIdentity {
+  readonly id: string;                      // `guest:<normalised email>`, or the host directory's own id
+  readonly email: string;                   // normalised; never put in a byline (see above)
+  readonly displayName?: string;            // what the guest typed, 1 to 60 characters, plain text
+  readonly tier: 'invited' | 'verified';
+  readonly method: 'invite' | 'code' | 'host';   // how the address was proved; `host` = the host's own login
+  readonly artifactId: string;
+  readonly role: AccessRole;                // the role in force for this artifact at this moment
+  readonly seenAt: string;
+}
+interface GuestHooks {
+  /** Called after a guest identity is established or refreshed. Best effort: a throw is logged and never fails the request. */
+  onGuestIdentity?(identity: GuestIdentity): void | Promise<void>;
+}
+```
+
+The same record is also published as a `guest.identified` event, so a host that prefers subscribers to a hook gets the
+same data (ADR 0003). The hook only *reports*; whether the host stores the guest, merges it with an existing contact or
+offers a claim flow is its own. A guest that later claims a profile keeps the same `authorId`, because the host maps its
+account to `guest:<email>` (or the directory id) the way a `PrincipalDirectory` already does, so earlier comments stay
+theirs. How the address is proved is a host choice behind the same verifier port (ADR 0004's code flow today): a one-time
+code, a magic link or the host's own login are interchangeable to the kit, which only receives "this address is verified".
+
+**Who may use guest agent access is the host's decision.** The kit's default admits the **invited** and **verified**
+tiers, exactly as the table above says. A host narrows or widens that with one option:
+
+```ts
+interface GuestAgentAdmission {
+  /** Tiers whose agents may be served. 'account' means a principal the host itself authenticated as an account holder. */
+  readonly tiers: readonly ('anonymous' | 'invited' | 'verified' | 'account')[];   // default ['invited', 'verified']
+}
+```
+
+`['account']` means only account holders; adding `'anonymous'` lets a bare-link holder's agent read (never above
+`viewer`, and only where the link's `linkAgent.allow` is on). Admission only ever narrows what the per-grant switches
+and `agentMaxRole` already allow; it never raises a role.
 
 Why not an opaque id per key? Because "who said this" must survive key rotation: a guest who revokes and re-mints is the
 same voice in the thread. The key id is recorded **beside** the author (section e), not instead of it.
@@ -117,7 +162,9 @@ grant. **Agent edits therefore need three things together**: the grant's role is
 
 **Credentials.** Two, feeding one policy.
 
-1. **OAuth (primary).** The guest MCP uses **the same OAuth flow as the regular MCP, with no behavioural differences**:
+1. **OAuth (primary).** The guest MCP works with **any client that implements the MCP authorization flow** against the
+   host's authorization server. No client is named, required or special-cased, and the kit does not keep a list of
+   supported clients. It uses **the same OAuth flow as the regular MCP, with no behavioural differences**:
    the kit adds no OAuth of its own and reuses the auth seam in `mcp/auth.ts`. `delegatedAuth` (`:66`) already means "the
    host's MCP server resolved a principal; take its word"; for a guest the host's authorization step proves a verified
    email (ADR 0004's code flow, or the host's own) and resolves `{ id: 'guest:<email>', kind: 'guest', email }`. The
@@ -140,7 +187,7 @@ interface AgentKeyRecord {
   readonly credentialCeiling: AccessRole;  // set at mint from the identity tier (section a): 'commenter' for an invite-token holder, the grant's role after a fresh code; never raised later
   readonly linkFingerprint: string | null;// digest of the share token when via === 'link'
   readonly ownerGrant: { role: AccessRole; agent: AgentAccess } | null; // only for via 'owner': a snapshot, since no grant exists
-  readonly label: string;                 // "Priya's Claude Code": attested by the human at mint, not by the model
+  readonly label: string;                 // "Priya's coding assistant": attested by the human at mint, not by the model
   readonly createdAt: string;
   readonly expiresAt: string;             // required; there are no non-expiring keys
   readonly lastUsedAt: string | null;
@@ -328,7 +375,7 @@ principal.** For guest keys, two things are added, both server-set.
 - **Attestation.** The comment gains an optional `attestation: { keyId, role }`, written only by the kit, never accepted
   from a tool argument (the schemas are `additionalProperties: false`, `tools.ts:103`). The viewer's origin card keeps
   its line "Declared by the agent, not verified" for the declared fields and adds one verified line: "Acting for
-  Priya, as commenter, with key *Priya's Claude Code*". The principal is `authorId`; the attestation names which key
+  Priya, as commenter, with key *Priya's coding assistant*". The principal is `authorId`; the attestation names which key
   was used; the origin says what the agent says it is. Three different strengths of claim, labelled as such.
 
 The label (`key.label`) is the *human's* word, set at mint. It is the only part of the agent's identity with a human
@@ -406,7 +453,7 @@ does not change the model.
 | Adapters | memory, Postgres, Supabase, with a conformance suite | stores of its own, if it has them |
 | Tools and endpoint | `registerGuestTools` (embedded), `createGuestMcpEndpoint` (isolated), per-credential `specsFor`, forced origin, attestation, default route/contract/tool set | where to mount, which names and wording (`ToolCatalog`), whether to run one mount or both |
 | HTTP | mint/list/revoke routes (owner and holder), proposal routes | mounting them on the right origin; CORS; TLS |
-| Identity | tiers and the step-up rule; `levelFor` | **establishing a verified email** (ADR 0004's code flow or its own) and handing the kit an `AccessIdentity`; the access page chrome if it replaces the kit's |
+| Identity | tiers and the step-up rule; `levelFor`; the `GuestIdentity` record, `guest.identified` event and `onGuestIdentity` hook; `GuestAgentAdmission` default | **establishing a verified email** (ADR 0004's code flow, a magic link or its own login) and handing the kit an `AccessIdentity`; whether and how to persist guests as contacts or accounts and offer a claim flow; which tiers may use agent access; the access page chrome if it replaces the kit's |
 | Email | `MessageSender` calls and copy defaults | the sender, domain reputation, templates, unsubscribe and privacy wording |
 | Origin split | refuses to run the guest endpoint on an origin that also serves artifact pages (a `guards.before` check, as ADR 0012) | DNS, certificates, WAF |
 | OAuth | nothing new: reuses `delegatedAuth`/`bearerAuth` seams in `mcp/auth.ts`; `agentKeyAuth` composes beside them | the authorization server it already runs for its MCP, with a **verified-email login for non-staff** so a guest resolves to `{kind:'guest', email}`; token revocation |
@@ -436,14 +483,15 @@ team login unchanged.
   `${id}/${version}` (proposal bodies assume a prefix sweep); implementation-defined per adapter, or proposal bodies get
   their own store method. (3) Cost of the per-call authority read: on the kit's Postgres adapter
   it is one indexed query (plus `listForEmail` for OAuth guests), so no cache is proposed; revisit on measurement.
-  (4) Whether the zero-dependency stateless MCP handler satisfies the clients we care about; the PR that ships it runs a
-  conformance pass and records what it found. (5) Any legal or privacy position on an outsider's agent processing a
+  (4) Whether the zero-dependency stateless MCP handler satisfies clients that implement the MCP authorization flow; the PR
+  that ships it runs a conformance pass against a representative set of independent clients and records what it found.
+  No client is a requirement by name. (5) Any legal or privacy position on an outsider's agent processing a
   client page and a person's name in a byline; the copy is the host's.
 
 ## Alternatives considered
 
 - **Keys as the only credential, OAuth later.** The earlier recommendation. Rejected by decision: clients that cannot send
-  a header (hosted chat connectors) need OAuth now, and a second guest auth flow that behaves differently from the regular
+  a custom header need OAuth now, and a second guest auth flow that behaves differently from the regular
   MCP's is exactly what to avoid. The kit adds no authorization server (ADR 0008, `docs/hosting.md`); it reuses the host's
   through `delegatedAuth`. Keys stay as the invite-minted fallback.
 - **Path-embedded keys (`/g/<key>/mcp`).** Considered for header-less clients; dropped once OAuth was in scope, because
@@ -462,9 +510,10 @@ team login unchanged.
   the kit's own endpoint.
 - **Guest edits as a fork** (a copy the guest owns). Cleaner isolation, but it breaks "same id and links" and creates
   orphans nobody is accountable for. A proposal keeps the owner's artifact the single place of truth.
-- **Anonymous read-only agent keys from a bare link.** It would let a link holder's assistant read through MCP. A link
-  already lets them read; the extra surface (a public endpoint reachable by anyone who has seen a link) is not worth a
-  capability they already have through the browser. Revisit if asked for.
+- **Anonymous read-only agent keys from a bare link, as a kit default.** It would let a link holder's assistant read
+  through MCP. A link already lets them read; the extra surface (a public endpoint reachable by anyone who has seen a
+  link) is not worth a capability they already have through the browser. Not a default, but a host may opt in through
+  `GuestAgentAdmission` (above).
 
 ## Implementation notes
 
@@ -474,7 +523,8 @@ Ordered PRs, each independently releasable, default-off. Depends on ADR 0011 PRs
 
 1. **Domain and ports.** `AgentAccess` on `grants[]`, `linkAgent`, `agentMaxRole` (additive, defaults closed) in
    `normaliseAccess`/`readAccess`; `InviteRecord.agent` (additive column); invite API accepts `agent`;
-   `AccessStore.listForEmail`; memory adapter and conformance additions. M.
+   `AccessStore.listForEmail`; `GuestIdentity`, `guest.identified` and the `onGuestIdentity` hook; `GuestAgentAdmission`;
+   memory adapter and conformance additions. M.
 2. **Guest principal, policy and OAuth path.** `GuestPrincipal`, `agentGrantPolicy` (effective-authority function),
    composite staff/guest policy, `specsFor`, guest read and comment tools with forced origin, attestation,
    `author.kind`/`untrustedText`, `artifact_shared_with_me`. Works through `delegatedAuth` with a host principal. Includes
@@ -482,7 +532,7 @@ Ordered PRs, each independently releasable, default-off. Depends on ADR 0011 PRs
    refused elsewhere, and every unlisted tool answers as unknown. L.
 3. **Endpoint ports and both mounts.** `GuestRoute`, `GuestContract`, `GuestToolSet`, `ToolCatalog`;
    `registerGuestTools` (embedded) and `createGuestMcpEndpoint` (isolated, zero-dependency stateless MCP) with the
-   origin guard; docs for both; conformance pass against the target clients (answers unknown 4). M/L.
+   origin guard; docs for both; conformance pass against independent clients of the MCP authorization flow (answers unknown 4). M/L.
 4. **Agent keys.** `AgentKeyStore` port, mint/list/revoke/authenticate use cases, `agentKeyAuth`, `composeAuth`, REST
    routes for owner and holder, `agent_key.*` events. M.
 5. **Postgres and Supabase adapters** for keys (and the grant additions), additive idempotent schema. M.

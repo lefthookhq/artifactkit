@@ -2,6 +2,8 @@
 
 **Status:** proposed · **Date:** 2026-12-15
 
+**Amended:** 2026-12-15 (default visibility is host configuration; no prescribed rollout waiting period)
+
 ## Context
 
 A host that already runs its own artifact MCP tools wants to stop maintaining them and mount `createArtifactTools`
@@ -155,9 +157,13 @@ interface ArtifactStore {
 ```
 
 The owner changes it with `artifact_visibility` (a `manage` tool: `{ id, visibility }`, owner only, audited by an
-`artifact.visibility_changed` event) and it is shown in `view()`. New artifacts are `private` unless the host sets a
-default (`options.defaultVisibility`, default `'private'`). Absent means private, so nothing existing becomes readable by
-an upgrade. A host with existing artifacts sets `team` on them **explicitly**, as part of its own data migration, not by a policy
+`artifact.visibility_changed` event) and it is shown in `view()`. **The default for new artifacts is host configuration, not a kit opinion** (amended): `defaultVisibility: 'private' | 'team'`, a
+`Visibility` value or a function returning one (so an admin-level setting can change without a restart), on the host's
+tool options. The kit's built-in default stays `'private'`, for safety. The default is read **once, when an artifact is
+published**, and stamped on the artifact; changing it later never alters an artifact that already exists. The owner can
+change any single artifact afterwards with `artifact_visibility`. A host that sets `'team'` on a store that does not keep
+visibility (`keepsVisibility` false) fails at construction, not on the first publish. Absent means private, so nothing
+existing becomes readable by an upgrade. A host with existing artifacts sets `team` on them **explicitly**, as part of its own data migration, not by a policy
 default. `isTeamMember` is the host's function, and receives the artifact so it can apply its own team boundary (for example: any principal its auth layer admitted; `Principal.org` may
 refine it for multi-org hosts).
 
@@ -326,7 +332,7 @@ token (`getWithToken`, `expectToken`, a `conditionalToken` capability). **Decisi
 `expectVersion`; in the Postgres adapter it is one conditional `UPDATE` (`docs/integrate-existing-mcp-server.md`), and an
 adapter built per invocation can already carry a token privately through `putWithBodies`. Hosts that need a guarantee
 use the Postgres adapter. Moving existing data onto it (schema, an idempotent import that copies ids and share tokens
-verbatim and sets `visibility` and `ownerOrg` explicitly, a read-through period, then retiring the old store) is host
+verbatim and sets `visibility` and `ownerOrg` explicitly, then reads through to the new store and retires the old one when the host chooses) is host
 work; the kit supplies the schema and keeps 22-char ids and existing share links valid (`artifact.ts:25`). A host whose
 database already has tables named like the kit's (`artifact_meta`, `comment`, ...) with other columns installs the adapter
 in a schema of its own, `createPostgresAdapter(pool, { schema })`, which qualifies every table and function
@@ -386,5 +392,6 @@ are rough diff sizes (S under 150 lines, M under 500, L over).
    policy returns the same code as before.
 7. ~~Store concurrency token~~ **Dropped** (section 9).
 8. **Host adoption.** A host builds the config above, runs a contract test that records its current `tools/list` and a
-   golden result per tool, shadow-runs both surfaces, flips read tools then write tools, and deletes its own tools.
+   golden result per tool, and compares both surfaces. How it stages the switch, how long it keeps its own tools
+   alongside the kit's, and when it deletes them are the host's policy; the kit prescribes no waiting period.
    Store migration, if any, is the host's (section 9).
