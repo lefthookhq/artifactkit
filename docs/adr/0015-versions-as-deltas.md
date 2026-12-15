@@ -270,7 +270,18 @@ Existing data is `full` with no `sha256`, and stays valid forever. There is no f
   whose base is being dropped. Therefore: **before any body below K is deleted, K is re-keyframed** (read verified,
   `put` full, commit metadata to `encoding: 'full'`, delete `${id}/${K}.d1`), and retention fails closed if that does not
   verify. Later versions need nothing. Dropping from the middle is not offered.
-- **Metadata of dropped versions** follows whatever retention rule the host has; this ADR does not define one.
+- **The retention boundary is published, not implied.** Re-keyframing K and then deleting the prefix is not enough if
+  compaction can run in between: it could convert K back to a delta against the still-present K-1, and the prefix delete
+  would then remove a required base. So `ArtifactMeta` carries `retainFrom` (the oldest version that is kept; absent
+  means 1). Retention commits **in one guarded write**: K re-keyframed (`encoding: 'full'`, new generation key), `retainFrom = K`,
+  `layoutRev` bumped, and the summaries below K marked pruned (reading one answers `not_found_version`, as a version that
+  never existed does). Only after that commit does it delete the bodies below K, one idempotent `remove` at a time, so
+  an interrupted prune resumes from the boundary. **The planner and every commit-time check treat `retainFrom` as a
+  floor**: no version is ever encoded as a delta whose base is below it, and a compaction whose plan predates the
+  boundary fails the layout guard and re-plans. Cleanup of a retention pass deletes only keys below the published
+  boundary, so no later compaction can need them. A test interleaves retention with compaction at every step and asserts
+  every retained version reads and no body below the boundary is referenced. What a host does with the metadata of pruned
+  versions beyond marking them (keeping the summary for history views, dropping it) is its own retention rule.
 
 ### 8. Deduplicating shared content across artifacts: rejected
 
