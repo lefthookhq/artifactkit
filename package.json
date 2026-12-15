@@ -121,6 +121,10 @@
       "types": "./dist/adapters/webhook/svix.d.ts",
       "default": "./dist/adapters/webhook/svix.js"
     },
+    "./browser/viewer": {
+      "types": "./dist/browser/viewer.d.ts",
+      "default": "./dist/browser/viewer.js"
+    },
     "./browser/comments": {
       "types": "./dist/browser/comments.d.ts",
       "default": "./dist/browser/comments.js"
