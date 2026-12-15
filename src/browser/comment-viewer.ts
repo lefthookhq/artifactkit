@@ -394,7 +394,7 @@ export function mountCommentViewer(options: CommentViewerOptions) {
     marker.setAttribute('aria-label', kind === 'block' ? `${count} comment ${noun} on ${title}` : `${count} ${kind === 'page' ? 'page comment' : 'comment'} ${noun}${kind === 'orphan' ? ', not on this version' : ''}`);
     const card = element('section', '', 'wcard'); card.id = cardId; card.hidden = true; card.tabIndex = -1; card.setAttribute('part', 'widget');
     card.setAttribute('aria-label', kind === 'block' ? `Comments on ${title}` : title);
-    const head = element('div', '', 'wcard-head'); head.append(element('h3', title));
+    const head = element('div', '', 'wcard-head'); const heading = element('h3', title); heading.title = title; head.append(heading);
     const closeCard = button('', () => dismissWidget(), 'icon'); closeCard.setAttribute('aria-label', 'Close comments'); closeCard.append(icon('M6 6l12 12M18 6 6 18'));
     head.append(closeCard); card.append(head);
     const body = element('div', '', 'wcard-body'); body.setAttribute('part', 'widget-body');

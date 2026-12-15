@@ -584,3 +584,12 @@ test('a card placed below its block stays reachable by hover: an invisible bridg
   assert.equal(card.dataset.placement, 'side'); assert.equal(bridge.hidden, true, 'no bridge when the card touches the marker');
   v.ui.destroy(); v.dom.window.close();
 });
+
+test('markers stack above hover bridges, and a long title is clamped so the header cannot crowd out the footer', async () => {
+  const z = (selector: string) => Number(new RegExp(`${selector.replace('.', '\\.')}\\{[^}]*z-index:(\\d+)`).exec(COMMENT_VIEWER_CSS)?.[1]);
+  assert.ok(z('.marker') > z('.wbridge'), 'a bridge never intercepts another widget\'s marker'); assert.ok(z('.wcard') > z('.marker'), 'cards still cover markers');
+  assert.match(COMMENT_VIEWER_CSS, /\.wcard-head h3\{[^}]*-webkit-line-clamp:2[^}]*overflow:hidden/);
+  const long = 'x'.repeat(160), v = await widgetViewer([thread(ids.a, 'one', { text: long })]);
+  const h3 = v.shadow.querySelector<HTMLElement>('.wcard h3')!; assert.equal(h3.title, h3.textContent, 'the full title stays available on hover');
+  v.ui.destroy(); v.dom.window.close();
+});
