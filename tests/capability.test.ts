@@ -10,7 +10,7 @@ import { assertGrant, levelFor, type Grant } from '../src/domain/grant/grant.ts'
 import { CONTRACT, mergeDeclaration, validateCapabilities, assertServed, listCapabilities, EMPTY_DECLARATION } from '../src/domain/capability/registry.ts';
 import { NEVER_PUBLIC, privateCapabilities } from '../src/domain/capability/visibility.ts';
 import { publishArtifact, updateArtifact, getArtifact } from '../src/application/artifacts.ts';
-import { fsHarness, kvHarness, memoryHarness, pgliteHarness, supabaseHarness, PAGE } from './helpers.ts';
+import { TEST_SCHEMA, fsHarness, kvHarness, memoryHarness, pgliteHarness, supabaseHarness, PAGE } from './helpers.ts';
 
 const grant = (subject: Grant['subject'], level: Grant['level']): Grant => ({
   artifactId: 'art_x',
@@ -41,21 +41,21 @@ describe('levelFor', () => {
   const bob = { id: 'bob', guest: true };
 
   it('the owner is owner; with no grants nobody else has access (today\'s single-owner deployment)', () => {
-    assert.equal(levelFor({ owner: 'sean', principal: { id: 'sean', guest: false }, viaLink: false, grants: [] }), 'owner');
-    assert.equal(levelFor({ owner: 'sean', principal: alice, viaLink: false, grants: [] }), null);
-    assert.equal(levelFor({ owner: 'sean', principal: null, viaLink: false, grants: [] }), null);
+    assert.equal(levelFor({ owner: 'alex', principal: { id: 'alex', guest: false }, viaLink: false, grants: [] }), 'owner');
+    assert.equal(levelFor({ owner: 'alex', principal: alice, viaLink: false, grants: [] }), null);
+    assert.equal(levelFor({ owner: 'alex', principal: null, viaLink: false, grants: [] }), null);
   });
 
   it('a link alone gives view; an anonymous visitor never rises above it even if the link was raised', () => {
-    assert.equal(levelFor({ owner: 'sean', principal: null, viaLink: true, grants: [] }), 'view');
+    assert.equal(levelFor({ owner: 'alex', principal: null, viaLink: true, grants: [] }), 'view');
     const raised = [grant({ kind: 'link' }, 'interact')];
-    assert.equal(levelFor({ owner: 'sean', principal: null, viaLink: true, grants: raised }), 'view');
-    assert.equal(levelFor({ owner: 'sean', principal: bob, viaLink: true, grants: raised }), 'interact');
+    assert.equal(levelFor({ owner: 'alex', principal: null, viaLink: true, grants: raised }), 'view');
+    assert.equal(levelFor({ owner: 'alex', principal: bob, viaLink: true, grants: raised }), 'interact');
   });
 
   it('takes the highest of principal and email grants, and matches email case-insensitively', () => {
     const grants = [grant({ kind: 'principal', id: 'alice' }, 'interact'), grant({ kind: 'email', email: 'alice@example.com' }, 'admin')];
-    assert.equal(levelFor({ owner: 'sean', principal: alice, viaLink: false, grants }), 'admin');
+    assert.equal(levelFor({ owner: 'alex', principal: alice, viaLink: false, grants }), 'admin');
   });
 
   it('refuses a grant of owner', () => {
@@ -115,13 +115,14 @@ for (const [name, make] of [
   ['memory', memoryHarness],
   ['fs', fsHarness],
   ['cloudflare-kv', kvHarness],
-  ['postgres (pglite)', pgliteHarness],
+  ['postgres (pglite)', () => pgliteHarness()],
+  ['postgres (pglite, own schema)', () => pgliteHarness(TEST_SCHEMA)],
   ['supabase', supabaseHarness],
 ] as const) {
   describe(`[${name}] capabilities through publish and update`, () => {
     it('stores the declaration and pins the contract', async () => {
       const { deps } = await make();
-      const { meta } = await publishArtifact(deps, { title: 'Q', html: PAGE, owner: 'sean', capabilities: { self: {}, db: { rules: [{ path: '', write: 'admin' }] } } });
+      const { meta } = await publishArtifact(deps, { title: 'Q', html: PAGE, owner: 'alex', capabilities: { self: {}, db: { rules: [{ path: '', write: 'admin' }] } } });
       const read = (await getArtifact(deps, meta.id)).meta;
       assert.deepEqual(Object.keys(read.capabilities ?? {}).sort(), ['artifact', 'db']);
       assert.equal(read.contract, CONTRACT);
@@ -129,7 +130,7 @@ for (const [name, make] of [
 
     it('a page that declares nothing keeps the exact metadata shape it always had', async () => {
       const { deps } = await make();
-      const { meta } = await publishArtifact(deps, { title: 'Plain', html: PAGE, owner: 'sean' });
+      const { meta } = await publishArtifact(deps, { title: 'Plain', html: PAGE, owner: 'alex' });
       const read = (await getArtifact(deps, meta.id)).meta;
       assert.equal('capabilities' in read, false);
       assert.equal('contract' in read, false);
@@ -137,18 +138,18 @@ for (const [name, make] of [
 
     it('update: omit keeps, {} clears, non-empty replaces', async () => {
       const { deps } = await make();
-      const { meta } = await publishArtifact(deps, { title: 'Q', html: PAGE, owner: 'sean', capabilities: { db: {}, user: {} } });
-      const kept = await updateArtifact(deps, { id: meta.id, by: 'sean', expectedVersion: 1, title: 'Q2' });
+      const { meta } = await publishArtifact(deps, { title: 'Q', html: PAGE, owner: 'alex', capabilities: { db: {}, user: {} } });
+      const kept = await updateArtifact(deps, { id: meta.id, by: 'alex', expectedVersion: 1, title: 'Q2' });
       assert.deepEqual(Object.keys(kept.capabilities ?? {}).sort(), ['db', 'user']);
-      const replaced = await updateArtifact(deps, { id: meta.id, by: 'sean', expectedVersion: 2, capabilities: { user: {} } });
+      const replaced = await updateArtifact(deps, { id: meta.id, by: 'alex', expectedVersion: 2, capabilities: { user: {} } });
       assert.deepEqual(Object.keys(replaced.capabilities ?? {}), ['user']);
-      const cleared = await updateArtifact(deps, { id: meta.id, by: 'sean', expectedVersion: 3, capabilities: {} });
+      const cleared = await updateArtifact(deps, { id: meta.id, by: 'alex', expectedVersion: 3, capabilities: {} });
       assert.deepEqual(cleared.capabilities, {});
     });
 
     it('refuses an unknown capability without creating anything', async () => {
       const { deps } = await make();
-      await assert.rejects(publishArtifact(deps, { title: 'Q', html: PAGE, owner: 'sean', capabilities: { dbb: {} } }), /Unknown capability/);
+      await assert.rejects(publishArtifact(deps, { title: 'Q', html: PAGE, owner: 'alex', capabilities: { dbb: {} } }), /Unknown capability/);
     });
   });
 }
@@ -159,11 +160,11 @@ describe('a store that cannot keep the declaration says so', () => {
     const { deps } = await memoryHarness();
     const forgetful = { ...deps, store: { ...deps.store, capabilities: { ...deps.store.capabilities, keepsRuntimeDeclaration: false } } };
     await assert.rejects(
-      publishArtifact(forgetful, { title: 'Q', html: PAGE, owner: 'sean', capabilities: { db: {} } }),
+      publishArtifact(forgetful, { title: 'Q', html: PAGE, owner: 'alex', capabilities: { db: {} } }),
       (error: { code?: string; message?: string }) => error.code === 'unsupported' && /does not keep runtime capabilities/.test(error.message ?? ''),
     );
     // And a plain page is untouched.
-    const { meta } = await publishArtifact(forgetful, { title: 'Plain', html: PAGE, owner: 'sean' });
+    const { meta } = await publishArtifact(forgetful, { title: 'Plain', html: PAGE, owner: 'alex' });
     assert.equal(meta.version, 1);
   });
 });

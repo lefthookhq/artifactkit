@@ -20,9 +20,9 @@ const ok = (status: number, body: unknown) =>
 
 const input = {
   transaction: 'trg_share',
-  to: 'jay@clockworkrecruiting.com',
-  data: { artifactTitle: 'Clockwork — proposal' },
-  idempotencyKey: 'artifact-shared:abc:jay@clockworkrecruiting.com:viewer:initial',
+  to: 'jay@example.com',
+  data: { artifactTitle: 'Acme — proposal' },
+  idempotencyKey: 'artifact-shared:abc:jay@example.com:viewer:initial',
 };
 
 test('brew adapter posts the payload as the trigger contract expects', async () => {
@@ -48,7 +48,7 @@ test('brew adapter posts the payload as the trigger contract expects', async () 
   assert.equal(headers['X-Brand-Id'], 'brand_1');
   assert.equal(headers['Idempotency-Key'], input.idempotencyKey);
   assert.deepEqual(JSON.parse(String(call.init.body)), {
-    payload: { artifactTitle: 'Clockwork — proposal', email: 'jay@clockworkrecruiting.com' },
+    payload: { artifactTitle: 'Acme — proposal', email: 'jay@example.com' },
   });
   assert.deepEqual(result, { status: 'sent', runId: 'run_1' });
 });
@@ -104,7 +104,7 @@ test('the caller brand wins over the configured one', async () => {
 test('the http adapter speaks the host contract and honours a host-side skip', async () => {
   const bodies: unknown[] = [];
   const sender = createHttpMessageSender({
-    url: 'https://admin.lefthook.com/api/notify',
+    url: 'https://host.example.com/api/notify',
     token: 'svc',
     fetch: (async (_url: string, init: RequestInit) => {
       bodies.push(JSON.parse(String(init.body)));
@@ -112,7 +112,7 @@ test('the http adapter speaks the host contract and honours a host-side skip', a
     }) as unknown as typeof fetch,
   });
 
-  assert.deepEqual(await sender.send({ ...input, replyTo: 'hello@lefthook.com' }), {
+  assert.deepEqual(await sender.send({ ...input, replyTo: 'hello@example.com' }), {
     status: 'skipped',
     reason: 'suppressed',
   });
@@ -120,10 +120,10 @@ test('the http adapter speaks the host contract and honours a host-side skip', a
   assert.ok(body, 'expected one request body');
   assert.deepEqual(body, {
     transaction: 'trg_share',
-    to: 'jay@clockworkrecruiting.com',
-    data: { artifactTitle: 'Clockwork — proposal' },
+    to: 'jay@example.com',
+    data: { artifactTitle: 'Acme — proposal' },
     idempotencyKey: input.idempotencyKey,
-    replyTo: 'hello@lefthook.com',
+    replyTo: 'hello@example.com',
   });
 });
 

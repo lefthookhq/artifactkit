@@ -72,7 +72,7 @@ export function delegatedAuth(fallbackOwner = 'anonymous'): AuthPolicy {
   };
 }
 
-/** Parses `ARTIFACTKIT_TOKENS="tok_a=sean,tok_b=priya"`. */
+/** Parses `ARTIFACTKIT_TOKENS="tok_a=alex,tok_b=priya"`. */
 export function tokensFromEnv(value: string | undefined): Record<string, string> {
   const out: Record<string, string> = {};
   for (const pair of (value ?? '').split(',')) {

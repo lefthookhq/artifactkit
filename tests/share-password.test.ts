@@ -26,8 +26,8 @@ const NOW = 1_900_000_000;
 
 async function visitor(options: { nowSeconds?: () => number } = {}) {
   const harness = await memoryHarness();
-  const { meta } = await publishArtifact(harness.deps, { title: 'Clockwork proposal', html: PAGE, owner: 'sean' });
-  const { token } = await shareArtifact(harness.deps, { id: meta.id, by: 'sean', password: PASSWORD });
+  const { meta } = await publishArtifact(harness.deps, { title: 'Acme proposal', html: PAGE, owner: 'alex' });
+  const { token } = await shareArtifact(harness.deps, { id: meta.id, by: 'alex', password: PASSWORD });
 
   const handler = createArtifactHandler({
     deps: harness.deps,
@@ -86,39 +86,39 @@ test('the passphrase rule is 4-128 characters and says why it refused', () => {
 
 test('sharing with a passphrase stores a hash, never the passphrase, and clearing it is explicit', async () => {
   const harness = await memoryHarness();
-  const { meta } = await publishArtifact(harness.deps, { title: 'T', html: PAGE, owner: 'sean' });
+  const { meta } = await publishArtifact(harness.deps, { title: 'T', html: PAGE, owner: 'alex' });
 
-  const shared = await shareArtifact(harness.deps, { id: meta.id, by: 'sean', password: PASSWORD });
+  const shared = await shareArtifact(harness.deps, { id: meta.id, by: 'alex', password: PASSWORD });
   assert.equal(shared.passwordProtected, true);
   const stored = (await harness.deps.store.get(meta.id))?.sharePasswordHash ?? '';
   assert.ok(stored.startsWith('pbkdf2-sha256$'));
   assert.ok(!stored.includes(PASSWORD), 'the passphrase itself must never be stored');
 
   // Sharing again without a password leaves it alone; the same link comes back.
-  const again = await shareArtifact(harness.deps, { id: meta.id, by: 'sean' });
+  const again = await shareArtifact(harness.deps, { id: meta.id, by: 'alex' });
   assert.equal(again.token, shared.token);
   assert.equal(again.passwordProtected, true);
 
   // Rotating carries it: rotating kills a leaked link, it does not unlock the artifact.
-  const rotated = await shareArtifact(harness.deps, { id: meta.id, by: 'sean', rotate: true });
+  const rotated = await shareArtifact(harness.deps, { id: meta.id, by: 'alex', rotate: true });
   assert.notEqual(rotated.token, shared.token);
   assert.equal(rotated.passwordProtected, true);
 
-  const cleared = await shareArtifact(harness.deps, { id: meta.id, by: 'sean', password: '' });
+  const cleared = await shareArtifact(harness.deps, { id: meta.id, by: 'alex', password: '' });
   assert.equal(cleared.passwordProtected, false);
 
   // Unsharing drops it too, so a later re-share is a bare link again.
-  await shareArtifact(harness.deps, { id: meta.id, by: 'sean', password: PASSWORD });
-  await unshareArtifact(harness.deps, { id: meta.id, by: 'sean' });
-  const reshared = await shareArtifact(harness.deps, { id: meta.id, by: 'sean' });
+  await shareArtifact(harness.deps, { id: meta.id, by: 'alex', password: PASSWORD });
+  await unshareArtifact(harness.deps, { id: meta.id, by: 'alex' });
+  const reshared = await shareArtifact(harness.deps, { id: meta.id, by: 'alex' });
   assert.equal(reshared.passwordProtected, false);
 });
 
 test('a refused passphrase never mints a token', async () => {
   const harness = await memoryHarness();
-  const { meta } = await publishArtifact(harness.deps, { title: 'T', html: PAGE, owner: 'sean' });
+  const { meta } = await publishArtifact(harness.deps, { title: 'T', html: PAGE, owner: 'alex' });
   await assert.rejects(
-    () => shareArtifact(harness.deps, { id: meta.id, by: 'sean', password: 'abc' }),
+    () => shareArtifact(harness.deps, { id: meta.id, by: 'alex', password: 'abc' }),
     /at least 4/,
   );
   assert.equal((await harness.deps.store.get(meta.id))?.shareToken, null);
@@ -130,7 +130,7 @@ test('the link serves a password page instead of the artifact — no cookie, no 
   assert.equal(res.status, 200);
   const html = await res.text();
   assert.ok(!html.includes('Hello'), 'the artifact body must not be served');
-  assert.match(html, /Clockwork proposal/);
+  assert.match(html, /Acme proposal/);
   assert.match(html, /<form method="post"/);
   assert.match(html, /name="password"/);
   assert.match(res.headers.get('Content-Security-Policy') ?? '', /form-action 'self'/);
@@ -186,14 +186,14 @@ test('a proof expires, and a revoked link 404s before any page is rendered', asy
   assert.equal(expired.status, 200);
   assert.ok(!(await expired.text()).includes('Hello'), 'an expired proof gets the page again');
 
-  await unshareArtifact(deps, { id, by: 'sean' });
+  await unshareArtifact(deps, { id, by: 'alex' });
   assert.equal((await call('GET', `/s/${token}`)).status, 404);
 });
 
 test('a bare share link still refuses POST, and serves the artifact as before', async () => {
   const harness = await memoryHarness();
-  const { meta } = await publishArtifact(harness.deps, { title: 'Plain', html: PAGE, owner: 'sean' });
-  const { token } = await shareArtifact(harness.deps, { id: meta.id, by: 'sean' });
+  const { meta } = await publishArtifact(harness.deps, { title: 'Plain', html: PAGE, owner: 'alex' });
+  const { token } = await shareArtifact(harness.deps, { id: meta.id, by: 'alex' });
   const handler = createArtifactHandler({ deps: harness.deps, artifactsHost: 'artifacts.test', frameAncestors: [] });
   const call = (method: string, path: string, body?: string) =>
     handler(new Request(`https://artifacts.test${path}`, {

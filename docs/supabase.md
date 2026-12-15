@@ -68,6 +68,11 @@ node --input-type=module -e "import('@artifactkitdev/core/adapters/supabase').th
 
 If the RPCs are missing, calls fail with `artifactkit schema is not installed`.
 
+The schema is additive across releases. The release that adds agent-authored comments (ADR 0010) adds a nullable
+`artifactkit.comment.origin jsonb` column and updates `artifactkit_get_thread` and `artifactkit_put_thread`. Re-run
+`SUPABASE_SCHEMA_SQL` before turning on `agentComments`: an older `artifactkit_put_thread` ignores the field, so an
+origin would be dropped without an error. The runtime schema version is unchanged, since the feature is opt-in.
+
 ## Tests
 
 `tests/supabase.test.ts` and the shared conformance suite run the real SQL in PGlite (Postgres in

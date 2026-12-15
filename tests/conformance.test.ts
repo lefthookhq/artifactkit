@@ -19,26 +19,27 @@ import {
 import { createDbService, type DbActor } from '../src/application/db.ts';
 import { docStoreOverState } from '../src/adapters/docstore/over-state.ts';
 import { inProcessLock } from '../src/adapters/runtime/node.ts';
-import { freshPglite, fsHarness, kvHarness, memoryHarness, PAGE, pgliteHarness, postgresHarness, freshSupabaseDb, supabaseHarness, type Harness } from './helpers.ts';
+import { TEST_SCHEMA, freshPglite, fsHarness, kvHarness, memoryHarness, PAGE, pgliteHarness, postgresHarness, freshSupabaseDb, supabaseHarness, type Harness } from './helpers.ts';
 
 const adapters: [string, () => Promise<Harness>][] = [
   ['memory', memoryHarness],
   ['fs', fsHarness],
   ['cloudflare-kv', kvHarness],
   ['supabase', supabaseHarness],
-  ['postgres (pglite)', pgliteHarness],
+  ['postgres (pglite)', () => pgliteHarness()],
+  ['postgres (pglite, own schema)', () => pgliteHarness(TEST_SCHEMA)],
   ...(process.env.ARTIFACTKIT_PG_URL ? ([['postgres', postgresHarness]] as [string, () => Promise<Harness>][]) : []),
 ];
 
 for (const [name, make] of adapters) {
   test(`[${name}] publish, read back, and version`, async () => {
     const { deps, events } = await make();
-    const { meta } = await publishArtifact(deps, { title: 'Roadmap', html: PAGE, owner: 'sean', description: 'Q1' });
+    const { meta } = await publishArtifact(deps, { title: 'Roadmap', html: PAGE, owner: 'alex', description: 'Q1' });
     assert.equal(meta.version, 1);
 
     const updated = await updateArtifact(deps, {
       id: meta.id,
-      by: 'sean',
+      by: 'alex',
       expectedVersion: 1,
       edits: [{ oldStr: '<h1>Hello</h1>', newStr: '<h1>Hello, world</h1>' }],
     });
@@ -54,11 +55,11 @@ for (const [name, make] of adapters) {
 
   test(`[${name}] a stale expectedVersion is a conflict and changes nothing`, async () => {
     const { deps } = await make();
-    const { meta } = await publishArtifact(deps, { title: 'T', html: PAGE, owner: 'sean' });
-    await updateArtifact(deps, { id: meta.id, by: 'sean', expectedVersion: 1, html: PAGE.replace('Hello', 'One') });
+    const { meta } = await publishArtifact(deps, { title: 'T', html: PAGE, owner: 'alex' });
+    await updateArtifact(deps, { id: meta.id, by: 'alex', expectedVersion: 1, html: PAGE.replace('Hello', 'One') });
 
     await assert.rejects(
-      () => updateArtifact(deps, { id: meta.id, by: 'sean', expectedVersion: 1, html: PAGE.replace('Hello', 'Two') }),
+      () => updateArtifact(deps, { id: meta.id, by: 'alex', expectedVersion: 1, html: PAGE.replace('Hello', 'Two') }),
       (error: any) => error.code === 'conflict' && error.detail.currentVersion === 2,
     );
     assert.match((await getArtifact(deps, meta.id)).html, /One/);
@@ -66,7 +67,7 @@ for (const [name, make] of adapters) {
 
   test(`[${name}] only the owner writes`, async () => {
     const { deps } = await make();
-    const { meta } = await publishArtifact(deps, { title: 'T', html: PAGE, owner: 'sean' });
+    const { meta } = await publishArtifact(deps, { title: 'T', html: PAGE, owner: 'alex' });
     await assert.rejects(
       () => updateArtifact(deps, { id: meta.id, by: 'intruder', expectedVersion: 1, html: PAGE }),
       (error: any) => error.code === 'forbidden',
@@ -79,10 +80,10 @@ for (const [name, make] of adapters) {
 
   test(`[${name}] share, rotate, serve, unshare`, async () => {
     const { deps } = await make();
-    const { meta } = await publishArtifact(deps, { title: 'T', html: PAGE, owner: 'sean' });
+    const { meta } = await publishArtifact(deps, { title: 'T', html: PAGE, owner: 'alex' });
 
-    const first = await shareArtifact(deps, { id: meta.id, by: 'sean' });
-    const again = await shareArtifact(deps, { id: meta.id, by: 'sean' });
+    const first = await shareArtifact(deps, { id: meta.id, by: 'alex' });
+    const again = await shareArtifact(deps, { id: meta.id, by: 'alex' });
     assert.equal(first.token, again.token, 'sharing twice keeps the same link');
 
     const served = await serveArtifact(deps, { kind: 'share', token: first.token }, {
@@ -93,21 +94,21 @@ for (const [name, make] of adapters) {
     assert.equal(served.html, PAGE);
     assert.match(served.csp, /connect-src 'none'/);
 
-    const rotated = await shareArtifact(deps, { id: meta.id, by: 'sean', rotate: true });
+    const rotated = await shareArtifact(deps, { id: meta.id, by: 'alex', rotate: true });
     assert.notEqual(rotated.token, first.token);
     await assert.rejects(
       () => serveArtifact(deps, { kind: 'share', token: first.token }, { frameAncestors: [], nowSeconds: 0, viewTokenTtl: 0 }),
       (error: any) => error.code === 'not_found',
     );
 
-    const unshared = await unshareArtifact(deps, { id: meta.id, by: 'sean' });
+    const unshared = await unshareArtifact(deps, { id: meta.id, by: 'alex' });
     assert.equal(unshared.shareToken, null);
     assert.equal((await getArtifact(deps, meta.id)).meta.shareToken, null, 'unshare persists cleared metadata');
     await assert.rejects(
       () => serveArtifact(deps, { kind: 'share', token: rotated.token }, { frameAncestors: [], nowSeconds: 0, viewTokenTtl: 0 }),
       (error: any) => error.code === 'not_found',
     );
-    const reshared = await shareArtifact(deps, { id: meta.id, by: 'sean' });
+    const reshared = await shareArtifact(deps, { id: meta.id, by: 'alex' });
     assert.notEqual(reshared.token, rotated.token, 'ordinary re-share must mint a fresh token');
     assert.equal(await deps.store.resolveShare(reshared.token), meta.id);
     const servedAgain = await serveArtifact(deps, { kind: 'share', token: reshared.token }, {
@@ -118,42 +119,42 @@ for (const [name, make] of adapters) {
 
   test(`[${name}] a share passphrase is stored as a hash, read back, and dies with the link`, async () => {
     const { deps } = await make();
-    const { meta } = await publishArtifact(deps, { title: 'T', html: PAGE, owner: 'sean' });
+    const { meta } = await publishArtifact(deps, { title: 'T', html: PAGE, owner: 'alex' });
 
-    const shared = await shareArtifact(deps, { id: meta.id, by: 'sean', password: 'correct horse battery' });
+    const shared = await shareArtifact(deps, { id: meta.id, by: 'alex', password: 'correct horse battery' });
     assert.equal(shared.passwordProtected, true);
     const stored = (await getArtifact(deps, meta.id)).meta.sharePasswordHash ?? '';
     assert.ok(stored.startsWith('pbkdf2-sha256$'), `adapter must keep the hash, got ${JSON.stringify(stored)}`);
     assert.ok(!stored.includes('correct horse battery'));
 
     // A rotation keeps it; only an explicit clear removes it.
-    const rotated = await shareArtifact(deps, { id: meta.id, by: 'sean', rotate: true });
+    const rotated = await shareArtifact(deps, { id: meta.id, by: 'alex', rotate: true });
     assert.equal(rotated.passwordProtected, true);
     assert.equal((await getArtifact(deps, meta.id)).meta.sharePasswordHash, stored, 'rotate keeps the passphrase');
 
-    const cleared = await shareArtifact(deps, { id: meta.id, by: 'sean', password: '' });
+    const cleared = await shareArtifact(deps, { id: meta.id, by: 'alex', password: '' });
     assert.equal(cleared.passwordProtected, false);
     assert.equal((await getArtifact(deps, meta.id)).meta.sharePasswordHash, undefined, 'clearing removes the column value');
 
     // Unshare drops it, so a later re-share is a bare link.
-    await shareArtifact(deps, { id: meta.id, by: 'sean', password: 'correct horse battery' });
-    await unshareArtifact(deps, { id: meta.id, by: 'sean' });
+    await shareArtifact(deps, { id: meta.id, by: 'alex', password: 'correct horse battery' });
+    await unshareArtifact(deps, { id: meta.id, by: 'alex' });
     assert.equal((await getArtifact(deps, meta.id)).meta.sharePasswordHash, undefined);
-    const reshared = await shareArtifact(deps, { id: meta.id, by: 'sean' });
+    const reshared = await shareArtifact(deps, { id: meta.id, by: 'alex' });
     assert.equal(reshared.passwordProtected, false);
   });
 
   test(`[${name}] list is per owner, newest first; delete removes bodies too`, async () => {
     const { deps } = await make();
-    const a = await publishArtifact(deps, { title: 'A', html: PAGE, owner: 'sean' });
+    const a = await publishArtifact(deps, { title: 'A', html: PAGE, owner: 'alex' });
     await publishArtifact(deps, { title: 'B', html: PAGE, owner: 'someone-else' });
-    const b = await publishArtifact(deps, { title: 'C', html: PAGE, owner: 'sean' });
+    const b = await publishArtifact(deps, { title: 'C', html: PAGE, owner: 'alex' });
 
-    const listed = await listArtifacts(deps, 'sean');
+    const listed = await listArtifacts(deps, 'alex');
     assert.equal(listed.length, 2);
     assert.ok(listed.some((m) => m.id === b.meta.id));
 
-    const deleted = await deleteArtifact(deps, { id: a.meta.id, by: 'sean' });
+    const deleted = await deleteArtifact(deps, { id: a.meta.id, by: 'alex' });
     assert.ok(deleted.bodiesDeleted >= 1);
     await assert.rejects(() => getArtifact(deps, a.meta.id), (error: any) => error.code === 'not_found');
   });
@@ -166,11 +167,11 @@ for (const [name, make] of adapters) {
    */
   test(`[${name}] concurrent updates honour the declared guarantee`, async () => {
     const { deps } = await make();
-    const { meta } = await publishArtifact(deps, { title: 'T', html: PAGE, owner: 'sean' });
+    const { meta } = await publishArtifact(deps, { title: 'T', html: PAGE, owner: 'alex' });
 
     const attempts = await Promise.allSettled(
       Array.from({ length: 8 }, (_, i) =>
-        updateArtifact(deps, { id: meta.id, by: 'sean', expectedVersion: 1, html: PAGE.replace('Hello', `Writer ${i}`) }),
+        updateArtifact(deps, { id: meta.id, by: 'alex', expectedVersion: 1, html: PAGE.replace('Hello', `Writer ${i}`) }),
       ),
     );
     const ok = attempts.filter((r) => r.status === 'fulfilled');
@@ -229,6 +230,7 @@ const runtimeAdapters: [string, () => Promise<{ grants: GrantStore; docs: DocSto
   ['memory', async () => createMemoryAdapter()],
   ['fs', async () => createFsAdapter(await mkdtemp(join(tmpdir(), 'artifactkit-rt-')))],
   ['postgres (pglite)', async () => createPostgresAdapter((await freshPglite()).pool)],
+  ['postgres (pglite, own schema)', async () => createPostgresAdapter((await freshPglite(TEST_SCHEMA)).pool, { schema: TEST_SCHEMA })],
   ['supabase (pglite)', async () => {
     return createSupabaseAdapter((await freshSupabaseDb()).client);
   }],

@@ -28,6 +28,8 @@ export interface IssuedVerificationCode {
 }
 
 export interface VerificationCodeStore {
+  /** Optional removal sweep: drop every outstanding code of one artifact and return how many went. Idempotent. */
+  removeArtifact?(artifactId: string): Promise<number>;
   /**
    * Mint a code for `(artifactId, email)`, replacing any live one. Implementations pick the alphabet
    * and length; six digits is the floor this port expects.

@@ -113,6 +113,12 @@ export interface CommentStore extends MutationStore {
   listThreads(artifactId: string): Promise<ThreadState[]>;
   getThread(id: ThreadId): Promise<ThreadState | null>;
   putThread(state: ThreadState, options?: MutationOptions): Promise<void>;
+  /**
+   * Optional removal sweep: delete every thread and comment of one artifact and return how many
+   * threads went. Idempotent; a second call returns 0. Absent means the store removes comments with
+   * the artifact by some other means (a foreign key), or not at all.
+   */
+  removeArtifact?(artifactId: ArtifactId): Promise<number>;
 }
 
 export interface EventSink {
@@ -183,6 +189,8 @@ export interface LeadStoreCapabilities {
  */
 export interface LeadStore {
   readonly capabilities: LeadStoreCapabilities;
+  /** Optional removal sweep: delete every lead of one artifact and return how many went. Idempotent. */
+  removeArtifact?(artifactId: ArtifactId): Promise<number>;
   /** True when the lead was stored, false when this address was already on this artifact's list. */
   record(lead: Lead): Promise<boolean>;
   list(artifactId: ArtifactId): Promise<Lead[]>;
@@ -286,10 +294,27 @@ export * from './invite-store.ts';
 export * from './engagement-source.ts';
 export * from './search-index.ts';
 
+/**
+ * The artifact removal sweep (docs/hosting.md, "Deleting an artifact").
+ *
+ * `deleteArtifact` removes the artifact's metadata first, then sweeps everything that belongs to it:
+ * the optional `removeArtifact` on each port that holds per-artifact data, then every hook a host
+ * registered here for data the kit cannot see (its own tables, a search index, a CDN). A hook must be
+ * idempotent: it can run again through `purgeArtifactRemnants` after a partial result. It returns how
+ * many rows or objects it removed, or nothing.
+ */
+export interface ArtifactRemovalHook {
+  /** Shown in the `partial` result when the hook fails, so an operator knows what to retry. */
+  readonly name: string;
+  removeArtifact(artifactId: ArtifactId): Promise<number | void>;
+}
+
 export const NO_EVENTS: EventSink = { publish: async () => {} };
 
 /** Deployment policy is separate from HTML and inaccessible to an artifact's state bridge. */
 export interface AccessStore {
+  /** Optional removal sweep: delete the artifact's access settings. Returns 1 when a row went, else 0. Idempotent. */
+  removeArtifact?(id: ArtifactId): Promise<number>;
   get(id: ArtifactId): Promise<{ settings: import('../domain/access.ts').AccessSettings; rev: number } | null>;
   put(id: ArtifactId, settings: import('../domain/access.ts').AccessSettings, expectRev: number | null): Promise<boolean>;
 }
@@ -303,6 +328,8 @@ export interface ArtifactAnalytics {
   readonly comments: number;
 }
 export interface AnalyticsStore {
+  /** Optional removal sweep: delete the artifact's recorded views and return how many went. Idempotent. */
+  removeArtifact?(artifactId: ArtifactId): Promise<number>;
   recordView(input: { artifactId: ArtifactId; visitId: string; viewerKey: string; version: number; at: string }): Promise<void>;
   /** Batch reads keep artifact libraries from making one query per row. */
   summaries(ids: readonly ArtifactId[]): Promise<Record<string, ArtifactAnalytics>>;

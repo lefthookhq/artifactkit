@@ -9,7 +9,7 @@ The kit's comment store is a port, so a host can swap storage without touching t
 Use it when **one app owns the comments database**, and the process you are wiring has no database
 of its own:
 
-- an internal MCP server that publishes and serves artifacts but keeps no Postgres connection;
+- an existing MCP server that publishes and serves artifacts but keeps no Postgres connection;
 - a CLI or worker that reads threads from the same deployment;
 - a second service that must not be given the database credentials.
 
@@ -49,8 +49,8 @@ document at `/openapi.json`:
 |---|---|---|---|
 | `listThreads(artifactId)` | `GET /api/artifacts/:id/comments` | — | `{ threads: ThreadView[] }`; the adapter unwraps `thread` |
 | `listThreads(artifactId, { anchors })` | `GET /api/artifacts/:id/comments?anchors=[…]` | — | same, with each thread bound against the anchors |
-| open a thread (`putThread` on an unknown id) | `POST /api/artifacts/:id/comments` | `{ body, anchorId, anchorText, version }` | `ThreadState` (201) |
-| reply (`putThread` with new comments) | `POST /api/comments/:threadId/replies` | `{ body }` | `ThreadState` (201) |
+| open a thread (`putThread` on an unknown id) | `POST /api/artifacts/:id/comments` | `{ body, anchorId, anchorText, version, origin? }` | `ThreadState` (201) |
+| reply (`putThread` with new comments) | `POST /api/comments/:threadId/replies` | `{ body, origin? }` | `ThreadState` (201) |
 | resolve / reopen (`putThread` with a new status) | `PATCH /api/comments/:threadId` | `{ status }` | `ThreadState` |
 
 The list route answers `ThreadView` objects (`{ thread, binding }`) because binding depends on the
@@ -88,7 +88,12 @@ never edited.
 - **Ids come from the owning app.** A thread created here gets the app's thread id (not the id the
   caller minted); the adapter remembers the mapping for the lifetime of the instance so a later
   `getThread` on the caller's id resolves. A restart loses that alias.
-- **Authors come from the owning app.** Create and reply bodies carry only `body`; the app records
+- **Origin is optional, and the owning app must accept it.** `origin` (ADR 0010, the declared provenance of an
+  agent-authored comment) is sent only when the comment has one, so an app that predates it sees the bodies it
+  always saw. An app that ignores the field stores the comment without it, and the list route then reads back
+  `origin: null`. The stock routes in `http/api.ts` do not accept it; see
+  [Agent-authored comments](comments.md#agent-authored-comments).
+- **Authors come from the owning app.** Create and reply bodies carry only `body` (and `origin`); the app records
   the authenticated principal. Read threads back from the app rather than trusting the local copy's
   `authorId`/`authorName`.
 - **No deletion.** `CommentStore` has no remove operation, and this adapter has no route for one.

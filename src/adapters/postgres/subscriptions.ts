@@ -8,10 +8,14 @@
 
 import type { DeadLetter, Subscription } from '../../domain/webhook.ts';
 import type { PgLike } from './index.ts';
+import { DEFAULT_NAMES, pgNames, type PgNames, type PgSchemaOption } from './names.ts';
 import type { SubscriptionStore } from '../../ports/index.ts';
 
-export const SUBSCRIPTIONS_SCHEMA_SQL = `
-create table if not exists artifact_subscriptions (
+export const subscriptionsSchemaSql = (names: PgNames = DEFAULT_NAMES): string => {
+  const subs = names.qualify('artifact_subscriptions');
+  const dead = names.qualify('artifact_dead_letters');
+  return `${names.createSchema}
+create table if not exists ${subs} (
   id                    text primary key,
   owner_id              text not null,
   url                   text not null,
@@ -24,9 +28,9 @@ create table if not exists artifact_subscriptions (
   pending               jsonb,
   created_at            timestamptz not null
 );
-create index if not exists artifact_subscriptions_owner on artifact_subscriptions (owner_id);
+create index if not exists artifact_subscriptions_owner on ${subs} (owner_id);
 
-create table if not exists artifact_dead_letters (
+create table if not exists ${dead} (
   subscription_id  text not null,
   seq              bigint not null,
   kind             text not null,
@@ -34,8 +38,11 @@ create table if not exists artifact_dead_letters (
   last_error       text not null,
   at               timestamptz not null
 );
-create index if not exists artifact_dead_letters_subscription on artifact_dead_letters (subscription_id, seq);
+create index if not exists artifact_dead_letters_subscription on ${dead} (subscription_id, seq);
 `;
+};
+
+export const SUBSCRIPTIONS_SCHEMA_SQL = subscriptionsSchemaSql();
 
 type Row = {
   id: string;
@@ -65,11 +72,14 @@ const toSubscription = (row: Row): Subscription => ({
   ...(row.pending === null || row.pending === undefined ? {} : { pending: row.pending as Subscription['pending'] }),
 });
 
-export function createPostgresSubscriptionStore(pool: PgLike): SubscriptionStore {
+export function createPostgresSubscriptionStore(pool: PgLike, options?: PgSchemaOption): SubscriptionStore {
+  const names = pgNames(options);
+  const subs = names.qualify('artifact_subscriptions');
+  const dead = names.qualify('artifact_dead_letters');
   return {
     async put(subscription) {
       await pool.query(
-        `insert into artifact_subscriptions
+        `insert into ${subs}
            (id, owner_id, url, secret, kinds, artifact_ids, active, cursor, consecutive_failures, pending, created_at)
          values ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, $9, $10::jsonb, $11)
          on conflict (id) do update set
@@ -93,24 +103,24 @@ export function createPostgresSubscriptionStore(pool: PgLike): SubscriptionStore
     },
 
     async get(id) {
-      const result = await pool.query('select * from artifact_subscriptions where id = $1', [id]);
+      const result = await pool.query(`select * from ${subs} where id = $1`, [id]);
       const row = result.rows[0] as Row | undefined;
       return row ? toSubscription(row) : null;
     },
 
     async list(ownerId) {
-      const result = await pool.query('select * from artifact_subscriptions where owner_id = $1 order by created_at', [ownerId]);
+      const result = await pool.query(`select * from ${subs} where owner_id = $1 order by created_at`, [ownerId]);
       return (result.rows as unknown as Row[]).map(toSubscription);
     },
 
     async listAll() {
-      const result = await pool.query('select * from artifact_subscriptions where active = true order by created_at');
+      const result = await pool.query(`select * from ${subs} where active = true order by created_at`);
       return (result.rows as unknown as Row[]).map(toSubscription);
     },
 
     async remove(id) {
-      const result = await pool.query('delete from artifact_subscriptions where id = $1', [id]);
-      await pool.query('delete from artifact_dead_letters where subscription_id = $1', [id]);
+      const result = await pool.query(`delete from ${subs} where id = $1`, [id]);
+      await pool.query(`delete from ${dead} where subscription_id = $1`, [id]);
       return (result.rowCount ?? 0) > 0;
     },
 
@@ -126,12 +136,12 @@ export function createPostgresSubscriptionStore(pool: PgLike): SubscriptionStore
       if (patch.active !== undefined) push('active = ?', patch.active);
       if (patch.pending !== undefined) push('pending = ?::jsonb', patch.pending === null ? null : JSON.stringify(patch.pending));
       if (sets.length === 0) return;
-      await pool.query(`update artifact_subscriptions set ${sets.join(', ')} where id = $1`, values);
+      await pool.query(`update ${subs} set ${sets.join(', ')} where id = $1`, values);
     },
 
     async deadLetter(letter) {
       await pool.query(
-        `insert into artifact_dead_letters (subscription_id, seq, kind, attempts, last_error, at)
+        `insert into ${dead} (subscription_id, seq, kind, attempts, last_error, at)
          values ($1, $2, $3, $4, $5, $6)`,
         [letter.subscriptionId, letter.seq, letter.kind, letter.attempts, letter.lastError, letter.at],
       );
@@ -139,7 +149,7 @@ export function createPostgresSubscriptionStore(pool: PgLike): SubscriptionStore
 
     async deadLetters(subscriptionId) {
       const result = await pool.query(
-        'select subscription_id, seq, kind, attempts, last_error, at from artifact_dead_letters where subscription_id = $1 order by at desc',
+        `select subscription_id, seq, kind, attempts, last_error, at from ${dead} where subscription_id = $1 order by at desc`,
         [subscriptionId],
       );
       return (result.rows as unknown as {

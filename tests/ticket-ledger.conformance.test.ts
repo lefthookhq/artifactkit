@@ -11,14 +11,14 @@ import { createMemoryTicketLedger } from '../src/adapters/memory/tickets.ts';
 import { createPostgresAdapter, type PgLike } from '../src/adapters/postgres/index.ts';
 import { createSupabaseAdapter } from '../src/adapters/supabase/index.ts';
 import type { UploadTicketLedger, UploadTicketRecord } from '../src/ports/index.ts';
-import { supabaseDb } from './helpers.ts';
+import { pgliteDb, supabaseDb } from './helpers.ts';
 
 let counter = 0;
 const rec = (over: Partial<UploadTicketRecord> = {}): UploadTicketRecord => ({
   id: `ticket-${Date.now()}-${++counter}`,
   scope: 'new',
   operation: 'publish',
-  owner: 'sean',
+  owner: 'alex',
   expiresAt: Math.floor(Date.now() / 1000) + 300,
   maxBytes: 524288,
   params: { title: 'Queue', normalize: true, capabilities: { db: {} } },
@@ -29,16 +29,8 @@ const now = () => Math.floor(Date.now() / 1000);
 const adapters: [string, () => Promise<UploadTicketLedger>][] = [
   ['memory', async () => createMemoryTicketLedger()],
   ['supabase (PGlite)', async () => createSupabaseAdapter((await supabaseDb()).client).tickets],
-  [
-    'postgres (PGlite)',
-    async () => {
-      const { PGlite } = await import('@electric-sql/pglite');
-      const db = new PGlite();
-      await db.exec(createPostgresAdapter({ query: async () => ({ rows: [] }) }).schema);
-      const pool: PgLike = { query: async (text, values) => { const r = await db.query(text, values as unknown[]); return { rows: r.rows as Record<string, unknown>[], rowCount: r.affectedRows ?? r.rows.length }; } };
-      return createPostgresAdapter(pool).tickets;
-    },
-  ],
+  ['postgres (PGlite)', async () => createPostgresAdapter((await pgliteDb()).pool).tickets],
+  ['postgres (PGlite, own schema)', async () => createPostgresAdapter((await pgliteDb('artifactkit')).pool, { schema: 'artifactkit' }).tickets],
 ];
 
 const url = process.env.ARTIFACTKIT_TEST_DATABASE_URL;
@@ -137,7 +129,7 @@ test('supabase: a project without the migration says which SQL to run', async ()
 
 const FILL = (table: string) =>
   `insert into ${table} (id, scope, operation, owner, expires_at, max_bytes, params)
-   select 'fill-' || g, 'new', 'publish', 'sean', extract(epoch from now())::bigint + 600, 524288, '{}'::jsonb from generate_series(1, 9999) g`;
+   select 'fill-' || g, 'new', 'publish', 'alex', extract(epoch from now())::bigint + 600, 524288, '{}'::jsonb from generate_series(1, 9999) g`;
 
 test('supabase: two racing mints at 9,999 outstanding admit exactly one', async () => {
   const { client, db } = await supabaseDb();

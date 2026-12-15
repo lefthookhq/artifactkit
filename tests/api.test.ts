@@ -6,7 +6,7 @@ import { anonymousAuth, bearerAuth } from '../src/mcp/auth.ts';
 import { memoryInterest, createInterest } from '../src/interest/index.ts';
 import { memoryHarness, PAGE } from './helpers.ts';
 
-async function api(auth = anonymousAuth('sean')) {
+async function api(auth = anonymousAuth('alex')) {
   const harness = await memoryHarness();
   const handler = createApiHandler({ deps: harness.deps, auth, baseUrl: 'https://artifactkit.dev' });
   const call = (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) =>
@@ -45,14 +45,14 @@ test('the REST surface publishes, reads and versions like the MCP tools do', asy
 });
 
 test('list is owner-scoped and share links round-trip', async () => {
-  const auth = bearerAuth({ 'tok-sean': 'sean', 'tok-priya': 'priya' });
+  const auth = bearerAuth({ 'tok-alex': 'alex', 'tok-priya': 'priya' });
   const { call } = await api(auth);
   const created = (await (
-    await call('POST', '/api/artifacts', { title: 'T', html: PAGE }, { authorization: 'Bearer tok-sean' })
+    await call('POST', '/api/artifacts', { title: 'T', html: PAGE }, { authorization: 'Bearer tok-alex' })
   ).json()) as { id: string };
 
   const mine = (await (
-    await call('GET', '/api/artifacts', undefined, { authorization: 'Bearer tok-sean' })
+    await call('GET', '/api/artifacts', undefined, { authorization: 'Bearer tok-alex' })
   ).json()) as { artifacts: unknown[] };
   assert.equal(mine.artifacts.length, 1);
 
@@ -65,27 +65,27 @@ test('list is owner-scoped and share links round-trip', async () => {
   assert.equal(denied.status, 403);
 
   const share = (await (
-    await call('POST', `/api/artifacts/${created.id}/share`, {}, { authorization: 'Bearer tok-sean' })
+    await call('POST', `/api/artifacts/${created.id}/share`, {}, { authorization: 'Bearer tok-alex' })
   ).json()) as { shareUrl: string };
   assert.match(share.shareUrl, /^https:\/\/artifactkit\.dev\/s\/[A-Za-z0-9_-]{43}$/);
 
   // The same field the MCP tool and the CLI send: a passphrase on the link, and "" to remove it.
   const protectedShare = (await (
-    await call('POST', `/api/artifacts/${created.id}/share`, { password: 'clockwork' }, { authorization: 'Bearer tok-sean' })
+    await call('POST', `/api/artifacts/${created.id}/share`, { password: 'correct horse' }, { authorization: 'Bearer tok-alex' })
   ).json()) as { shareUrl: string; passwordProtected: boolean };
   assert.equal(protectedShare.passwordProtected, true);
   assert.equal(protectedShare.shareUrl, share.shareUrl, 'protecting a live link keeps it');
   const cleared = (await (
-    await call('POST', `/api/artifacts/${created.id}/share`, { password: '' }, { authorization: 'Bearer tok-sean' })
+    await call('POST', `/api/artifacts/${created.id}/share`, { password: '' }, { authorization: 'Bearer tok-alex' })
   ).json()) as { passwordProtected: boolean };
   assert.equal(cleared.passwordProtected, false);
 
-  const revoked = await call('DELETE', `/api/artifacts/${created.id}/share`, undefined, { authorization: 'Bearer tok-sean' });
+  const revoked = await call('DELETE', `/api/artifacts/${created.id}/share`, undefined, { authorization: 'Bearer tok-alex' });
   assert.equal(revoked.status, 200);
 });
 
 test('a missing token is a 401 with the fix in the message', async () => {
-  const { call } = await api(bearerAuth({ 'tok-a': 'sean' }));
+  const { call } = await api(bearerAuth({ 'tok-a': 'alex' }));
   const response = await call('GET', '/api/artifacts');
   assert.equal(response.status, 401);
   assert.match(((await response.json()) as { message: string }).message, /bearer/i);
@@ -156,7 +156,7 @@ test('the app routes interest votes without auth and counts them', async () => {
   const store = memoryInterest();
   const app = createApp({
     deps: harness.deps,
-    auth: anonymousAuth('sean'),
+    auth: anonymousAuth('alex'),
     artifactsHost: '',
     frameAncestors: [],
     interest: createInterest(store),
@@ -247,7 +247,7 @@ test('polling the owner and viewer cursors reads metadata without loading versio
   const created = await (await call('POST', '/api/artifacts', { title: 'Cursor cost', html: PAGE })).json() as { id: string };
   const handler = createApiHandler({
     deps: { ...deps, bodies: { ...deps.bodies, get: async () => { throw new Error('Unexpected body read on cursor poll'); } } },
-    auth: anonymousAuth('sean'),
+    auth: anonymousAuth('alex'),
   });
   for (const route of ['events', 'cap/events']) {
     const response = await handler(new Request('https://kit.test/api/artifacts/' + created.id + '/' + route));
@@ -299,7 +299,7 @@ test('comment routes enforce owner isolation and real displayed versions', async
 
 test('publishing contract reports effective page limits and ticket availability behind authentication', async () => {
   const { deps } = await api();
-  const handler = createApiHandler({ deps: { ...deps, limits: { ...((await import('../src/domain/policy/contract.ts')).DEFAULT_LIMITS), maxBytes: 12345 } }, auth: bearerAuth({ tok: 'sean' }) });
+  const handler = createApiHandler({ deps: { ...deps, limits: { ...((await import('../src/domain/policy/contract.ts')).DEFAULT_LIMITS), maxBytes: 12345 } }, auth: bearerAuth({ tok: 'alex' }) });
   const request = (method = 'GET', token?: string) => handler(new Request('https://kit.test/api/contract', { method, headers: token ? { authorization: `Bearer ${token}` } : {} }));
   assert.equal((await request()).status, 401);
   const response = await request('GET', 'tok');

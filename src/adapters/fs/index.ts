@@ -7,7 +7,7 @@
 import { mkdir, readdir, readFile, rm, writeFile, rename } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts';
-import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
+import { normalizeThread, type ThreadId, type ThreadState } from '../../domain/comment/thread.ts';
 import { docStoreOverState } from '../docstore/over-state.ts';
 import type { ArtifactStore, BodyStore, CommentStore, AssetStore, DocStore, GrantStore, LeadStore, StateStore } from '../../ports/index.ts';
 import { createFsStateStore } from './state.ts';
@@ -153,13 +153,27 @@ export function createFsAdapter(root: string): FsAdapter {
       const all = await Promise.all(files.filter((f) => f.endsWith('.json')).map((f) => readJson<ThreadState>(join(dir, f))));
       return all
         .filter((t): t is ThreadState => t !== null && t.artifactId === artifactId)
+        .map(normalizeThread)
         .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     },
     async getThread(id: ThreadId) {
-      return readJson<ThreadState>(threadPath(id));
+      const thread = await readJson<ThreadState>(threadPath(id));
+      return thread ? normalizeThread(thread) : null;
     },
     async putThread(state) {
       await writeAtomic(threadPath(state.id), JSON.stringify(state));
+    },
+    async removeArtifact(artifactId) {
+      const dir = join(root, 'threads');
+      const files = await readdir(dir).catch(() => [] as string[]);
+      let removed = 0;
+      for (const file of files.filter((f) => f.endsWith('.json'))) {
+        const thread = await readJson<ThreadState>(join(dir, file));
+        if (thread?.artifactId !== artifactId) continue;
+        await rm(join(dir, file), { force: true });
+        removed++;
+      }
+      return removed;
     },
   };
 

@@ -123,7 +123,7 @@ for (const { name, make } of natives) {
     assert.equal(deps.store.capabilities.keepsRuntimeDeclaration, true);
 
     const { meta } = await publishArtifact(deps, {
-      title: 'Declares', html: PAGE, owner: 'sean', capabilities: { db: {}, user: { scopes: ['profile'] } },
+      title: 'Declares', html: PAGE, owner: 'alex', capabilities: { db: {}, user: { scopes: ['profile'] } },
     });
     const read = (await getArtifact(deps, meta.id)).meta;
     assert.deepEqual(Object.keys(read.capabilities ?? {}).sort(), ['db', 'user']);
@@ -131,16 +131,16 @@ for (const { name, make } of natives) {
     assert.ok(read.contract, 'a declaring page is pinned to a contract');
 
     // carried forward when an update says nothing, and across share/unshare (which rewrite metadata)
-    await updateArtifact(deps, { id: meta.id, by: 'sean', expectedVersion: 1, html: PAGE.replace('Hello', 'Two') });
+    await updateArtifact(deps, { id: meta.id, by: 'alex', expectedVersion: 1, html: PAGE.replace('Hello', 'Two') });
     assert.deepEqual(Object.keys((await getArtifact(deps, meta.id)).meta.capabilities ?? {}).sort(), ['db', 'user']);
-    await shareArtifact(deps, { id: meta.id, by: 'sean' });
-    await unshareArtifact(deps, { id: meta.id, by: 'sean' });
+    await shareArtifact(deps, { id: meta.id, by: 'alex' });
+    await unshareArtifact(deps, { id: meta.id, by: 'alex' });
     assert.deepEqual(Object.keys((await getArtifact(deps, meta.id)).meta.capabilities ?? {}).sort(), ['db', 'user']);
 
     // replaced as a whole set, then cleared by {}
-    await updateArtifact(deps, { id: meta.id, by: 'sean', expectedVersion: 2, capabilities: { db: {} } });
+    await updateArtifact(deps, { id: meta.id, by: 'alex', expectedVersion: 2, capabilities: { db: {} } });
     assert.deepEqual(Object.keys((await getArtifact(deps, meta.id)).meta.capabilities ?? {}), ['db']);
-    await updateArtifact(deps, { id: meta.id, by: 'sean', expectedVersion: 3, capabilities: {} });
+    await updateArtifact(deps, { id: meta.id, by: 'alex', expectedVersion: 3, capabilities: {} });
     assert.deepEqual((await getArtifact(deps, meta.id)).meta.capabilities ?? {}, {});
   });
 
@@ -148,8 +148,8 @@ for (const { name, make } of natives) {
     const { deps } = await make();
     const memory = createMemoryAdapter();
     const memDeps = { store: memory.store, bodies: memory.bodies, comments: memory.comments, runtime: nodeRuntime({ secret: 'test-secret-value-0123456789' }) } as Deps;
-    const a = (await getArtifact(deps, (await publishArtifact(deps, { title: 'T', html: PAGE, owner: 'sean' })).meta.id)).meta;
-    const b = (await getArtifact(memDeps, (await publishArtifact(memDeps, { title: 'T', html: PAGE, owner: 'sean' })).meta.id)).meta;
+    const a = (await getArtifact(deps, (await publishArtifact(deps, { title: 'T', html: PAGE, owner: 'alex' })).meta.id)).meta;
+    const b = (await getArtifact(memDeps, (await publishArtifact(memDeps, { title: 'T', html: PAGE, owner: 'alex' })).meta.id)).meta;
     assert.equal('capabilities' in a, 'capabilities' in b);
     assert.equal('contract' in a, 'contract' in b);
   });
@@ -451,9 +451,9 @@ test('postgres: the current schema applies over the previous version, keeps its 
   await db.exec(fixture('schema-v1-postgres.sql'));
   await db.exec(
     `insert into artifact_meta (id, title, description, owner, version, created_at, updated_at)
-     values ('art_old0000000000000', 'Old', '', 'sean', 1, now(), now());
+     values ('art_old0000000000000', 'Old', '', 'alex', 1, now(), now());
      insert into artifact_version (artifact_id, version, body, bytes, created_by, created_at)
-     values ('art_old0000000000000', 1, '${PAGE}', ${PAGE.length}, 'sean', now());`,
+     values ('art_old0000000000000', 1, '${PAGE}', ${PAGE.length}, 'alex', now());`,
   );
   const adapter = createPostgresAdapter(pool);
   await db.exec(adapter.schema);
@@ -466,22 +466,22 @@ test('postgres: the current schema applies over the previous version, keeps its 
 
   // the old row can now take a declaration, and a new one works
   const deps = { store: adapter.store, bodies: adapter.bodies, comments: adapter.comments, runtime: nodeRuntime({ secret: 'test-secret-value-0123456789' }) } as Deps;
-  await updateArtifact(deps, { id: 'art_old0000000000000', by: 'sean', expectedVersion: 1, capabilities: { db: {} } });
+  await updateArtifact(deps, { id: 'art_old0000000000000', by: 'alex', expectedVersion: 1, capabilities: { db: {} } });
   assert.deepEqual(Object.keys((await getArtifact(deps, 'art_old0000000000000')).meta.capabilities ?? {}), ['db']);
   assert.equal(await adapter.docs.put('art_old0000000000000', doc('c/d', { ok: true })), true);
-  await adapter.grants.put({ artifactId: 'art_old0000000000000', subject: { kind: 'link' }, level: 'view', createdAt: 't', createdBy: 'sean' });
+  await adapter.grants.put({ artifactId: 'art_old0000000000000', subject: { kind: 'link' }, level: 'view', createdAt: 't', createdBy: 'alex' });
 });
 
 test('postgres: a binary from before this change keeps working against the upgraded schema and leaves declarations alone', async () => {
   const { pool, db } = await freshPglite();
   const adapter = createPostgresAdapter(pool);
   const deps = { store: adapter.store, bodies: adapter.bodies, comments: adapter.comments, runtime: nodeRuntime({ secret: 'test-secret-value-0123456789' }) } as Deps;
-  const { meta } = await publishArtifact(deps, { title: 'Declares', html: PAGE, owner: 'sean', capabilities: { db: {} } });
+  const { meta } = await publishArtifact(deps, { title: 'Declares', html: PAGE, owner: 'alex', capabilities: { db: {} } });
   // what the previous adapter ran on a share/unshare: it names neither new column
   await db.query(`update artifact_meta set title = $2, version = $3, share_token = $4, updated_at = $5 where id = $1`, [meta.id, 'Renamed', 1, null, new Date().toISOString()]);
   assert.deepEqual(Object.keys((await getArtifact(deps, meta.id)).meta.capabilities ?? {}), ['db']);
   await db.query(
-    `insert into artifact_meta (id, title, description, owner, version, share_token, created_at, updated_at) values ('art_prev','P','','sean',1,null,now(),now())`,
+    `insert into artifact_meta (id, title, description, owner, version, share_token, created_at, updated_at) values ('art_prev','P','','alex',1,null,now(),now())`,
   );
   assert.equal('capabilities' in ((await adapter.store.get('art_prev' as never)) ?? {}), false);
 });
@@ -515,9 +515,9 @@ test('supabase: the current migration applies over the previous version, keeps i
   const db = await supabaseV1();
   await db.exec(
     `insert into artifactkit.artifact_meta (id, title, description, owner, version, created_at, updated_at)
-     values ('art_old0000000000000', 'Old', '', 'sean', 1, now(), now());
+     values ('art_old0000000000000', 'Old', '', 'alex', 1, now(), now());
      insert into artifactkit.artifact_version (artifact_id, version, body, bytes, created_by, created_at)
-     values ('art_old0000000000000', 1, '${PAGE}', ${PAGE.length}, 'sean', now());`,
+     values ('art_old0000000000000', 1, '${PAGE}', ${PAGE.length}, 'alex', now());`,
   );
   await db.exec(SUPABASE_SCHEMA_SQL);
   await db.exec(SUPABASE_SCHEMA_SQL);
@@ -527,12 +527,12 @@ test('supabase: the current migration applies over the previous version, keeps i
   assert.equal(old?.title, 'Old');
   assert.equal('capabilities' in (old ?? {}), false);
   const deps = { store: adapter.store, bodies: adapter.bodies, comments: adapter.comments, runtime: nodeRuntime({ secret: 'test-secret-value-0123456789' }) } as Deps;
-  await updateArtifact(deps, { id: 'art_old0000000000000', by: 'sean', expectedVersion: 1, capabilities: { db: {} } });
+  await updateArtifact(deps, { id: 'art_old0000000000000', by: 'alex', expectedVersion: 1, capabilities: { db: {} } });
   assert.deepEqual(Object.keys((await getArtifact(deps, 'art_old0000000000000')).meta.capabilities ?? {}), ['db']);
 
   // a caller from before the change sends no declaration keys: the stored one must survive
   const res = await client.rpc('artifactkit_put', {
-    p_meta: { id: 'art_old0000000000000', title: 'Renamed', description: '', owner: 'sean', version: 2, share_token: null, created_at: new Date().toISOString(), updated_at: new Date().toISOString() },
+    p_meta: { id: 'art_old0000000000000', title: 'Renamed', description: '', owner: 'alex', version: 2, share_token: null, created_at: new Date().toISOString(), updated_at: new Date().toISOString() },
     p_mode: 'replace',
     p_expect_version: null,
     p_versions: [],
@@ -546,13 +546,13 @@ test('supabase: an adapter newer than the installed schema refuses to drop a dec
   const adapter = createSupabaseAdapter(rpcClient(db, 'service_role'));
   const deps = { store: adapter.store, bodies: adapter.bodies, comments: adapter.comments, runtime: nodeRuntime({ secret: 'test-secret-value-0123456789' }) } as Deps;
   await assert.rejects(
-    publishArtifact(deps, { title: 'Declares', html: PAGE, owner: 'sean', capabilities: { db: {} } }),
+    publishArtifact(deps, { title: 'Declares', html: PAGE, owner: 'alex', capabilities: { db: {} } }),
     (error: { code?: string; message: string }) => error.code === 'unsupported' && /SUPABASE_SCHEMA_SQL/.test(error.message),
   );
   const rows = await db.query<{ n: number }>('select count(*)::int as n from artifactkit.artifact_meta');
   assert.equal(rows.rows[0]!.n, 0, 'nothing was written');
   // a page that declares nothing still publishes on the old schema
-  await publishArtifact(deps, { title: 'Plain', html: PAGE, owner: 'sean' });
+  await publishArtifact(deps, { title: 'Plain', html: PAGE, owner: 'alex' });
 });
 
 test('explicit activity on legacy Supabase keeps writes and telemetry, and distinguishes a provider outage', async () => {
@@ -749,7 +749,8 @@ test('docs: the postgres rollback block removes exactly what step 5 added and le
   const tables = await db.query<{ t: string }>(`select table_name as t from information_schema.tables where table_schema = 'public' order by 1`);
   // `artifact_invite` and `artifact_view` are ADR 0009's, not step 5's: this block must leave them alone, and
   // a deployment removing them uses the invites block documented beside it.
-  assert.deepEqual(tables.rows.map((r) => r.t), ['artifact_events', 'artifact_invite', 'artifact_meta', 'artifact_share', 'artifact_state', 'artifact_upload_ticket', 'artifact_version', 'artifact_view', 'comment', 'comment_thread']);
+  // `artifact_blob` is the base schema's table for non-version bodies: also not step 5's, so it stays.
+  assert.deepEqual(tables.rows.map((r) => r.t), ['artifact_blob', 'artifact_events', 'artifact_invite', 'artifact_meta', 'artifact_share', 'artifact_state', 'artifact_upload_ticket', 'artifact_version', 'artifact_view', 'comment', 'comment_thread']);
   const cols = await db.query<{ c: string }>(`select column_name as c from information_schema.columns where table_name = 'artifact_meta'`);
   assert.equal(cols.rows.some((r) => r.c === 'capabilities' || r.c === 'contract'), false);
   // and the previous release's own schema applies cleanly over what is left
@@ -771,8 +772,8 @@ test('docs: the supabase rollback block, after the previous schema is restored, 
   const tables = await db.query<{ t: string }>(`select table_name as t from information_schema.tables where table_schema = 'artifactkit' order by 1`);
   assert.equal(tables.rows.length, 5);
   const client = rpcClient(db, 'service_role');
-  const meta = { id: 'art_roll0000000000000', title: 'R', description: '', owner: 'sean', version: 1, share_token: null, created_at: new Date().toISOString(), updated_at: new Date().toISOString() };
-  const put = await client.rpc('artifactkit_put', { p_meta: meta, p_mode: 'create', p_expect_version: null, p_versions: [{ version: 1, body: PAGE, bytes: PAGE.length, created_by: 'sean', created_at: meta.created_at }] });
+  const meta = { id: 'art_roll0000000000000', title: 'R', description: '', owner: 'alex', version: 1, share_token: null, created_at: new Date().toISOString(), updated_at: new Date().toISOString() };
+  const put = await client.rpc('artifactkit_put', { p_meta: meta, p_mode: 'create', p_expect_version: null, p_versions: [{ version: 1, body: PAGE, bytes: PAGE.length, created_by: 'alex', created_at: meta.created_at }] });
   assert.equal(put.error, null);
   const got = await client.rpc('artifactkit_get', { p_id: meta.id });
   assert.equal((got.data as { title: string }).title, 'R');

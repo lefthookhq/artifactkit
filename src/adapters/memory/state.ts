@@ -46,6 +46,16 @@ export function createMemoryStateStore(): MemoryStateStore {
       return entries.delete(join(artifactId, scope, key));
     },
 
+    async removeArtifact(artifactId: ArtifactId) {
+      let removed = 0;
+      for (const [id, entry] of [...entries]) {
+        if (entry.artifactId !== artifactId) continue;
+        entries.delete(id);
+        removed++;
+      }
+      return removed;
+    },
+
     async list(artifactId: ArtifactId, scope, prefix): Promise<StateSummary[]> {
       const out: StateSummary[] = [];
       for (const entry of entries.values()) {

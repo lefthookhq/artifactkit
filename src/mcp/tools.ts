@@ -27,7 +27,10 @@ import { isLevel } from '../domain/level/level.ts';
 import { DEFAULT_LIMITS, type Limits } from '../domain/policy/contract.ts';
 import { DomainError } from '../domain/errors.ts';
 import type { ArtifactMeta } from '../domain/artifact/artifact.ts';
-import { getReviewSnapshot, getReviewComments, postReviewReply, pollReviewEvents } from '../application/review.ts';
+import { readUsage, type UsageProvider } from './usage.ts';
+import { restoreVersion, resolveReviewThread, getReviewSnapshot, getReviewComments, postReviewReply, pollReviewEvents, addReviewComment } from '../application/review.ts';
+import { ORIGIN_LIMITS, ORIGIN_SESSION_PATTERN, validateOrigin, type CommentOrigin } from '../domain/comment/origin.ts';
+import { MAX_QUOTE_CHARS } from '../domain/anchor/keys.ts';
 import { ARTIFACT_REVIEW_URI } from './review-uri.ts';
 import type { AuthPolicy, AuthContext, Principal } from './auth.ts';
 
@@ -60,6 +63,37 @@ export interface ToolOptions {
   readonly baseUrl?: string;
   /** Enable inline review after mounting the MCP App resource on this host. */
   readonly reviewApp?: boolean;
+  /** Explicit opt-ins so existing read-only tool mounts never gain mutations. */
+  readonly restore?: boolean;
+  readonly resolveComments?: boolean;
+  /**
+   * Opt in to agent-authored comments (ADR 0010): `artifact_comment_add`, `artifact_comment_resolve`, and an
+   * optional declared `origin` on `artifact_comment_reply`. Off by default, so a mount never gains a comment
+   * writer by upgrading. The origin is declared, not verified, and never grants anything: permission is the
+   * authenticated principal's, exactly as for `artifact_comment_reply`.
+   */
+  readonly agentComments?: boolean;
+  /**
+   * The byline for a comment that carries an origin. Default: `"<agent> for <principal display name>"`.
+   * Whatever this returns is stored as the author name, so keep it free of the origin's free-text fields.
+   */
+  readonly agentAuthorName?: (input: { readonly origin: CommentOrigin; readonly principal: Principal }) => string;
+  readonly usage?: UsageProvider;
+  /**
+   * List and answer only these tools (see `TOOL_GROUPS` for named sets). A name this kit has never had
+   * throws at construction. A tool that is not listed is also refused in `call()`, with the same
+   * "Unknown tool" answer as a name that does not exist, so the two cannot be told apart.
+   */
+  readonly only?: readonly string[];
+  /** List and answer everything except these. `only` wins if both are given. Unknown names throw. */
+  readonly except?: readonly string[];
+  /**
+   * Do not list, and refuse in `call()`, a tool whose dependency is not wired: `webhook_*` without
+   * `deps.webhooks`, `artifact_state_*` without `deps.state`, `artifact_data` without `deps.caps.docs`,
+   * `artifact_upload_url` without `deps.caps.tickets`. Default false: today those tools are listed and answer
+   * `unsupported`.
+   */
+  readonly hideUnwired?: boolean;
 }
 
 const ARTIFACT_ID = { type: 'string', description: 'Artifact id, e.g. art_1a2b3c4d5e6f7g8h' } as const;
@@ -68,7 +102,68 @@ const ID_FIELDS = { type: 'object', required: ['id'], additionalProperties: fals
 const POSITIVE_INTEGER = { type: 'integer', minimum: 1 } as const;
 const CURSOR = { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER } as const;
 
+const ORIGIN_SCHEMA = {
+  type: 'object',
+  description:
+    'Who is speaking, declared by you and shown to readers as "reported by the agent". It is not verified and grants nothing; ' +
+    'the comment is attributed to the signed-in user you act for. Plain text only; over-long or malformed values are refused, not trimmed.',
+  required: ['kind', 'agent'],
+  properties: {
+    kind: { type: 'string', enum: ['agent'] },
+    agent: { type: 'string', minLength: 1, maxLength: ORIGIN_LIMITS.agent, description: 'The model or product, e.g. "Claude Fable 5.2"' },
+    client: { type: 'string', minLength: 1, maxLength: ORIGIN_LIMITS.client, description: 'Where it ran, e.g. "Claude Code" or "scheduled routine"' },
+    session: { type: 'string', minLength: 1, maxLength: ORIGIN_LIMITS.session, pattern: ORIGIN_SESSION_PATTERN.source, description: 'Opaque session or run id, for whoever debugs this comment later' },
+    context: { type: 'string', minLength: 1, maxLength: ORIGIN_LIMITS.context, description: 'Why you are commenting: the task, in a sentence' },
+  },
+  additionalProperties: false,
+} as const;
+
+/** Specs that exist only when `agentComments` is on. */
+const AGENT_COMMENT_SPECS: readonly ToolSpec[] = [
+  {
+    name: 'artifact_comment_add', title: 'Start a comment thread',
+    description:
+      'Open a comment thread as the signed-in user you act for. Pin it with anchorKey (a data-artifact-key that exists in that ' +
+      'version; an unknown key is refused with the keys that do exist), or with quote (text from the page), or pass neither for a ' +
+      'note on the whole page. version defaults to the latest. Pass origin so readers can see which agent wrote it. Use only when the ' +
+      'user wants the comment posted.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    inputSchema: { ...ID_FIELDS, required: ['id', 'body'], properties: {
+      id: ARTIFACT_ID,
+      body: { type: 'string', minLength: 1, maxLength: 4000 },
+      anchorKey: { type: 'string', minLength: 1, maxLength: 200, description: 'A data-artifact-key present in the target version' },
+      quote: { type: 'string', minLength: 1, maxLength: MAX_QUOTE_CHARS, description: 'Page text to anchor to; with no anchorKey, the thread is anchored by this text' },
+      version: POSITIVE_INTEGER,
+      origin: ORIGIN_SCHEMA,
+    } },
+  },
+];
+
 const SPECS: readonly ToolSpec[] = [
+  {
+    name: 'artifact_upgrade', title: 'Review upgrade options',
+    description: 'When the user asks to upgrade, return the owner billing page. No charges or changes. Never request payment details in chat.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'artifact_usage', title: 'Check artifact allowance',
+    description: 'Read the current creation allowance. Only the owner can approve billing on the host site. Never request payment details in chat.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'artifact_restore', title: 'Restore a version',
+    description: 'Confirm with the owner before copying earlier HTML into a new version at existing links. Pass the current version as expectedVersion.',
+    inputSchema: { ...ID_FIELDS, required: ['id', 'version', 'expectedVersion'],
+      properties: { id: ARTIFACT_ID, version: POSITIVE_INTEGER, expectedVersion: POSITIVE_INTEGER } },
+  },
+  {
+    name: 'artifact_comment_resolve', title: 'Resolve or reopen a thread',
+    description: 'Close a thread (status "resolved", or resolved true) or reopen it (status "open", or resolved false). Replies are preserved.',
+    inputSchema: { ...ID_FIELDS, required: ['id', 'threadId'],
+      properties: { id: ARTIFACT_ID, threadId: { type: 'string' }, status: { type: 'string', enum: ['open', 'resolved'] }, resolved: { type: 'boolean' } } },
+  },
   {
     name: 'artifact_publish',
     title: 'Publish an artifact',
@@ -404,7 +499,38 @@ const SPECS: readonly ToolSpec[] = [
   },
 ];
 
+/**
+ * Named tool sets for `only` and `except`. `artifact_upgrade` and `artifact_usage` (the allowance tools) belong to
+ * no group; name them directly. Names that are opt-in (`artifact_restore`, `artifact_comment_add`, ...) are listed
+ * here too, and still appear only where the mount has opted in.
+ */
+export const TOOL_GROUPS = Object.freeze({
+  /** Fetch artifacts and what happened to them. */
+  read: Object.freeze(['artifact_get', 'artifact_list', 'artifact_search', 'artifact_review', 'artifact_events']),
+  /** Read and write comment threads. */
+  comment: Object.freeze(['artifact_comments', 'artifact_comment_reply', 'artifact_comment_add', 'artifact_comment_resolve']),
+  /** Create, change, restore and delete artifacts. */
+  write: Object.freeze(['artifact_publish', 'artifact_update', 'artifact_upload_url', 'artifact_restore', 'artifact_delete']),
+  /** Share links. */
+  share: Object.freeze(['artifact_share', 'artifact_unshare']),
+  /** Per-artifact state and the document store. */
+  state: Object.freeze(['artifact_state_get', 'artifact_state_set', 'artifact_state_list', 'artifact_data']),
+  /** Webhook subscriptions. */
+  webhook: Object.freeze(['webhook_subscribe', 'webhook_list', 'webhook_delete']),
+}) satisfies Readonly<Record<string, readonly string[]>>;
+
+const KNOWN_TOOLS: ReadonlySet<string> = new Set([...SPECS, ...AGENT_COMMENT_SPECS].map((spec) => spec.name));
+
+function checkedNames(label: 'only' | 'except', names: readonly string[] | undefined): ReadonlySet<string> | undefined {
+  if (names === undefined) return undefined;
+  const unknown = names.filter((name) => !KNOWN_TOOLS.has(name));
+  if (unknown.length > 0) throw new Error(`Unknown artifact tool(s) in ${label}: ${unknown.join(', ')}`);
+  return new Set(names);
+}
+
 export function createArtifactTools(input: Deps, options: ToolOptions): ArtifactTools {
+  const only = checkedNames('only', options.only);
+  const except = checkedNames('except', options.except);
   const deps = withDefaultActivity(input);
   const base = (options.baseUrl ?? '').replace(/\/$/, '');
   const link = (path: string) => (base ? `${base}${path}` : path);
@@ -422,12 +548,44 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
     contract: meta.contract ?? null,
   });
 
+  /** The origin an agent declared, validated; refused when this mount has not opted in to agent comments. */
+  const declaredOrigin = (args: Record<string, unknown>): CommentOrigin | null => {
+    if (args.origin === undefined || args.origin === null) return null;
+    if (!options.agentComments) throw new DomainError('invalid', 'This mount does not accept an origin on comments');
+    return validateOrigin(args.origin);
+  };
+  /** The byline: the principal's own name, or "<agent> for <principal>" when the comment declares an origin. */
+  const bylineFor = (principal: Principal, origin: CommentOrigin | null): string => {
+    if (!origin) return principal.label || 'Artifact owner';
+    const hosted = options.agentAuthorName?.({ origin, principal })?.trim();
+    return hosted || `${origin.agent} for ${principal.label || 'Artifact owner'}`;
+  };
+
   const handler = async (
     name: string,
     args: Record<string, unknown>,
     principal: Principal,
   ): Promise<unknown> => {
     switch (name) {
+      case 'artifact_upgrade':
+      case 'artifact_usage':
+        if (!options.usage || Object.keys(args).length) throw new DomainError('invalid', 'Expected no arguments');
+        try { return await readUsage(options.usage, principal.id); }
+        catch { throw new DomainError('unsupported', 'Allowance unavailable'); }
+      case 'artifact_restore':
+        return restoreVersion(deps, str(args, 'id'), principal.id, num(args, 'version'), num(args, 'expectedVersion'));
+      case 'artifact_comment_resolve': {
+        const fromStatus = args.status === undefined ? undefined
+          : args.status === 'resolved' ? true : args.status === 'open' ? false : null;
+        if (fromStatus === null) throw new DomainError('invalid', 'status is "open" or "resolved"');
+        if (args.resolved !== undefined && typeof args.resolved !== 'boolean') throw new DomainError('invalid', 'Pass a boolean resolved value');
+        if (fromStatus !== undefined && args.resolved !== undefined && fromStatus !== args.resolved) {
+          throw new DomainError('invalid', 'status and resolved disagree; pass one of them');
+        }
+        const resolved = fromStatus ?? (args.resolved as boolean | undefined);
+        if (resolved === undefined) throw new DomainError('invalid', 'Pass a boolean resolved value, or status "open" or "resolved"');
+        return resolveReviewThread(deps, str(args, 'id'), principal.id, str(args, 'threadId'), resolved);
+      }
       case 'artifact_publish': {
         const { meta } = await publishArtifact(deps, {
           title: str(args, 'title'),
@@ -509,9 +667,32 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
       case 'artifact_comments':
         return getReviewComments(deps, str(args, 'id'), principal.id, integer(args, 'offset', 0) ?? 0,
           args.threadId === undefined ? undefined : str(args, 'threadId'));
-      case 'artifact_comment_reply':
-        return postReviewReply(deps, str(args, 'id'), principal.id, principal.label || 'Artifact owner',
-          str(args, 'threadId'), str(args, 'body'));
+      case 'artifact_comment_reply': {
+        const origin = declaredOrigin(args);
+        return postReviewReply(deps, str(args, 'id'), principal.id, bylineFor(principal, origin),
+          str(args, 'threadId'), str(args, 'body'), origin);
+      }
+      case 'artifact_comment_add': {
+        const origin = declaredOrigin(args);
+        const optionalText = (key: string): string | undefined => {
+          if (args[key] === undefined) return undefined;
+          if (typeof args[key] !== 'string') throw new DomainError('invalid', `${key} must be a string`);
+          return args[key] as string;
+        };
+        const anchorKey = optionalText('anchorKey');
+        if (anchorKey !== undefined && (anchorKey.trim() === '' || anchorKey.length > 200)) {
+          throw new DomainError('invalid', 'anchorKey must be 1-200 characters');
+        }
+        const quote = optionalText('quote');
+        const version = integer(args, 'version', 1);
+        return addReviewComment(deps, str(args, 'id'), principal.id, bylineFor(principal, origin), {
+          body: str(args, 'body'),
+          ...(anchorKey === undefined ? {} : { anchorKey }),
+          ...(quote === undefined ? {} : { quote }),
+          ...(version === undefined ? {} : { version }),
+          origin,
+        });
+      }
       case 'artifact_events':
         return pollReviewEvents(deps, str(args, 'id'), principal.id,
           integer(args, 'after', 0) ?? 0, integer(args, 'limit', 1, 100) ?? 25);
@@ -672,15 +853,41 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
     }
   };
 
-  const specs = SPECS.filter((spec) => spec.name !== 'artifact_events' || deps.events).map((spec) =>
-    options.reviewApp && spec.name === 'artifact_review'
-      ? { ...spec, _meta: { ui: { resourceUri: ARTIFACT_REVIEW_URI } } }
-      : spec);
+  /** Host selection, then (opt-in) hiding what this deployment cannot serve. */
+  const selected = (name: string): boolean => {
+    if (only ? !only.has(name) : except?.has(name)) return false;
+    if (!options.hideUnwired) return true;
+    if (name.startsWith('webhook_')) return Boolean(deps.webhooks);
+    if (name.startsWith('artifact_state_')) return Boolean(deps.state);
+    if (name === 'artifact_data') return Boolean(deps.caps?.docs);
+    if (name === 'artifact_upload_url') return Boolean(deps.caps?.tickets);
+    return true;
+  };
+
+  const specs = SPECS.filter(({ name }) =>
+    (name !== 'artifact_events' || deps.events) &&
+    (name !== 'artifact_usage' || options.usage) &&
+    (name !== 'artifact_upgrade' || options.usage?.billingUrl) &&
+    (name !== 'artifact_restore' || options.restore) &&
+    (name !== 'artifact_comment_resolve' || options.resolveComments || options.agentComments))
+    .concat(options.agentComments ? AGENT_COMMENT_SPECS : [])
+    .filter(({ name }) => selected(name))
+    .map((spec) => {
+      if (options.reviewApp && spec.name === 'artifact_review') return { ...spec, _meta: { ui: { resourceUri: ARTIFACT_REVIEW_URI } } };
+      // The reply tool only advertises `origin` where the mount has opted in.
+      if (options.agentComments && spec.name === 'artifact_comment_reply') {
+        const schema = spec.inputSchema as { properties: Record<string, unknown> };
+        return { ...spec, inputSchema: { ...schema, properties: { ...schema.properties, origin: ORIGIN_SCHEMA } } };
+      }
+      return spec;
+    });
+  // `call` answers exactly what `specs` lists, so an unlisted tool and an unknown name get the same refusal.
+  const listed: ReadonlySet<string> = new Set(specs.map((spec) => spec.name));
   return {
     specs,
     async call(name, args, context = {}) {
       try {
-        if (!specs.some((spec) => spec.name === name)) throw new DomainError('invalid', `Unknown tool: ${name}`);
+        if (!listed.has(name)) throw new DomainError('invalid', `Unknown tool: ${name}`);
         const principal = await options.auth.authenticate(context);
         if (name === 'artifact_review') {
           const { summary, html } = await getReviewSnapshot(deps, str(args, 'id'), principal.id,
@@ -692,7 +899,8 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
           };
         }
         const payload = await handler(name, args, principal);
-        if (name === 'artifact_comments' || name === 'artifact_comment_reply' || name === 'artifact_events') {
+        if (name === 'artifact_upgrade' || name === 'artifact_usage' || name === 'artifact_restore' || name === 'artifact_comment_resolve' ||
+            name === 'artifact_comments' || name === 'artifact_comment_reply' || name === 'artifact_comment_add' || name === 'artifact_events') {
           return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
             structuredContent: payload as Record<string, unknown> };
         }
@@ -731,8 +939,6 @@ export interface RegisterOptions extends ToolOptions {
    * Left unset, the raw JSON Schema is handed over (fine for hosts that accept it).
    */
   readonly schemaAdapter?: (jsonSchema: Record<string, unknown>) => unknown;
-  /** Mount only these tool names; throws if one is unknown. Default: every tool. */
-  readonly only?: readonly string[];
 }
 
 export function registerArtifactTools(host: ToolHost, deps: Deps, options: RegisterOptions): ArtifactTools {
@@ -741,11 +947,9 @@ export function registerArtifactTools(host: ToolHost, deps: Deps, options: Regis
   const known = new Set(tools.specs.map((s) => s.name));
   const unknown = (options.only ?? []).filter((name) => !known.has(name));
   if (unknown.length > 0) throw new Error(`Unknown artifact tool(s): ${unknown.join(', ')}`);
-  const wanted = options.only ? new Set(options.only) : undefined;
   const principalFrom = options.principalFrom ?? (() => ({ principal: { id: options.auth.name === 'anonymous' ? 'local' : 'auto' } }));
 
   for (const spec of tools.specs) {
-    if (wanted && !wanted.has(spec.name)) continue;
     const handler = async (args: Record<string, unknown>, extra?: unknown) => tools.call(spec.name, args, principalFrom(extra));
     if (host.registerTool) {
       const { name, inputSchema, ...metadata } = spec;

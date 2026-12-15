@@ -1,6 +1,6 @@
 {
   "name": "@artifactkitdev/core",
-  "version": "0.9.0",
+  "version": "0.12.0",
   "description": "Self-hosted HTML artifacts for agents: publish, version, share — with a hexagonal core you can extend.",
   "type": "module",
   "license": "MIT",
@@ -120,6 +120,10 @@
     "./adapters/webhook/svix": {
       "types": "./dist/adapters/webhook/svix.d.ts",
       "default": "./dist/adapters/webhook/svix.js"
+    },
+    "./browser/viewer": {
+      "types": "./dist/browser/viewer.d.ts",
+      "default": "./dist/browser/viewer.js"
     },
     "./browser/comments": {
       "types": "./dist/browser/comments.d.ts",

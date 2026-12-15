@@ -194,7 +194,7 @@ does not pre-check anything and does not gate on "accept cookies" theatre.
 
 ## Alternatives rejected
 
-- **Gate as a separate proxy (Cloudflare Access, an edge worker, a Netlify function).** It cannot see
+- **Gate as a separate proxy (Cloudflare Access, an edge worker, a serverless function).** It cannot see
   which artifact a token belongs to without duplicating the store, so it either gates everything
   (staff views, `/api/*`, the docs page) or needs the deployment's storage credentials — which is the
   whole application, moved outside the application. It also splits the "is this a lead" decision from

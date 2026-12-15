@@ -12,3 +12,4 @@ export {
   type CommentMessage, type CommentPoint, type ThreadAnchor,
   type CommentAnchor as ComponentAnchor, isCommentAnchor as isComponentAnchor,
 } from './component-bridge.ts';
+export * from './viewer-controls.ts';

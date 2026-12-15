@@ -70,7 +70,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { registerArtifactTools } from '@artifactkitdev/core/mcp';
 import { delegatedAuth } from '@artifactkitdev/core/mcp';
 
-const server = new McpServer({ name: 'internal-mcp', version: '1.0.0' });
+const server = new McpServer({ name: 'my-mcp-server', version: '1.0.0' });
 
 registerArtifactTools(server, deps, {
   auth: delegatedAuth(),
@@ -92,6 +92,8 @@ Use `artifact_list` to pick an owned artifact. `artifact_review` returns the sel
 an MCP Apps client, opens a private static preview with comments and a reply form. In any client,
 `artifact_comments` lists threads and the version each quote came from, and `artifact_comment_reply`
 posts with the signed-in identity. Agents can follow the [review skill](../assets/skills/artifactkit-review/SKILL.md).
+With the opt-in `agentComments: true` they can also start a thread on a block, resolve one, and declare which agent
+spoke; see [Agent-authored comments](comments.md#agent-authored-comments).
 
 For an MCP Apps host using the SDK above, register the resource and pass `reviewApp: true` to the tool
 adapter. For custom tool registries, forward both tool registration and tool result `_meta`.
@@ -129,7 +131,7 @@ post a test reply from the review panel.
 | `delegated` | mounted inside a server that already authenticates | the host's principal, passed in |
 
 ```bash
-ARTIFACTKIT_AUTH=bearer ARTIFACTKIT_TOKENS="tok_a=sean,tok_b=priya"
+ARTIFACTKIT_AUTH=bearer ARTIFACTKIT_TOKENS="tok_a=alice,tok_b=priya"
 ```
 
 Ownership is always the authenticated principal — never an argument the model supplies. `artifact_list`
@@ -149,6 +151,45 @@ building a second OAuth server for a self-hosted tool is the wrong default.
   `artifact_list`. `artifact_get` by id is immediate.
 - **Backups**: the store is the source of truth. For KV, `wrangler kv key list` → export; for fs, copy
   the data directory; for Postgres, `pg_dump`.
+- **Postgres next to your own tables**: pass `{ schema: 'artifactkit' }` to `createPostgresAdapter` so every table and
+  function lives in a schema of its own and cannot collide with a table that already has the same name. Behind a
+  transaction-mode pooler run the migration over a direct connection; the adapter itself needs no session state
+  (`docs/native-stores.md`, "Running next to tables you already have").
+
+### Deleting an artifact
+
+`deleteArtifact` (also `DELETE /api/artifacts/:id` and `artifact_delete`) removes the metadata first, then
+sweeps everything that belongs to the artifact so nothing is left behind:
+
+1. artifact state (before the metadata: if it fails, the artifact is still there and the whole delete can be
+   retried);
+2. the metadata and the share link;
+3. bodies, then each port's optional `removeArtifact(artifactId)`: `comments`, `access`, `requests`, `codes`,
+   `invites`, `leads`, `analytics`, `embedGrants`, `caps.grants`, `caps.docs`, `caps.assets`. A port without the
+   method is skipped; one you do not wire is not touched;
+4. every `ArtifactRemovalHook` in `deps.removalHooks`, in order. This is how a host sweeps data the kit cannot
+   see: its own tables, a search index, a CDN. A hook is `{ name, removeArtifact(id) }` and must be idempotent.
+
+Steps 3 and 4 are best-effort and independent: a sweep that throws never brings the artifact back and never stops
+the sweeps after it. The result is `{ bodiesDeleted }`, plus `partial: [{ sweep, message }]` (also in the HTTP
+and MCP responses) when something failed. To finish the job, call `purgeArtifactRemnants(deps, { id })` once the
+cause is fixed. It runs every sweep again, refuses an artifact that still exists, and is safe to repeat. It is a
+host-side function on purpose: with the metadata gone there is no owner left to authorise it.
+
+| | memory | filesystem | Cloudflare KV | Postgres | Supabase |
+|---|---|---|---|---|---|
+| comment threads | sweep | sweep | sweep | `store.remove` + sweep | `artifactkit_remove` |
+| state, all scopes | sweep | sweep | sweep | sweep | sweep |
+| access settings, leads, views | sweep | leads | n/a | n/a | foreign-key cascade |
+| invites and their views | sweep | n/a | n/a | sweep | n/a |
+| bodies that are not versions | stored, swept | stored, swept | stored, swept | `artifact_blob`, swept | refused (`unsupported`) |
+
+Bodies are keyed `<artifactId>/<version>`; a host may also store `<artifactId>/<name>` (a proposal, a draft).
+Postgres persists those in `artifact_blob` (created by `adapter.schema`; a host that owns its tables adds that
+one table, or its writes fail with the "schema is out of date" error rather than losing data). Supabase stores
+version bodies only and now throws `unsupported` for any other key, where it used to buffer it in memory and drop it.
+The upload-ticket ledger is not swept: tickets expire on their own and one for a deleted artifact redeems to
+`not_found`.
 
 ## 5. What each adapter gives you
 

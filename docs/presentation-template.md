@@ -1,6 +1,6 @@
-# Presentation starter extracted from the InSite reference
+# Presentation starter extracted from a reference presentation
 
-This is a source-checkout example, not a new npm subpath or a complete hosted presentation service. It extracts the useful structure of Sean's InSite presentation into an ordinary, self-contained HTML artifact. It adds no framework, slide-engine, analytics or realtime dependency.
+This is a source-checkout example, not a new npm subpath or a complete hosted presentation service. It extracts the useful structure of a reference presentation into an ordinary, self-contained HTML artifact. It adds no framework, slide-engine, analytics or realtime dependency.
 
 ## Build and preview
 
@@ -15,20 +15,20 @@ The public page has a labelled outline, per-slide reveals, Back/Reveal/Next, key
 
 ## What the source actually contains
 
-The supplied reference is the local, uncommitted `app/insite/` route in `insite-presentation/zapier-prep`, based on `seanspeaks/v0-zapier-presentation-prep`. Its parent checkout's last commit does not identify these untracked route files. They were inspected directly; the old Zapier root route was not treated as the reference.
+The supplied reference is a local, uncommitted `app/<reference>/` route in a private presentation project. Its parent checkout's last commit does not identify these untracked route files. They were inspected directly; the project's older root route was not treated as the reference.
 
 | Source | Useful pattern | Extraction decision |
 | --- | --- | --- |
-| `app/insite/page.tsx` | JSX slide bodies keyed by stable IDs; section outline; forward/reverse reveal state | Keep stable IDs and explicit reveal steps; render neutral starter content |
-| `app/insite/notes-data.ts` | Ordered metadata, section, label, title, minutes, `[n]` speaker cues and “if asked” notes | Keep duration targets and typed cues; separate public slide data from presenter material |
-| `app/insite/presenter/page.tsx` | Current/next context, elapsed time, pacing and navigation | Reference for a future authorized presenter console; do not imply it is implemented here |
-| `app/insite/insite.css` | Large readable slides, labelled rail, mobile layout, print handling | Use the existing ArtifactKit paper/ink/control system; copy no custom fonts or logos |
+| `app/<reference>/page.tsx` | JSX slide bodies keyed by stable IDs; section outline; forward/reverse reveal state | Keep stable IDs and explicit reveal steps; render neutral starter content |
+| `app/<reference>/notes-data.ts` | Ordered metadata, section, label, title, minutes, `[n]` speaker cues and “if asked” notes | Keep duration targets and typed cues; separate public slide data from presenter material |
+| `app/<reference>/presenter/page.tsx` | Current/next context, elapsed time, pacing and navigation | Reference for a future authorized presenter console; do not imply it is implemented here |
+| `app/<reference>/reference.css` | Large readable slides, labelled rail, mobile layout, print handling | Use the existing ArtifactKit paper/ink/control system; copy no custom fonts or logos |
 
-The InSite route imports React, its own stylesheet and notes data. It does **not** import `professional-presentation.tsx`, `interactive-assistant.tsx` or `mcp-info-section.tsx`; those older shared components are not prerequisites. GSAP, the password layer, assistant/model calls, analytics and all vendor/customer content stay out of this extraction. No Slack export, API credentials or original speaker-note content is copied.
+The reference route imports React, its own stylesheet and notes data. It does **not** import `professional-presentation.tsx`, `interactive-assistant.tsx` or `mcp-info-section.tsx`; those older shared components are not prerequisites. GSAP, the password layer, assistant/model calls, analytics and all third-party and customer content stay out of this extraction. No chat export, API credentials or original speaker-note content is copied.
 
-The original public route imports all notes into its client bundle; `?present` hides controls rather than providing a privacy boundary. Its presenter uses one hard-coded `insite-deck` BroadcastChannel, has no session isolation/heartbeat, and treats the first received state as synchronized. Its elapsed timer starts on advancement and has reset but no explicit pause/resume. These are reference limitations, not behavior to carry into a hosted product.
+The original public route imports all notes into its client bundle; `?present` hides controls rather than providing a privacy boundary. Its presenter uses one hard-coded BroadcastChannel name, has no session isolation/heartbeat, and treats the first received state as synchronized. Its elapsed timer starts on advancement and has reset but no explicit pause/resume. These are reference limitations, not behavior to carry into a hosted product.
 
-The presentation's visual bodies are in `page.tsx`; metadata and notes alone cannot reproduce the slides. This starter therefore uses a small explicit content shape rather than claiming to convert arbitrary JSX automatically. Its titles and copy are illustrative. It copies no historical dates or performance claims, so the older Zapier timeline cannot become a new source of truth. A later migration of the real Canva deck must use Sean's corrected timeline note, including the Aug 2024 endpoint, and exclude unsupported claims.
+The presentation's visual bodies are in `page.tsx`; metadata and notes alone cannot reproduce the slides. This starter therefore uses a small explicit content shape rather than claiming to convert arbitrary JSX automatically. Its titles and copy are illustrative. It copies no historical dates or performance claims, so the reference deck's older timeline cannot become a new source of truth. A later migration of the real deck must use its owner's corrected timeline note and exclude unsupported claims.
 
 ## Authoring boundary
 
@@ -50,8 +50,8 @@ Acceptance for the presenter integration must cover private-note exclusion from 
 
 The local route was untracked when audited on 2026-12-02. SHA-256 identifies the two primary inputs without copying their private content:
 
-- `app/insite/page.tsx`: `a75dee8375e6760b5bd86389faa8fd982c95b486ee6a03577f8820326596ce6b`
-- `app/insite/notes-data.ts`: `4dcdb3bcf85bb5f0b569364830e54f42a341163be22802bbf0605a42b8dce779`
+- `app/<reference>/page.tsx`: `a75dee8375e6760b5bd86389faa8fd982c95b486ee6a03577f8820326596ce6b`
+- `app/<reference>/notes-data.ts`: `4dcdb3bcf85bb5f0b569364830e54f42a341163be22802bbf0605a42b8dce779`
 
 The source checkout and its uncommitted files were left unchanged.
 

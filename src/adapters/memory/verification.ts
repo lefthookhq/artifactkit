@@ -27,6 +27,12 @@ export function createMemoryVerificationCodeStore(options: { now?: () => number 
   const key = (artifactId: string, email: string) => `${artifactId}|${email.trim().toLowerCase()}`;
 
   return {
+    async removeArtifact(artifactId) {
+      let n = 0;
+      for (const k of [...rows.keys()]) if (k.startsWith(`${artifactId}|`)) { rows.delete(k); n++; }
+      return n;
+    },
+
     async issue({ artifactId, email, ttlSeconds }): Promise<IssuedVerificationCode> {
       const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
       const expiresAtMs = now() + ttlSeconds * 1000;

@@ -8,7 +8,7 @@ import { ARTIFACT_REVIEW_URI } from '../src/mcp/review-uri.ts';
 import { JSDOM } from 'jsdom';
 import { memoryHarness, PAGE } from './helpers.ts';
 
-const tools = async (auth = anonymousAuth('sean')) => {
+const tools = async (auth = anonymousAuth('alex')) => {
   const harness = await memoryHarness();
   return { ...harness, tools: createArtifactTools(harness.deps, { auth, baseUrl: 'https://artifactkit.dev' }) };
 };
@@ -58,10 +58,10 @@ test('the tool surface is exactly the documented set', async () => {
 
 test('ownership comes from the principal, and one owner cannot read another’s artifact', async () => {
   const harness = await memoryHarness();
-  const auth = bearerAuth({ 'tok-sean': 'sean', 'tok-priya': 'priya' });
+  const auth = bearerAuth({ 'tok-alex': 'alex', 'tok-priya': 'priya' });
   const t = createArtifactTools(harness.deps, { auth });
 
-  const created = payload(await t.call('artifact_publish', { title: 'Sean', html: PAGE }, { authorization: 'Bearer tok-sean' }));
+  const created = payload(await t.call('artifact_publish', { title: 'Sean', html: PAGE }, { authorization: 'Bearer tok-alex' }));
   const denied = await t.call('artifact_get', { id: created.id }, { authorization: 'Bearer tok-priya' });
   assert.equal(denied.isError, true);
   assert.equal(payload(denied).error, 'forbidden');
@@ -69,12 +69,12 @@ test('ownership comes from the principal, and one owner cannot read another’s 
   const listed = payload(await t.call('artifact_list', {}, { authorization: 'Bearer tok-priya' }));
   assert.deepEqual(listed.artifacts, []);
 
-  const mine = payload(await t.call('artifact_list', {}, { authorization: 'Bearer tok-sean' }));
+  const mine = payload(await t.call('artifact_list', {}, { authorization: 'Bearer tok-alex' }));
   assert.equal(mine.artifacts.length, 1);
 });
 
 test('a missing or wrong bearer token is refused', async () => {
-  const { tools: t } = await tools(bearerAuth({ 'tok-a': 'sean' }));
+  const { tools: t } = await tools(bearerAuth({ 'tok-a': 'alex' }));
   const none = await t.call('artifact_list', {});
   assert.equal(none.isError, true);
   assert.equal(payload(none).error, 'forbidden');
@@ -128,12 +128,12 @@ test('registerArtifactTools mounts on both SDK generations', async () => {
   registerArtifactTools(
     { registerTool: (name: string) => void modern.push(name) },
     deps,
-    { auth: anonymousAuth('sean') },
+    { auth: anonymousAuth('alex') },
   );
   registerArtifactTools(
     { tool: (name: string) => void legacy.push(name) },
     deps,
-    { auth: anonymousAuth('sean') },
+    { auth: anonymousAuth('alex') },
   );
   assert.equal(modern.length, 20);
   assert.deepEqual(modern, legacy);
@@ -145,12 +145,12 @@ test('registerArtifactTools adapts schemas and can mount a subset', async () => 
   registerArtifactTools(
     { registerTool: (name: string, meta: Record<string, unknown>) => void seen.set(name, meta.inputSchema) },
     deps,
-    { auth: anonymousAuth('sean'), only: ['artifact_publish', 'artifact_list'], schemaAdapter: () => 'ADAPTED' },
+    { auth: anonymousAuth('alex'), only: ['artifact_publish', 'artifact_list'], schemaAdapter: () => 'ADAPTED' },
   );
   assert.deepEqual([...seen.keys()].sort(), ['artifact_list', 'artifact_publish']);
   assert.ok([...seen.values()].every((v) => v === 'ADAPTED'));
   assert.throws(
-    () => registerArtifactTools({ registerTool: () => undefined }, deps, { auth: anonymousAuth('sean'), only: ['nope'] }),
+    () => registerArtifactTools({ registerTool: () => undefined }, deps, { auth: anonymousAuth('alex'), only: ['nope'] }),
     /Unknown artifact tool/,
   );
 });
@@ -162,7 +162,7 @@ test('delegated auth bends to the host principal; env parsing is explicit', asyn
   const meta = await harness.deps.store.get(created.id as never);
   assert.equal(meta?.owner, 'u42');
 
-  assert.deepEqual(tokensFromEnv('tok_a=sean, tok_b=priya ,bad'), { tok_a: 'sean', tok_b: 'priya' });
+  assert.deepEqual(tokensFromEnv('tok_a=alex, tok_b=priya ,bad'), { tok_a: 'alex', tok_b: 'priya' });
   assert.equal(authFromEnv({}).name, 'anonymous');
   assert.equal(authFromEnv({ ARTIFACTKIT_AUTH: 'delegated' }).name, 'delegated');
   assert.throws(() => authFromEnv({ ARTIFACTKIT_AUTH: 'bearer' }), /ARTIFACTKIT_TOKENS/);
@@ -193,7 +193,7 @@ test('state and webhook tools: write a key, read it back, subscribe and list', a
 });
 
 test('the state tools refuse someone else’s artifact', async () => {
-  const owner = await tools(anonymousAuth('sean'));
+  const owner = await tools(anonymousAuth('alex'));
   const other = await tools(anonymousAuth('someone-else'));
   const created = payload(await owner.tools.call('artifact_publish', { title: 'Mine', html: PAGE }));
   const result = await other.tools.call('artifact_state_get', { id: created.id, key: 'k' });
@@ -282,4 +282,41 @@ test('artifact_share accepts an empty passphrase to remove protection without ac
   const cleared = payload(await t.call('artifact_share', { id, password: '' }));
   assert.equal(cleared.passwordProtected, false);
   assert.equal(cleared.shareUrl, link.shareUrl);
+});
+
+test('optional owner tools restore HTML, preserve history and scope review and usage', async () => {
+  const { deps } = await memoryHarness();
+  const auth = delegatedAuth();
+  const owner = { principal: { id: 'owner' } };
+  const other = { principal: { id: 'other' } };
+  const api = createArtifactTools(deps, {
+    auth, restore: true, resolveComments: true,
+    usage: { billingUrl: 'https://host.example/#billing', async usageFor(id) {
+      assert.equal(id, 'owner');
+      return { remaining: 1, limit: 3, secret: 'hidden' };
+    } },
+  });
+  const { id } = payload(await api.call('artifact_publish', { title: 'Draft', html: PAGE }, owner));
+  await api.call('artifact_update', { id, expectedVersion: 1, html: PAGE.replace('World', 'Latest') }, owner);
+  const thread = await openThread(deps, { artifactId: id, anchorId: 'highlight', anchorText: 'World',
+    version: 1, authorId: 'reader', authorName: 'Guest', body: 'Review this.' });
+  const restore = { id, version: 1, expectedVersion: 2 };
+  const resolve = { id, threadId: thread.id, resolved: true };
+  const off = createArtifactTools(deps, { auth });
+  for (const [name, args] of [['artifact_restore', restore], ['artifact_comment_resolve', resolve]] as const) {
+    assert.equal(payload(await api.call(name, args, other)).error, 'not_found');
+    assert.equal(payload(await off.call(name, args, owner)).error, 'invalid');
+  }
+  assert.deepEqual((await api.call('artifact_restore', restore, owner)).structuredContent, { id, version: 3, restoredFrom: 1 });
+  assert.equal(payload(await api.call('artifact_restore', restore, owner)).error, 'conflict');
+  assert.equal(payload(await api.call('artifact_get', { id }, owner)).html, PAGE);
+  assert.match(payload(await api.call('artifact_get', { id, version: 2 }, owner)).html, /Latest/);
+  for (const resolved of [true, true, false])
+    assert.equal(payload(await api.call('artifact_comment_resolve', { ...resolve, resolved }, owner)).status, resolved ? 'resolved' : 'open');
+  assert.deepEqual(payload(await api.call('artifact_usage', {}, owner)), { remaining: 1, limit: 3, billingUrl: 'https://host.example/#billing' });
+  assert.ok((await api.call('artifact_usage', { owner: 'other' }, owner)).isError);
+  assert.equal((await api.call('artifact_upgrade', {}, owner)).structuredContent?.billingUrl, 'https://host.example/#billing');
+  const unsafe = createArtifactTools(deps, { auth, usage: { billingUrl: 'https://host.example/?key=private',
+    async usageFor() { return { remaining: 0, limit: 3 }; } } });
+  assert.ok((await unsafe.call('artifact_usage', {}, owner)).isError);
 });

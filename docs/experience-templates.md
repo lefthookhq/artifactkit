@@ -23,7 +23,7 @@ The first implementation priority is the review document and mockup: both exerci
 
 ## Presentation reference and extraction plan
 
-The supplied InSite reference has been inspected and a generic audience starter extracted into `examples/presentation/`. See [the extraction audit and integration plan](presentation-template.md). It supplies public HTML plus separate presenter data, not a hosted presenter console. The following remain requirements for that next integration.
+The supplied reference presentation has been inspected and a generic audience starter extracted into `examples/presentation/`. See [the extraction audit and integration plan](presentation-template.md). It supplies public HTML plus separate presenter data, not a hosted presenter console. The following remain requirements for that next integration.
 
 - **Audience view:** readable slides, deliberate navigation, optional fullscreen, share/embed behavior and an accessible reading fallback.
 - **Presenter view:** current/next slide, speaker notes and controls. Notes marked private must be fetched through presenter authorization and excluded from audience HTML, data, exports and public shares; hiding them with CSS does not provide privacy.

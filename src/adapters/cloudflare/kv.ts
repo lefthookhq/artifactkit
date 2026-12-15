@@ -11,7 +11,7 @@
  */
 
 import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts';
-import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
+import { normalizeThread, type ThreadId, type ThreadState } from '../../domain/comment/thread.ts';
 import type { ArtifactStore, BodyStore, CommentStore, StateStore } from '../../ports/index.ts';
 import { createKvStateStore } from './state.ts';
 import { conflict } from '../../domain/errors.ts';
@@ -134,14 +134,26 @@ export function createKvAdapter(kv: KVNamespaceLike): KvAdapter {
       }));
       return threads
         .filter((t): t is ThreadState => t !== null && t.artifactId === artifactId)
+        .map(normalizeThread)
         .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     },
     async getThread(id: ThreadId) {
       const raw = await kv.get(threadKey(id));
-      return raw ? (JSON.parse(raw) as ThreadState) : null;
+      return raw ? normalizeThread(JSON.parse(raw) as ThreadState) : null;
     },
     async putThread(state) {
       await kv.put(threadKey(state.id), JSON.stringify(state));
+    },
+    async removeArtifact(artifactId) {
+      // Threads are keyed by thread id, so the artifact's threads are found by reading them (as listThreads does).
+      let removed = 0;
+      for (const key of await allKeys(kv, 'thread/')) {
+        const raw = await kv.get(key);
+        if (!raw || (JSON.parse(raw) as ThreadState).artifactId !== artifactId) continue;
+        await kv.delete(key);
+        removed++;
+      }
+      return removed;
     },
   };
 

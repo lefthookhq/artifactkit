@@ -53,6 +53,7 @@ export function createMemoryAdapter(): MemoryAdapter {
   const accessRows = new Map<string, { settings: import('../../domain/access.ts').AccessSettings; rev: number }>();
   const access: AccessStore = {
     async get(id) { return structuredClone(accessRows.get(id) ?? null); },
+    async removeArtifact(id) { return accessRows.delete(id) ? 1 : 0; },
     async put(id, settings, expectRev) {
       const current = accessRows.get(id);
       if ((current?.rev ?? null) !== expectRev) return false;
@@ -63,6 +64,11 @@ export function createMemoryAdapter(): MemoryAdapter {
 
   const visits = new Map<string, { artifactId: string; viewerKey: string }>();
   const analytics: AnalyticsStore = {
+    async removeArtifact(id) {
+      let n = 0;
+      for (const [key, value] of visits) if (value.artifactId === id) { visits.delete(key); n++; }
+      return n;
+    },
     async recordView(input) { const key = `${input.artifactId}/${input.visitId}`; if (!visits.has(key)) visits.set(key, { artifactId: input.artifactId, viewerKey: input.viewerKey }); },
     async summaries(ids) {
       return Object.fromEntries(ids.filter(id => metas.has(id)).map(id => {
@@ -150,6 +156,11 @@ export function createMemoryAdapter(): MemoryAdapter {
     },
     async putThread(state) {
       threads.set(state.id, state);
+    },
+    async removeArtifact(artifactId) {
+      let n = 0;
+      for (const [id, thread] of threads) if (thread.artifactId === artifactId) { threads.delete(id); n++; }
+      return n;
     },
   };
 

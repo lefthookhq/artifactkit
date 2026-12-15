@@ -27,8 +27,8 @@ interface Captured {
 
 async function setup(options: { gate: boolean } = { gate: true }) {
   const harness = await memoryHarness();
-  const { meta } = await publishArtifact(harness.deps, { title: 'Q1 plan', html: PAGE, owner: 'sean' });
-  const { token } = await shareArtifact(harness.deps, { id: meta.id, by: 'sean' });
+  const { meta } = await publishArtifact(harness.deps, { title: 'Q1 plan', html: PAGE, owner: 'alex' });
+  const { token } = await shareArtifact(harness.deps, { id: meta.id, by: 'alex' });
 
   const leads = createMemoryLeadStore();
   const captured: Captured[] = [];
@@ -172,7 +172,7 @@ test('a tampered pass is refused, and a pass for one artifact opens no other', a
   assert.equal(refused.status, 200);
   assert.match(await refused.text(), /<form/);
 
-  const other = await publishArtifact(deps, { title: 'Other', html: PAGE, owner: 'sean' });
+  const other = await publishArtifact(deps, { title: 'Other', html: PAGE, owner: 'alex' });
   const wrongScope = await mintPass(deps, { id: other.meta.id, exp: START + 3600 });
   const mismatched = await handler(get(`/s/${shareToken}`, { cookie: `${GATE_COOKIE}=${wrongScope}` }));
   assert.match(await mismatched.text(), /<form/);
