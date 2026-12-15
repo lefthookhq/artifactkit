@@ -11,7 +11,7 @@ import { createMemoryTicketLedger } from '../src/adapters/memory/tickets.ts';
 import { createPostgresAdapter, type PgLike } from '../src/adapters/postgres/index.ts';
 import { createSupabaseAdapter } from '../src/adapters/supabase/index.ts';
 import type { UploadTicketLedger, UploadTicketRecord } from '../src/ports/index.ts';
-import { supabaseDb } from './helpers.ts';
+import { pgliteDb, supabaseDb } from './helpers.ts';
 
 let counter = 0;
 const rec = (over: Partial<UploadTicketRecord> = {}): UploadTicketRecord => ({
@@ -29,16 +29,8 @@ const now = () => Math.floor(Date.now() / 1000);
 const adapters: [string, () => Promise<UploadTicketLedger>][] = [
   ['memory', async () => createMemoryTicketLedger()],
   ['supabase (PGlite)', async () => createSupabaseAdapter((await supabaseDb()).client).tickets],
-  [
-    'postgres (PGlite)',
-    async () => {
-      const { PGlite } = await import('@electric-sql/pglite');
-      const db = new PGlite();
-      await db.exec(createPostgresAdapter({ query: async () => ({ rows: [] }) }).schema);
-      const pool: PgLike = { query: async (text, values) => { const r = await db.query(text, values as unknown[]); return { rows: r.rows as Record<string, unknown>[], rowCount: r.affectedRows ?? r.rows.length }; } };
-      return createPostgresAdapter(pool).tickets;
-    },
-  ],
+  ['postgres (PGlite)', async () => createPostgresAdapter((await pgliteDb()).pool).tickets],
+  ['postgres (PGlite, own schema)', async () => createPostgresAdapter((await pgliteDb('artifactkit')).pool, { schema: 'artifactkit' }).tickets],
 ];
 
 const url = process.env.ARTIFACTKIT_TEST_DATABASE_URL;

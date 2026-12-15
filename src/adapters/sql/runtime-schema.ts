@@ -21,6 +21,8 @@
  * exactly (see `pushable` in rpc-stores.ts) and lets the application's evaluator finish the rest.
  */
 
+import { quoteIdentifier } from './identifier.ts';
+
 export interface SqlDialect {
   /** A table, qualified for this home. */
   table(name: string): string;
@@ -41,6 +43,24 @@ export const POSTGRES_DIALECT: SqlDialect = {
   attrs: '',
   lockDown: false,
 };
+
+/**
+ * Plain Postgres with every object in one chosen schema, so the stores can sit beside a host's own tables.
+ * Names are fully qualified, so nothing depends on `search_path`; the function attributes stay empty
+ * because a function body that names every table needs no pinned path. With no schema this is
+ * `POSTGRES_DIALECT`, byte for byte.
+ */
+export function postgresDialect(schema?: string): SqlDialect {
+  if (schema === undefined) return POSTGRES_DIALECT;
+  const q = quoteIdentifier(schema);
+  return {
+    table: (name) => `${q}.${name}`,
+    helper: (name) => `${q}.artifactkit_${name}`,
+    entry: (name) => `${q}.${name}`,
+    attrs: '',
+    lockDown: false,
+  };
+}
 
 export const SUPABASE_DIALECT: SqlDialect = {
   table: (name) => `artifactkit.${name}`,
