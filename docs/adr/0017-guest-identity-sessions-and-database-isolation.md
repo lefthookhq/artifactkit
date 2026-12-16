@@ -27,9 +27,12 @@ host's private code.
    expiry) and ADR 0016 defines `Suggestion` (a comment carrying edits, one accept path, one preview, one set of events).
    They are the same act: someone without publish rights proposes a patch and a person with them decides. Two queues double
    the review chrome and the places a bug can publish unreviewed text.
-4. **A grant never ends and comment visibility is all or nothing.** `AccessSettings.grants[]` has no expiry, so access
-   lasts until someone remembers to remove it. And a guest agent that reads "the comments" reads other guests' words:
-   a disclosure, and a prompt-injection channel from one guest to another guest's agent.
+4. **A grant never ends, and a guest's agent reads other guests' words.** `AccessSettings.grants[]` has no expiry, so access
+   lasts until someone remembers to remove it. And a guest agent that reads "the comments" reads other guests' text, which is
+   a prompt-injection channel from one guest to another guest's agent. The kit's default is **one trust boundary per
+   artifact**: everyone invited, and their agents, sees every comment on it, and every guest-authored field is marked
+   untrusted in tool output. A host that wants narrower visibility implements it in its own policy; the kit does not
+   ship a setting for it, and the residual risk is stated, not hidden (threat table).
 5. **The guest path has no data-layer isolation story.** The Postgres adapter assumes one trusted connection. A guest
    endpoint is the most exposed code that touches the store, so a host wants its database user to be able to do only what
    the guest tools do, for the holder in the verified token. The kit already generates the schema DDL
@@ -39,14 +42,14 @@ The decisions below are small, additive and host-neutral. They are ordered so th
 
 ## Decision
 
-**(1) Grants gain an expiry, an edit mode and comment-visibility settings. (2) Two small ports, `GuestIdentityVerifier`
+**(1) Grants gain an expiry and an edit mode. (2) Two small ports, `GuestIdentityVerifier`
 and `GuestDirectory`, define how an address is proved once and how a guest and their sessions are consulted per call;
 the guest principal resolves through them. (3) Guest edits are suggestions: ADR 0013's `Proposal` is removed in favour
-of ADR 0016's `Suggestion`, with a guest-specific audience. (4) The Postgres adapter can generate a least-privilege guest
+of ADR 0016's `Suggestion`, with no separate audience. (4) The Postgres adapter can generate a least-privilege guest
 role with row-level security keyed to a transaction-local holder, and a functions-only write path. (5) Guest
 operations are visible to the write gate and the event sink without changing any existing default.**
 
-### 1. Grant fields: expiry, edit mode, comment visibility
+### 1. Grant fields: expiry and edit mode
 
 All optional, all additive to `normaliseAccess`/`readAccess`, absent reads as today's behaviour.
 
@@ -54,10 +57,6 @@ All optional, all additive to `normaliseAccess`/`readAccess`, absent reads as to
 interface Grant {                       // existing: email, role, agent?: AgentAccess (ADR 0013)
   readonly expiresAt?: string;          // ISO instant. A grant whose time has passed grants nothing: role 'none'.
   readonly editMode?: 'suggest' | 'direct';   // default 'suggest'. Applies to every credential of this grant, human or agent.
-}
-interface AccessSettings {              // existing: grants, link, linkAgent, agentMaxRole (ADR 0013)
-  readonly commentVisibility?: 'all' | 'own';        // what a human guest sees of other guests' threads. default 'all'
-  readonly agentsSeeAllComments?: boolean;           // default false: a guest's agent reads staff comments and its own holder's threads
 }
 ```
 
@@ -70,15 +69,13 @@ interface AccessSettings {              // existing: grants, link, linkAgent, ag
   choices still apply. ADR 0013's `AgentAccess.approval` stays for compatibility and is **derived**: an agent's edits need
   approval when `agent.approval` is true **or** `editMode` is `suggest`. Direct edit therefore needs `editMode: 'direct'`
   **and** `approval: false`; the human guest's mode is never looser than the agent's.
-- **`commentVisibility`** and **`agentsSeeAllComments`** filter at the use-case layer, before any tool or route formats a
-  response: a comment is visible to a guest if its author is an owner or editor, the guest itself (including its agent),
-  or `commentVisibility` is `all` (humans) or `agentsSeeAllComments` is true (agents). Owners and editors see everything.
-  **The rule applies per comment, not per thread.** Threads mix authors (a staff comment with replies from two guests), so
-  filtering on the thread's first author would still hand guest B's agent guest A's reply: the disclosure and the
-  injection channel this section closes. For a principal that may not see a comment, the comment is **omitted from its
-  thread** and the thread carries only `hiddenReplies: <count>` (no body, no author, no timestamp). A thread with no visible
-  comment is omitted entirely. The filter is one function, `visibleComments(principal, settings, threads)`, so no route can
-  forget it, and the SQL view in section 4 implements the same predicate.
+- **Comment visibility is one trust boundary per artifact.** Anyone whose grant reaches an artifact, and their agent, reads
+  all of its comments and suggestions, including other guests' and their agents'. There is no per-guest narrowing in the
+  kit. The cost is cross-guest prompt injection (a comment can carry instructions meant for another guest's agent); it is
+  mitigated, not removed, by marking every guest-authored field `trust: 'untrusted'` in tool results, static tool
+  descriptions (section 4a), a forced agent origin and bylines that show a display name only. A host that needs narrower
+  visibility adds it to its own `ArtifactPolicy` or read model; the kit's SQL view in section 4 then must be replaced by
+  the host's.
 
 ### 2. Identity once: `GuestIdentityVerifier` and `GuestDirectory`
 
@@ -120,6 +117,12 @@ interface GuestDirectory {
 | Uniformity | every failure is `{ ok: false }` with the same latency class; whether an address may sign in is decided by the **host before** `begin` and must not change the response |
 | Limits | issuance and attempt limits sit on the existing `RateLimiter` port, keyed by address, by IP digest and globally |
 
+**The ports do not say where identity lives.** An implementation may keep its own guest and challenge tables, or may back
+`GuestDirectory` with the host's existing user accounts and `GuestIdentityVerifier` with the host's own email proof (a
+magic link or one-time code from its identity provider). The kit sees only "this address is verified", an opaque holder id
+and a session id, so a guest who is also an account holder, or who later becomes one, keeps the same holder id. Erasure is
+`GuestDirectory.erase`; what else it removes (an account, for example) is the host's decision.
+
 The kit ships `memoryGuestIdentityVerifier` and `memoryGuestDirectory` (tests, local development, self-hosters) and a
 Postgres implementation of both beside the existing store adapters, plus the conformance suite. `requestCode`/`checkCode`
 (ADR 0004) are unchanged for the per-artifact page flow; the memory code store moves to a keyed digest under the same
@@ -149,9 +152,8 @@ ADR 0013's `Proposal`, `ProposalStore`, `artifact_proposals`, `artifact_proposal
 - A suggesting principal sending whole-document `html` is refused with `invalid` and a message that says "send `edits`"
   (ADR 0016's bounds: 1 to 10 edits, 8 KiB inserted). Whole-document proposals are the one 0013 capability dropped, for a
   single review path.
-- `Suggestion` gains `audience: 'thread' | 'reviewers'`. A suggestion created by a guest credential is `reviewers` until
-  decided: visible to the owner and editors and its author only, even if the thread is visible to other guests. The
-  suggestion's own status is returned to its author by a new `artifact_suggestion_status` tool, which replaces
+- A pending suggestion is a comment like any other and is visible to everyone who can read the thread. The suggestion's own
+  status is returned to its author by a new `artifact_suggestion_status` tool, which replaces
   `artifact_proposal_status`.
 - Validation at propose time, concurrency (`expectedVersion` at accept), the escaped diff preview, `stale`, expiry, events
   and the tainted-thread rule for auto-accept are ADR 0016 section 4 and 5, unchanged. **A guest comment taints the
@@ -179,12 +181,11 @@ Idempotent. It produces, for the kit's own tables:
 - `force row level security` policies for that role: `artifact_meta` readable when `id` is among the holder's live guest
   grants; page bodies readable only through a security-barrier view `guest_current_page` joined to the artifact's current
   version (a guest cannot select older versions); comment threads and comments **readable only through a security-barrier view**
-  (`guest_visible_comments`) that applies the visibility rules of section 1, the `reviewers` audience of pending suggestions,
-  the credential's role and the session's exclusions, and **writable only through functions** (below), never by direct
+  (`guest_visible_comments`) that applies the credential's role and the session's exclusions (every comment on a granted artifact is visible, section 1), and **writable only through functions** (below), never by direct
   `insert`; the role has no privilege on the comment tables themselves.
 - `SECURITY DEFINER` functions with a pinned `search_path` that are the guest's whole write API:
   `guest_add_comment`, `guest_reply`, `guest_resolve_own_thread`, `guest_add_suggestion`. Each re-checks the grant live,
-  forces the author to the holder, forces the agent origin for agent credentials, enforces the caps and the visibility
+  forces the author to the holder, forces the agent origin for agent credentials, enforces the caps and the
   filter, writes the event, and returns the row. The role has `execute` on them and nothing else.
 - the policies read **transaction-local** settings, set by the adapter at the start of each guest request:
   `select set_config('artifactkit.holder', $1, true), set_config('artifactkit.holder_email', $2, true), set_config('artifactkit.session', $3, true)`. The third is the session id from the verified credential. Two more settings carry the **credential's own scope**:
@@ -225,7 +226,7 @@ title travel in **results**, as fields marked `trust: 'untrusted'`, never in a d
   guest switch uses the new `GuestPolicyGate`, a one-method port `check(): { open: true } | { open: false }` evaluated per
   guest call before the directory, whose closed answer is the uniform `403`. It is the kill switch.
 - New events, ids and states only (ADR 0003): `guest.session.created`, `guest.session.revoked`, `guest.blocked`,
-  `guest.erased`, `grant.expired`, `suggestion.created` with `audience`. Existing `guest.identified` is unchanged.
+  `guest.erased`, `grant.expired`, `suggestion.created`. Existing `guest.identified` is unchanged.
 
 ### 6. What stays out
 
@@ -241,9 +242,9 @@ unaffected).
 | Code recovered from a database dump | keyed digest, enforced by the conformance suite | a leaked signer key plus a dump, for a code already expired |
 | Mail scanner consumes a magic link | link verifies only on `POST`; credential in the URL fragment | a scanner that submits forms |
 | Link verified in the wrong browser | `binding` must match the initiating client | social engineering of the confirm step |
-| Guest A's comment steers guest B's agent | `agentsSeeAllComments` false by default; filter in one function | an owner who turns it on |
+| Guest A's comment steers guest B's agent | untrusted-field marking, static tool descriptions, forced agent origin, display-name-only bylines | **accepted** under one trust boundary per artifact; a guest agent can follow instructions planted in another guest's comment. Revisit with real usage |
 | Access that never ends | `expiresAt` on grants, per-call check | a host that sets none |
-| Guest edit reaches a version unreviewed | suggestions only by default; `audience: 'reviewers'`; guest comments taint auto-accept | `editMode: 'direct'`, which is a deliberate owner choice |
+| Guest edit reaches a version unreviewed | suggestions only by default; guest comments taint auto-accept | `editMode: 'direct'`, which is a deliberate owner choice |
 | Missing filter in guest code reads another artifact | row-level policies as the holder | code execution in the guest process |
 | Blocked or erased person still holds a token | directory status read per call | the one call in flight |
 
@@ -259,8 +260,8 @@ unaffected).
   owned objects and the role.
 - **Unknowns.** (1) Whether every Postgres pooler honours transaction-local settings in the transaction mode the host
   uses; the adapter's test rehearses it and the doc lists the fallback (a host-side bridge instead of a database role).
-  (2) Per-call directory reads add two indexed queries; measured, not cached. (3) `commentVisibility: own` interacts with
-  ADR 0016 handoffs addressed to a guest's agent; the handoff target check uses the same visibility function.
+  (2) Per-call directory reads add two indexed queries; measured, not cached. (3) ADR 0016 handoffs addressed to a guest's agent
+  stay explicit `principal` targets; one trust boundary does not change who may be addressed.
 
 ## Alternatives considered
 
@@ -279,14 +280,14 @@ unaffected).
 
 Ordered, each independently releasable and inert until used. Sizes as in ADR 0013.
 
-1. **Grant and settings fields**: `expiresAt`, `editMode`, `commentVisibility`, `agentsSeeAllComments` in
-   `normaliseAccess`/`readAccess`, `levelFor` expiry, `visibleComments`, `grant.expired`; memory adapter and conformance. M.
+1. **Grant and settings fields**: `expiresAt`, `editMode` in
+   `normaliseAccess`/`readAccess`, `levelFor` expiry, `grant.expired`; memory adapter and conformance. M.
 2. **Verifier and directory ports**: types, memory implementations, the conformance suite, keyed-digest fix for the memory
    code store, `GuestPrincipal.sessionId`, directory consulted in the guest policy, uniform refusals, `GuestPolicyGate`,
    new events. M/L.
 3. **Postgres implementations** of the verifier and directory (schema in `postgresSchemaSql` behind an option) and
    **`postgresGuestRoleSql`**, the `guest` adapter option, the functions and views, and the role conformance test. L.
-4. **Guest suggestions**: `artifact_update` routing for suggesting principals, page threads, `Suggestion.audience`,
+4. **Guest suggestions**: `artifact_update` routing for suggesting principals, page threads,
    `artifact_suggestion_status`, removal of the 0013 PR 8 proposal surface from the plan, ADR 0013 and the docs updated.
    Depends on ADR 0016's suggestions. L.
 5. **Docs**: a host guide (identity, sessions, revocation levels, role and RLS limits, pooler note) and the conformance
@@ -296,7 +297,5 @@ Ordered, each independently releasable and inert until used. Sizes as in ADR 001
 
 1. Should `GuestDirectory` be optional forever, or required once a host enables guest agents? **Recommend optional**, with
    the guest policy refusing to serve OAuth guests when absent unless the host passes `acceptUnknownHolders: true`.
-2. Should `commentVisibility` default to `all` or `own`? **Recommend `all`** for humans (the owner invited them), with
-   agents on the narrower default above.
-3. Is `purpose` on the verifier a free string or an enum? **Recommend a free string** the host names, validated only for
+2. Is `purpose` on the verifier a free string or an enum? **Recommend a free string** the host names, validated only for
    length and charset.
