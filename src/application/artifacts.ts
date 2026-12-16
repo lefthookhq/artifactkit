@@ -3,7 +3,7 @@
  * port, publish events. No storage technology, no HTTP, no framework is knowable from here.
  */
 
-import { Artifact, asArtifactId, bodyKey, isVisibility, type ArtifactEvent, type ArtifactId, type ArtifactMeta, type Visibility } from '../domain/artifact/artifact.ts';
+import { Artifact, asArtifactId, bodyKey, isVisibility, notFoundVersion, type ArtifactEvent, type ArtifactId, type ArtifactMeta, type Visibility } from '../domain/artifact/artifact.ts';
 import { decodeBase64Url, encodeBase64Url } from '../domain/base64url.ts';
 import { DomainError, conflict, forbidden, notFound, invalid, type DomainErrorCode } from '../domain/errors.ts';
 import { DEFAULT_LIMITS, type Limits } from '../domain/policy/contract.ts';
@@ -96,6 +96,13 @@ export interface Deps {
    * open while artifact writes are paused, because they never touch the artifact's bytes.
    */
   readonly gateComments?: boolean;
+  /**
+   * Optional: the domain segment that leads a one-time upload ticket's signed payload (default `ut1`). A host with
+   * its own ticket format names its own, so a ticket this kit mints is redeemable by the host's route, and the
+   * reverse. 1 to 32 letters, digits, `_` or `-`. Changing it invalidates tickets minted under the old value, which
+   * live at most 15 minutes. Pair it with `runtime.ids.ticketId` for the id.
+   */
+  readonly ticketDomain?: string;
   /**
    * Optional: the format new share passphrases are hashed with. Default: the built-in PBKDF2. Hashes
    * already stored keep verifying through whichever accepted hasher their prefix names.
@@ -221,7 +228,7 @@ export async function updateArtifactDetailed(deps: Deps, input: UpdateArtifactIn
   }
   const outcome: { notes: readonly PageNote[] } = { notes: [] };
   const validate = pageValidator(deps.pages);
-  const meta = await mutate(deps, input.id, async (artifact) => {
+  const { meta } = await mutate(deps, input.id, async (artifact) => {
     let editorAuthorized = false;
     if (input.editor && deps.access) {
       const { identity, token } = input.editor;
@@ -234,7 +241,9 @@ export async function updateArtifactDetailed(deps: Deps, input: UpdateArtifactIn
     // After the owner check, so a caller who may not write never learns what the host's policy thinks of a page.
     const prepared = input.html === undefined ? null : normalizePage(deps.pages, { html: input.html, ...(input.title === undefined ? {} : { title: input.title }), requested: input.normalize === true });
     outcome.notes = prepared?.notes ?? [];
-    artifact.update({
+    // `change`, not `update`: only a changed page or declaration mints a version. A title or description alone is a
+    // metadata-only commit (the version does not move), and an update that changes nothing writes nothing.
+    artifact.change({
       editorAuthorized,
       ...(input.authorised === true ? { authorised: true } : {}),
       ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
@@ -252,8 +261,9 @@ export async function updateArtifactDetailed(deps: Deps, input: UpdateArtifactIn
     assertStoreKeepsDeclaration(deps, artifact.snapshot());
     // Only when the declaration was part of this update: `artifact.publish` from a page carries the stored set forward.
     if (input.capabilities !== undefined) await assertDeclarationServable(deps, artifact.snapshot().capabilities, input.by, authorised ? 'admin' : 'owner');
-    return artifact.snapshot();
-  });
+    // `meta` in the result is what tells mutate to commit a metadata-only change.
+    return { meta: artifact.snapshot() };
+  }, { bodies: 'latest' });
   return { meta, ...(outcome.notes.length ? { notes: outcome.notes } : {}) };
 }
 
@@ -279,9 +289,17 @@ export async function getArtifactMeta(deps: Pick<Deps, 'store'>, id: string): Pr
   return meta;
 }
 
+/**
+ * One version of an artifact (the latest by default). Reads the metadata and exactly that version's body, never the
+ * others. An unknown version is a `not_found` domain error carrying the id and the version asked for.
+ */
 export async function getArtifact(deps: Deps, id: string, version?: number): Promise<{ meta: ArtifactMeta; html: string }> {
-  const artifact = await load(deps, id);
-  return { meta: artifact.snapshot(), html: artifact.htmlAt(version) };
+  const meta = await getArtifactMeta(deps, id);
+  const wanted = version ?? meta.version;
+  if (!meta.versions.some((entry) => entry.version === wanted)) throw notFoundVersion(meta.id, wanted);
+  const html = await deps.bodies.get(bodyKey(meta.id, wanted));
+  if (html === null) throw notFound('Artifact body is missing', { id, version: wanted });
+  return { meta, html };
 }
 
 export async function listArtifacts(deps: Deps, owner: string, limit = 50): Promise<ArtifactMeta[]> {
@@ -330,7 +348,7 @@ export async function shareArtifact(
     }
     if (asked.changed) artifact.protectShare({ hash: asked.hash, by: input.by });
     return { token, passwordProtected: Boolean(artifact.meta.sharePasswordHash), created, meta: artifact.snapshot() };
-  });
+  }, { bodies: 'none' });
 }
 
 export async function unshareArtifact(deps: Deps, input: { id: string; by: string }): Promise<ArtifactMeta> {
@@ -349,7 +367,7 @@ export async function unshareArtifactResult(
     if (previous && !(await deps.store.managesShareIndex?.())) await deps.store.removeShare(previous);
     // Signal a metadata-only commit to mutate, while keeping this use case's public return shape.
     return { meta: artifact.snapshot(), revoked: Boolean(previous) };
-  });
+  }, { bodies: 'none' });
   return result;
 }
 
@@ -374,7 +392,7 @@ export async function setArtifactVisibility(
     const { changed } = artifact.setVisibility({ visibility: input.visibility, by: input.by });
     // `meta` in the result is what tells mutate to commit a metadata-only change.
     return { meta: artifact.snapshot(), changed };
-  });
+  }, { bodies: 'none' });
 }
 
 /**
@@ -463,7 +481,7 @@ export async function deleteArtifact(deps: Deps, input: { id: string; by: string
     const partial: RemovalFailure[] = [];
     const bodiesDeleted = await sweepAll(deps, artifact.id, partial);
     return partial.length ? { bodiesDeleted, partial } : { bodiesDeleted };
-  });
+  }, { bodies: 'none' });
 }
 
 /**
@@ -656,18 +674,24 @@ export async function verifyViewToken(deps: Deps, token: string | null): Promise
 
 /* ── shared helpers ─────────────────────────────────────────────────────── */
 
-async function load(deps: Deps, id: string): Promise<Artifact> {
+/** How much of the page history a mutation needs in memory: none of it (share, visibility, delete) or the newest version (update). */
+type BodiesNeeded = 'none' | 'latest';
+
+/**
+ * Rebuild the aggregate for a write. Metadata always; bodies only as asked. The aggregate never offers a body it
+ * was not given for writing, so a partial load cannot overwrite a stored version with an empty page.
+ */
+async function load(deps: Deps, id: string, bodies: BodiesNeeded): Promise<Artifact> {
   const parsed = asArtifactId(id);
   const meta = await getArtifactMeta(deps, parsed);
-  const bodies: Record<number, string> = {};
-  for (const entry of meta.versions) {
-    const html = await deps.bodies.get(bodyKey(parsed, entry.version));
-    if (html === null) throw notFound('Artifact body is missing', { id, version: entry.version });
-    bodies[entry.version] = html;
+  let latest: string | null = null;
+  if (bodies === 'latest') {
+    latest = await deps.bodies.get(bodyKey(parsed, meta.version));
+    if (latest === null) throw notFound('Artifact body is missing', { id, version: meta.version });
   }
   return Artifact.rehydrate({
     ...meta,
-    versions: meta.versions.map((v) => ({ ...v, html: bodies[v.version] ?? '' })),
+    versions: meta.versions.map((v) => ({ ...v, html: v.version === meta.version ? latest : null })),
   });
 }
 
@@ -676,7 +700,7 @@ async function persistWithBodies(
   deps: Deps,
   meta: ArtifactMeta,
   bodies: readonly { readonly key: string; readonly html: string }[],
-  options: { readonly expectVersion: number | null; readonly expectShareToken?: string | null },
+  options: { readonly expectVersion: number | null; readonly expectShareToken?: string | null; readonly expectUpdatedAt?: string },
   events: readonly ArtifactEvent[],
 ): Promise<void> {
   await commitMutation(deps.store, deps.runtime.events, events, async (batch) => {
@@ -691,31 +715,78 @@ async function persistWithBodies(
   });
 }
 
+/** The fallback for a store that cannot compare `updatedAt` inside its write: refuse as a conflict if the row moved. */
+async function assertUnchangedSince(deps: Deps, id: ArtifactId, updatedAt: string): Promise<void> {
+  const current = await deps.store.get(id);
+  if (current && current.updatedAt !== updatedAt) {
+    throw conflict('The artifact changed since it was read', { id, currentVersion: current.version });
+  }
+}
+
+/**
+ * How many times `mutate` re-reads and re-applies a change after the store refused the commit because something
+ * else wrote first (so up to four attempts in all). See `mutate`.
+ */
+export const MAX_COMMIT_RETRIES = 3;
+
 /**
  * Read–modify–write around a domain method, with the two guarantees the store can offer:
  * an atomic conditional write where the backend has one, and an in-process lock where it does not.
+ *
+ * When the store refuses the commit with `conflict` (another writer moved the version, or rotated the share link,
+ * between this read and this write), the change is not given up on: the artifact is read again and the same
+ * function runs against what is stored now, up to `MAX_COMMIT_RETRIES` more times. A change that still applies
+ * cleanly (a share, a visibility change, a title edit that raced a share rotation) therefore succeeds. One that
+ * truly conflicts surfaces as `conflict` exactly as before, because the domain re-checks it on the fresh read: an
+ * update whose `expectedVersion` is now stale throws from the domain, which is not retried. Only a conflict raised
+ * by the commit itself is retried; an error from the function, from the domain or from anything else never is.
+ * The function may therefore run more than once, so it must be safe to repeat until it commits: everything the
+ * stock use cases do before the commit (a share-index write) is idempotent or harmless to repeat.
  */
 async function mutate<T>(
   deps: Deps,
   id: string,
   fn: (artifact: Artifact) => Promise<T>,
+  options: { readonly bodies?: BodiesNeeded } = {},
 ): Promise<T> {
-  const run = async (): Promise<T> => {
-    const artifact = await load(deps, id);
+  const bodiesNeeded = options.bodies ?? 'latest';
+  const attempt = async (): Promise<{ result: T } | { retry: unknown }> => {
+    const artifact = await load(deps, id, bodiesNeeded);
     const before = artifact.version;
     const expectShareToken = artifact.meta.shareToken;
+    const expectUpdatedAt = artifact.meta.updatedAt;
     const result = await fn(artifact);
     const events = artifact.pullEvents();
-    if (artifact.version !== before) {
-      // Keep this operation's body attached to its metadata until the conditional commit.
-      const bodies = artifact.bodies().filter((body) => body.key === bodyKey(artifact.id, artifact.version));
-      await persistWithBodies(deps, artifact.snapshot(), bodies, { expectVersion: before, expectShareToken }, events);
-    } else if (events.length && result && typeof result === 'object' && 'meta' in (result as Record<string, unknown>)) {
-      await persistWithBodies(deps, artifact.snapshot(), [], { expectVersion: before, expectShareToken }, events);
-    } else {
-      await deps.runtime.events.publish(events);
+    const guards = { expectVersion: before, expectShareToken, expectUpdatedAt };
+    try {
+      if (artifact.version !== before || (events.length && result && typeof result === 'object' && 'meta' in (result as Record<string, unknown>))) {
+        // The row is looked at again right before it is written, so a store that ignores `expectUpdatedAt` still
+        // refuses a stale writer, if narrower than a guard inside the write (a gap of one round trip, not airtight).
+        await assertUnchangedSince(deps, artifact.id, expectUpdatedAt);
+      }
+      if (artifact.version !== before) {
+        // Keep this operation's body attached to its metadata until the conditional commit.
+        const bodies = artifact.bodies().filter((body) => body.key === bodyKey(artifact.id, artifact.version));
+        await persistWithBodies(deps, artifact.snapshot(), bodies, guards, events);
+      } else if (events.length && result && typeof result === 'object' && 'meta' in (result as Record<string, unknown>)) {
+        await persistWithBodies(deps, artifact.snapshot(), [], guards, events);
+      } else {
+        await deps.runtime.events.publish(events);
+      }
+    } catch (error) {
+      if (error instanceof DomainError && error.code === 'conflict') return { retry: error };
+      throw error;
     }
-    return result;
+    return { result };
+  };
+  const run = async (): Promise<T> => {
+    let last: unknown;
+    for (let tries = 0; tries <= MAX_COMMIT_RETRIES; tries++) {
+      const outcome = await attempt();
+      if ('result' in outcome) return outcome.result;
+      last = outcome.retry;
+    }
+    throw last;
   };
 
   const parsed = asArtifactId(id);

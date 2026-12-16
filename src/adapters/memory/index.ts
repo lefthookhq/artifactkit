@@ -99,6 +99,9 @@ export function createMemoryAdapter(options: StoreMetadataOptions = {}): MemoryA
           currentVersion: current?.version ?? null,
         });
       }
+      if (options?.expectUpdatedAt !== undefined && current && current.updatedAt !== options.expectUpdatedAt) {
+        throw conflict('The artifact changed since it was read', { id: meta.id, expectedVersion: expected ?? null, currentVersion: current.version });
+      }
       metas.set(meta.id, meta);
     },
 

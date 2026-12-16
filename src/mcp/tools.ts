@@ -314,6 +314,7 @@ const SPECS: readonly ToolSpec[] = [
     title: 'Update an artifact',
     description:
       'Add a new version. Pass either the whole new html or a list of ordered literal edits. ' +
+      'A title or description alone (or a page that is unchanged) keeps the current version and just updates the text. ' +
       'expectedVersion is required: read the artifact first and pass the version you saw — a stale value is ' +
       'refused rather than overwriting someone else.',
     inputSchema: {

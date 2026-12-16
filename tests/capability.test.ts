@@ -141,9 +141,10 @@ for (const [name, make] of [
       const { meta } = await publishArtifact(deps, { title: 'Q', html: PAGE, owner: 'alex', capabilities: { db: {}, user: {} } });
       const kept = await updateArtifact(deps, { id: meta.id, by: 'alex', expectedVersion: 1, title: 'Q2' });
       assert.deepEqual(Object.keys(kept.capabilities ?? {}).sort(), ['db', 'user']);
-      const replaced = await updateArtifact(deps, { id: meta.id, by: 'alex', expectedVersion: 2, capabilities: { user: {} } });
+      assert.equal(kept.version, 1, 'a title alone is a metadata-only change');
+      const replaced = await updateArtifact(deps, { id: meta.id, by: 'alex', expectedVersion: 1, capabilities: { user: {} } });
       assert.deepEqual(Object.keys(replaced.capabilities ?? {}), ['user']);
-      const cleared = await updateArtifact(deps, { id: meta.id, by: 'alex', expectedVersion: 3, capabilities: {} });
+      const cleared = await updateArtifact(deps, { id: meta.id, by: 'alex', expectedVersion: 2, capabilities: {} });
       assert.deepEqual(cleared.capabilities, {});
     });
 

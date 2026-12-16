@@ -80,6 +80,9 @@ export function createFsAdapter(root: string, options: StoreMetadataOptions = {}
           currentVersion: current?.version ?? null,
         });
       }
+      if (options?.expectUpdatedAt !== undefined && current && current.updatedAt !== options.expectUpdatedAt) {
+        throw conflict('The artifact changed since it was read', { id: meta.id, expectedVersion: options.expectVersion ?? null, currentVersion: current.version });
+      }
       await writeAtomic(metaPath(meta.id), JSON.stringify(meta));
     },
 

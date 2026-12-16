@@ -14,7 +14,7 @@ POST /api/webhooks   { "url": "https://example.com/hooks", "kinds": ["artifact.v
 | kind | when |
 |---|---|
 | `artifact.created` | a new artifact |
-| `artifact.updated` | a version was added |
+| `artifact.updated` | a version was added, or the title or description changed (the payload's `version` is then the unchanged current one) |
 | `artifact.deleted` | deleted |
 | `artifact.version.published` | a body row was attached (the domain event `artifact.published`) |
 | `artifact.share.created` / `artifact.share.revoked` | the public link changed |

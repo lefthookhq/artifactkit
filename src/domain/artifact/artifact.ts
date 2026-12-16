@@ -4,7 +4,7 @@
  * means. Adapters store state; they never decide it.
  */
 
-import { conflict, forbidden, invalid } from '../errors.ts';
+import { conflict, forbidden, invalid, notFound } from '../errors.ts';
 import { validatePage, type Limits, type PageReport } from '../policy/contract.ts';
 import {
   CONTRACT,
@@ -12,6 +12,7 @@ import {
   declarationOf,
   mergeDeclaration,
   type DeclaredCapabilities,
+  type Declaration,
 } from '../capability/registry.ts';
 import { privateCapabilities } from '../capability/visibility.ts';
 
@@ -223,8 +224,23 @@ export interface UpdateInput {
   readonly validate?: (html: string, limits: Limits) => PageReport;
 }
 
+/**
+ * A version as the aggregate holds it while it works: the summary, and the body only when the caller loaded it.
+ * A use case that does not read a page (share, visibility) or reads only the newest one never fetches the
+ * others, so the aggregate can be rehydrated with `html: null` for the versions it was not given. Asking such a
+ * version for its body is a programming error and throws; `bodies()` never offers one for writing.
+ */
+export type StoredVersion = VersionSummary & { readonly html: string | null };
+
 interface ArtifactState extends Omit<ArtifactMeta, 'versions'> {
-  readonly versions: readonly VersionEntry[];
+  readonly versions: readonly StoredVersion[];
+}
+
+/** What `Artifact.change` did. `version` is the entry it minted, or null when the update was metadata only or a no-op. */
+export interface ChangeResult {
+  readonly version: VersionEntry | null;
+  /** Whether anything at all changed (a new version, or a title, description or declaration). */
+  readonly changed: boolean;
 }
 
 export class Artifact {
@@ -267,6 +283,7 @@ export class Artifact {
     return artifact;
   }
 
+  /** Build the aggregate from metadata and as many bodies as the caller loaded (`html: null` marks one it did not). */
   static rehydrate(state: ArtifactState): Artifact {
     if (state.version !== state.versions.length || state.versions.at(-1)?.version !== state.version) {
       throw invalid('Stored artifact is inconsistent: version does not match its version list', { id: state.id });
@@ -289,8 +306,10 @@ export class Artifact {
   }
 
   htmlAt(version?: number): string {
-    const entry = this.#state.versions.find((v) => v.version === (version ?? this.#state.version));
-    if (!entry) throw notFoundVersion(this.#state.id, version ?? this.#state.version);
+    const wanted = version ?? this.#state.version;
+    const entry = this.#state.versions.find((v) => v.version === wanted);
+    if (!entry) throw notFoundVersion(this.#state.id, wanted);
+    if (entry.html === null) throw new Error(`Artifact ${this.#state.id} version ${wanted} was not loaded`);
     return entry.html;
   }
 
@@ -308,6 +327,37 @@ export class Artifact {
    * an agent that got distracted never silently overwrites someone's edits.
    */
   update(input: UpdateInput): VersionEntry {
+    const prepared = this.#prepareUpdate(input);
+    return this.#mint(input, prepared);
+  }
+
+  /**
+   * `update`, except that only a change to the page or its declaration mints a version. A title or description
+   * alone is a metadata-only change: same version, same bodies, the new text on the row, and `artifact.updated`
+   * carrying the unchanged version. An update that changes nothing (same page, same text, same declaration)
+   * changes nothing and emits nothing. The guards are `update`'s: the owner rule and `expectedVersion` are
+   * enforced for every kind of change, so a stale caller is refused whether or not it would have minted.
+   */
+  change(input: UpdateInput): ChangeResult {
+    const prepared = this.#prepareUpdate(input);
+    const pageChanged = prepared.html !== this.htmlAt();
+    const declarationChanged = prepared.declared !== null && !sameDeclaration(prepared.declared, declarationOf(this.#state));
+    if (pageChanged || declarationChanged) return { version: this.#mint(input, prepared), changed: true };
+
+    const title = input.title === undefined ? this.#state.title : normaliseTitle(input.title);
+    const description = input.description === undefined ? this.#state.description : input.description.slice(0, input.limits.maxDescriptionChars);
+    if (title === this.#state.title && description === this.#state.description) return { version: null, changed: false };
+    // Strictly later than what is stored, even on a coarse or fixed clock: `updatedAt` is the only thing a store can
+    // compare to notice that a change which kept the version happened (`ArtifactWriteOptions.expectUpdatedAt`).
+    const previous = Date.parse(this.#state.updatedAt);
+    const stamp = new Date(Number.isFinite(previous) ? Math.max(input.now.getTime(), previous + 1) : input.now.getTime()).toISOString();
+    this.#state = { ...this.#state, title, description, updatedAt: stamp };
+    this.#events.push({ type: 'artifact.updated', id: this.#state.id, version: this.#state.version, by: input.by });
+    return { version: null, changed: true };
+  }
+
+  /** The guards and the page every update shares: who may write, against which version, and what the page would become. */
+  #prepareUpdate(input: UpdateInput): { html: string; bytes: number; declared: Declaration | null } {
     // Two routes prove the caller may write without being the owner: an `admin` capability grant
     // (`authorised`, ADR 0007) and a collaboration editor (`editorAuthorized`, ADR 0006). Both are set only
     // by the application layer after it derived the level; the aggregate never trusts request data.
@@ -322,7 +372,6 @@ export class Artifact {
 
     const html = input.html !== undefined ? input.html : applyEdits(this.htmlAt(), input.edits ?? []);
     const page = (input.validate ?? validatePage)(html, input.limits);
-    const now = input.now.toISOString();
     const declared =
       input.capabilities === undefined && input.contract === undefined
         ? null
@@ -334,10 +383,16 @@ export class Artifact {
       const blocked = privateCapabilities(declared.capabilities);
       if (blocked.length > 0) throw refuseShared(this.#state.id, blocked, 'declare');
     }
+    return { html, bytes: page.bytes, declared };
+  }
+
+  #mint(input: UpdateInput, prepared: { html: string; bytes: number; declared: Declaration | null }): VersionEntry {
+    const { html, bytes, declared } = prepared;
+    const now = input.now.toISOString();
     const entry: VersionEntry = {
       version: this.#state.version + 1,
       html,
-      bytes: page.bytes,
+      bytes,
       createdAt: now,
       createdBy: input.by,
     };
@@ -433,7 +488,7 @@ export class Artifact {
 
   /** Child rows an adapter should write for this aggregate, keyed by the blob port's key shape. */
   bodies(): { key: string; html: string }[] {
-    return this.#state.versions.map((v) => ({ key: bodyKey(this.#state.id, v.version), html: v.html }));
+    return this.#state.versions.flatMap((v) => (v.html === null ? [] : [{ key: bodyKey(this.#state.id, v.version), html: v.html }]));
   }
 
   /** Meta to persist, without the bodies: the version list keeps bytes and timestamps only. */
@@ -468,8 +523,23 @@ function refuseShared(id: ArtifactId, names: readonly string[], act: 'declare' |
       );
 }
 
-function notFoundVersion(id: ArtifactId, version: number) {
-  return Object.assign(new Error(`Artifact ${id} has no version ${version}`), { code: 'not_found' as const });
+/** A `not_found` domain error, so every adapter (HTTP, MCP, a host's own handler) maps it like any other. The message is unchanged from when this was a plain error carrying `code`. */
+export function notFoundVersion(id: ArtifactId, version: number) {
+  return notFound(`Artifact ${id} has no version ${version}`);
+}
+
+/** Declarations are small plain JSON: compare them by value, independent of key order. */
+function sameDeclaration(a: Declaration, b: Declaration): boolean {
+  return a.contract === b.contract && stable(a.capabilities) === stable(b.capabilities);
+}
+
+function stable(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`;
+  if (value !== null && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>).filter(([, v]) => v !== undefined).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stable(v)}`).join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
 }
 
 function normaliseTitle(title: string): string {

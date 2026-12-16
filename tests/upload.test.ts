@@ -4,7 +4,8 @@ import { createApiHandler } from '../src/http/api.ts';
 import { createArtifactTools } from '../src/mcp/tools.ts';
 import { bearerAuth } from '../src/mcp/auth.ts';
 import { createMemoryTicketLedger } from '../src/adapters/memory/tickets.ts';
-import { getArtifact, publishArtifact } from '../src/application/artifacts.ts';
+import { getArtifact, publishArtifact, updateArtifact } from '../src/application/artifacts.ts';
+import { redeemUpload, mintUploadTicket } from '../src/application/upload.ts';
 import { normalizeFragment } from '../src/domain/policy/fragment.ts';
 import { DEFAULT_LIMITS } from '../src/domain/policy/contract.ts';
 import { memoryHarness, PAGE } from './helpers.ts';
@@ -54,17 +55,49 @@ test('a publish ticket: mint, PUT the page with no credential, and the artifact 
 test('an update ticket carries the version guard and the same checks; a stale version is a 409 and the ticket is spent', async () => {
   const { mint, put, deps } = await setup();
   const { meta } = await publishArtifact(deps, { title: 'T', html: PAGE, owner: 'alex' });
+  // Both tickets are minted while version 1 is current, so the second one goes stale between mint and redeem.
   const fresh = await mint('tok_sean', { operation: 'update', id: meta.id, expectedVersion: 1 });
+  const stale = await mint('tok_sean', { operation: 'update', id: meta.id, expectedVersion: 1 });
   const ok = await put(fresh.body.url, PAGE.replace('Hello', 'Updated'));
   assert.equal(ok.status, 200);
   assert.equal(((await ok.json()) as { version: number }).version, 2);
 
-  const stale = await mint('tok_sean', { operation: 'update', id: meta.id, expectedVersion: 1 });
   const refused = await put(stale.body.url, PAGE.replace('Hello', 'Stale'));
   assert.equal(refused.status, 409);
   assert.equal(((await refused.json()) as { currentVersion: number }).currentVersion, 2);
   assert.equal((await put(stale.body.url, PAGE)).status, 403, 'a conflict still spends the ticket');
   assert.match((await getArtifact(deps, meta.id)).html, /Updated/);
+});
+
+test('minting an update ticket checks expectedVersion now: a stale version is refused with the update\'s own error', async () => {
+  const { mint, tools, deps } = await setup();
+  const { meta } = await publishArtifact(deps, { title: 'T', html: PAGE, owner: 'alex' });
+  await updateArtifact(deps, { id: meta.id, by: 'alex', expectedVersion: 1, html: PAGE.replace('Hello', 'Two') });
+
+  const rest = await mint('tok_sean', { operation: 'update', id: meta.id, expectedVersion: 1 });
+  assert.equal(rest.status, 409);
+  assert.equal(rest.body.error, 'conflict');
+  assert.equal(rest.body.currentVersion, 2);
+  assert.equal(rest.body.expectedVersion, 1);
+
+  const viaTool = await tools.call('artifact_upload_url', { operation: 'update', id: meta.id, expectedVersion: 1 }, { authorization: 'Bearer tok_sean' });
+  assert.equal(viaTool.isError, true);
+  const error = JSON.parse(viaTool.content[0]!.text) as Record<string, unknown>;
+  assert.deepEqual([error.error, error.currentVersion, error.expectedVersion], ['conflict', 2, 1]);
+  // The very message an update with that version would have produced.
+  const update = await updateArtifact(deps, { id: meta.id, by: 'alex', expectedVersion: 1, html: PAGE }).catch((e) => e);
+  assert.equal(error.message, update.message);
+
+  const current = await mint('tok_sean', { operation: 'update', id: meta.id, expectedVersion: 2 });
+  assert.equal(current.status, 201, 'the current version mints');
+});
+
+test('minting for a caller who may not write says nothing about the version', async () => {
+  const { mint, deps } = await setup();
+  const { meta } = await publishArtifact(deps, { title: 'T', html: PAGE, owner: 'alex' });
+  const refused = await mint('tok_other', { operation: 'update', id: meta.id, expectedVersion: 99 });
+  assert.equal(refused.status, 403);
+  assert.equal('currentVersion' in refused.body, false);
 });
 
 test('replay: a ticket works once, including when two requests race for it', async () => {
@@ -218,4 +251,80 @@ test('ledger: take is single-use and respects expiry', async () => {
   await ledger.put({ ...record, id: 'b' });
   assert.equal(await ledger.take('b', 101), null);
   assert.equal(ledger.capabilities.atomicTake, true);
+});
+
+/* ── ticket ids and the signer domain are the host's to choose (ADR 0012) ───────────────────────────────────── */
+
+const body = (page: string) => ({ ticket: '', scope: '', read: async () => page, declaredBytes: null }) as const;
+
+test('a host id generator and ticket domain: the kit mints a ticket the host can verify, and redeems its own', async () => {
+  const { deps } = await setup();
+  const hostDeps = {
+    ...deps,
+    ticketDomain: 'host-ticket',
+    runtime: { ...deps.runtime, ids: { ...deps.runtime.ids, ticketId: () => 'tk_0123456789abcdef' } },
+  };
+  const minted = await mintUploadTicket(hostDeps, { operation: 'publish', by: 'alex', title: 'Host ticket' });
+  const cut = minted.ticket.lastIndexOf('.');
+  const payload = minted.ticket.slice(0, cut);
+  // What a host's own route sees: its domain, its id, the scope, the expiry, and a signature from the shared signer.
+  assert.match(payload, /^host-ticket\.tk_0123456789abcdef\.new\.\d+$/);
+  assert.equal(await deps.runtime.signer.verify(payload, minted.ticket.slice(cut + 1)), true);
+
+  const redeemed = await redeemUpload(hostDeps, { ...body(PAGE), ticket: minted.ticket, scope: minted.scope });
+  assert.equal(redeemed.operation, 'publish');
+  assert.equal(redeemed.meta.title, 'Host ticket');
+});
+
+test('a host-signed ticket in its own domain redeems through the kit, and a ticket in another domain does not', async () => {
+  const { deps } = await setup();
+  const hostDeps = { ...deps, ticketDomain: 'host-ticket' };
+  const now = Math.floor(deps.runtime.now().getTime() / 1000);
+  await deps.caps.tickets!.put({ id: 'host-made-id', scope: 'new', operation: 'publish', owner: 'alex', expiresAt: now + 60, maxBytes: 1000, params: { title: 'From host' } });
+  const payload = `host-ticket.host-made-id.new.${now + 60}`;
+  const ticket = await deps.runtime.signer.sign(payload);
+  const redeemed = await redeemUpload(hostDeps, { ...body(PAGE), ticket, scope: 'new' });
+  assert.equal(redeemed.meta.title, 'From host');
+
+  await deps.caps.tickets!.put({ id: 'other', scope: 'new', operation: 'publish', owner: 'alex', expiresAt: now + 60, maxBytes: 1000, params: { title: 'X' } });
+  const foreign = await deps.runtime.signer.sign(`ut1.other.new.${now + 60}`);
+  await assert.rejects(redeemUpload(hostDeps, { ...body(PAGE), ticket: foreign, scope: 'new' }), /not valid/);
+});
+
+test('defaults unchanged: ut1, the share-token generator, and a ticket signed by hand before this option existed still redeems', async () => {
+  const { deps } = await setup();
+  const minted = await mintUploadTicket(deps, { operation: 'publish', by: 'alex', title: 'Default' });
+  const payload = minted.ticket.slice(0, minted.ticket.lastIndexOf('.'));
+  const [domain, id] = payload.split('.');
+  assert.equal(domain, 'ut1');
+  assert.match(id!, /^[a-z0-9]{43}$|^share/, 'the ticket id is the share-token generator\'s');
+
+  const now = Math.floor(deps.runtime.now().getTime() / 1000);
+  await deps.caps.tickets!.put({ id: 'legacy', scope: 'new', operation: 'publish', owner: 'alex', expiresAt: now + 60, maxBytes: 1000, params: { title: 'Legacy' } });
+  const legacy = await deps.runtime.signer.sign(`ut1.legacy.new.${now + 60}`);
+  assert.equal((await redeemUpload(deps, { ...body(PAGE), ticket: legacy, scope: 'new' })).meta.title, 'Legacy');
+});
+
+test('a ticket domain or id that would break the signed payload is refused at mint', async () => {
+  const { deps } = await setup();
+  await assert.rejects(mintUploadTicket({ ...deps, ticketDomain: 'a.b' }, { operation: 'publish', by: 'alex', title: 'T' }), /ticketDomain/);
+  await assert.rejects(mintUploadTicket({ ...deps, ticketDomain: '' }, { operation: 'publish', by: 'alex', title: 'T' }), /ticketDomain/);
+  // A dot would split the payload; a slash, `?`, `#` or `%` would not survive as one URL path segment.
+  for (const bad of ['has.dot', 'host/ticket', 'a?b', 'a#b', 'a%2Fb', 'a b', '', 'x'.repeat(129)]) {
+    const odd = { ...deps, runtime: { ...deps.runtime, ids: { ...deps.runtime.ids, ticketId: () => bad } } };
+    await assert.rejects(mintUploadTicket(odd, { operation: 'publish', by: 'alex', title: 'T' }), /ticket id/, JSON.stringify(bad));
+  }
+  const fine = { ...deps, runtime: { ...deps.runtime, ids: { ...deps.runtime.ids, ticketId: () => '0b8e6f1c-4d2a-4c3b-9e7f-1a2b3c4d5e6f' } } };
+  assert.match((await mintUploadTicket(fine, { operation: 'publish', by: 'alex', title: 'T' })).path, /^\/api\/artifacts\/new\/upload\/ut1\.0b8e6f1c-4d2a-4c3b-9e7f-1a2b3c4d5e6f\.new\./);
+});
+
+test('a host-shaped ticket id redeems through the REST route end to end', async () => {
+  const { deps, auth } = await setup();
+  const hostDeps = { ...deps, runtime: { ...deps.runtime, ids: { ...deps.runtime.ids, ticketId: () => '0b8e6f1c-4d2a-4c3b-9e7f-1a2b3c4d5e6f' } } };
+  const api = createApiHandler({ deps: hostDeps, auth, baseUrl: BASE });
+  const minted = await api(new Request(`${BASE}/api/uploads`, { method: 'POST', headers: { authorization: 'Bearer tok_sean', 'content-type': 'application/json' }, body: JSON.stringify({ operation: 'publish', title: 'Hosted id' }) }));
+  const { url } = (await minted.json()) as { url: string };
+  assert.match(url, /upload\/ut1\.0b8e6f1c-4d2a-4c3b-9e7f-1a2b3c4d5e6f\./);
+  const put = await api(new Request(url, { method: 'PUT', body: PAGE }));
+  assert.equal(put.status, 201);
 });

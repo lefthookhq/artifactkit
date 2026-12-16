@@ -23,7 +23,7 @@ single artifact's numbers is normal.
 
 | event | when |
 |---|---|
-| `artifact.published` / `artifact.updated` | a version was added |
+| `artifact.published` / `artifact.updated` | a version was added. `artifact.updated` also reports a title or description change, which adds no version: the event then carries the unchanged `version` |
 | `artifact.shared` / `artifact.unshared` | the public link changed |
 | `artifact.visibility_changed` | the owner changed who may see it beyond themselves — `{ visibility }`, `private` or `team` |
 | `artifact.viewed` | a page was served — `{ version, channel }`, one per GET; HEAD is not a view |

@@ -153,3 +153,29 @@ Capabilities: `atomicConditionalWrite: true` (the `where version = $n`), `consis
 | domain policies | high — changing them changes what every adapter promises |
 
 Anything in the last row needs an ADR, because it changes the contract rather than its vendor.
+
+## How a write reads and commits
+
+A write rebuilds the aggregate from its metadata and only the page bodies it needs: none for a share, unshare,
+visibility change or delete, and the newest version for an update (`edits` apply to it). A read of one version reads
+that version's body and nothing else. The aggregate never offers a body it was not given, so a partial read cannot
+overwrite a stored version.
+
+Only a change to the page or its declared capabilities mints a version. A title or description alone, or an update
+that changes nothing, does not: the first is a metadata-only commit (the version does not move, and `artifact.updated`
+reports the unchanged version), the second writes nothing. `expectedVersion` is checked for all of them.
+
+A change that keeps the version (a rename, a share) cannot be caught by `expectVersion`, so every write also carries
+`expectUpdatedAt`, the row's timestamp as it was read; a metadata-only change moves `updatedAt` strictly forward even
+on a coarse clock. The memory, filesystem, KV and Postgres stores compare it in the same step as the version, so a
+stale writer cannot put an old title back. A store that does not (Supabase today: its write RPC has no such
+parameter, and adding one is a schema change; or a host store that ignores it) is covered by a re-read of the row
+immediately before every write, which narrows the window to one round trip but is not atomic. A host store that
+wraps its own conditional write should compare `expectUpdatedAt` in it.
+
+When the store refuses a commit with `conflict` because another writer got there first (a version moved, or the share
+link was rotated), the write is retried against what is stored now, up to `MAX_COMMIT_RETRIES` (3) more times. A change
+that still applies (a share, a visibility change, a rename) succeeds; one that truly conflicts (a stale
+`expectedVersion`) throws the domain's `conflict` on the fresh read and is not retried. Only a conflict raised by the
+commit is retried, never an error from the use case or from anything else. A host store wrapping its own
+conditional write inherits this by reporting the lost race as `conflict`.
