@@ -281,16 +281,20 @@ words it can act on:
 - No more than 3 pending suggestions per thread and 20 per artifact; the same body and edits within 5 minutes is
   refused as a duplicate.
 
-**Accept** (`POST .../suggestions/{id}/accept`, the viewer's button; no MCP tool) requires edit rights, re-evaluated
-now. It does, in one transaction where the store has one:
+**Accept** (`POST .../suggestions/{id}/accept` with `expectedVersion`, the viewer's button; no MCP tool) requires edit
+rights, re-evaluated now. It does, in one transaction where the store has one:
 
-1. Read the **current** version. If it equals `baseVersion`, apply the edits. If it is later, try to apply the same
-   edits to the current body; they must still match exactly once each. Otherwise the suggestion becomes `stale`, accept
-   answers `conflict` naming the failing edit, and the card offers "Ask the agent to redo this" (a new handoff, section 1).
-2. Re-run `PagePolicy` on the result. A policy that changed since proposal is honoured at accept.
-3. Call `updateArtifact` with `edits`, `expectedVersion: current` and the acceptor as the editor. A concurrent publish
-   loses the race: the accept retries once against the new current, then reports `stale`. **The version never lands on
-   top of a change the acceptor did not see.**
+1. Require `expectedVersion`: the **current version the reviewer's preview was computed against** (the preview
+   returns it, below). If the artifact's current version is no longer that number, accept answers `conflict` with the new
+   version and **applies nothing**; the viewer refreshes the preview and asks the reviewer to confirm again. There is no
+   silent rebase and no automatic retry: a reviewer approves a specific diff against a specific version.
+2. With the version matching, apply the edits to it. If `baseVersion` is earlier than that version, each `oldStr` must
+   still match exactly once, otherwise the suggestion becomes `stale`, accept answers `conflict` naming the failing edit,
+   and the card offers "Ask the agent to redo this" (a new handoff, section 1). Re-run `PagePolicy` on the result; a
+   policy that changed since proposal is honoured at accept.
+3. Call `updateArtifact` with `edits`, the same `expectedVersion` and the acceptor as the editor. A concurrent publish
+   that lands between steps 1 and 3 fails the store's own version guard; accept reports `conflict` and the reviewer
+   re-confirms against the refreshed preview. **The version never lands on top of a change the acceptor did not see.**
 4. Mark the suggestion `accepted` with `resultVersion`; **resolve the thread** (`comment.thread.resolved`, `via:
    'suggestion'`); post a one-line system note ("Applied in v6") so the thread explains itself.
 
@@ -305,7 +309,7 @@ back to the agent" with an instruction field. **Withdraw** is the proposer's. A 
 and marked `stale` if their edits no longer apply; nothing is rewritten silently.
 
 **The preview a person decides on** is computed server-side, against the **current** version, from the stored `edits`:
-`GET .../suggestions/{id}?against=current` returns `{ applies, rebasedFrom?, hunks: [{ before, removed, added, after
+`GET .../suggestions/{id}?against=current` returns `{ currentVersion, applies, rebasedFrom?, hunks: [{ before, removed, added, after
 }] }`, each a plain-text excerpt with about 80 characters of context. The viewer draws it as **escaped text**,
 never as rendered markup (section 7), so the diff is a faithful but inert view of what would change.
 
@@ -530,7 +534,7 @@ byte-identical (golden tests). Sizes: S under 150 lines, M under 500, L over. De
 - **Waiting:** returns at once on a matching row; returns empty at the cap; concurrency caps; a grant removed during a
   wait returns nothing for it; cursor never skips or repeats across `wait` boundaries.
 - **Suggestions:** propose validation (no-match, ambiguous match, policy failure, oversize); accept at equal version, at a
-  later version that still applies, at one that does not (`stale`), and under a racing publish; reject and withdraw;
+  later version that still applies, at one that does not (`stale`), and under a publish that lands after the preview (`conflict`, nothing applied, no silent rebase); reject and withdraw;
   lazy staleness after another accept; the preview equals what accept would write.
 - **Auto-accept:** applied only when every condition holds; each condition's negation, including a single guest or
   commenter comment anywhere in the thread, blocks it; the hourly cap; the version is labelled and restorable.
