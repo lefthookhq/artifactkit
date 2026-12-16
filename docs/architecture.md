@@ -153,3 +153,21 @@ Capabilities: `atomicConditionalWrite: true` (the `where version = $n`), `consis
 | domain policies | high — changing them changes what every adapter promises |
 
 Anything in the last row needs an ADR, because it changes the contract rather than its vendor.
+
+## How a write reads and commits
+
+A write rebuilds the aggregate from its metadata and only the page bodies it needs: none for a share, unshare,
+visibility change or delete, and the newest version for an update (`edits` apply to it). A read of one version reads
+that version's body and nothing else. The aggregate never offers a body it was not given, so a partial read cannot
+overwrite a stored version.
+
+Only a change to the page or its declared capabilities mints a version. A title or description alone, or an update
+that changes nothing, does not: the first is a metadata-only commit (the version does not move, and `artifact.updated`
+reports the unchanged version), the second writes nothing. `expectedVersion` is checked for all of them.
+
+When the store refuses a commit with `conflict` because another writer got there first (a version moved, or the share
+link was rotated), the write is retried against what is stored now, up to `MAX_COMMIT_RETRIES` (3) more times. A change
+that still applies (a share, a visibility change, a rename) succeeds; one that truly conflicts (a stale
+`expectedVersion`) throws the domain's `conflict` on the fresh read and is not retried. Only a conflict raised by the
+commit is retried, never an error from the use case or from anything else. A host store wrapping its own
+conditional write inherits this by reporting the lost race as `conflict`.

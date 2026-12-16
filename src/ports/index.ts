@@ -181,6 +181,11 @@ export interface IdSource {
   artifactId(): ArtifactId;
   threadId(): ThreadId;
   shareToken(): string;
+  /**
+   * Optional: the id of an upload ticket (the ledger key). A host whose ledger constrains ids to its own shape
+   * supplies it; absent, tickets use `shareToken()` as they always have. Must not contain ".".
+   */
+  ticketId?(): string;
 }
 
 /** HMAC in the reference build; swap for KMS or a database-backed token table. */

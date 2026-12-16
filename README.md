@@ -33,8 +33,10 @@ npm run demo      # serves on :8788, prints a share link — publish, share, ser
   would need any of it, and says why in words an agent can act on.
 - **A page is one file.** CSS, JS, images, everything inline; libraries only from an allowlist of
   CDNs. Under 512 KB by default.
-- **Versions are append-only.** Every update is a new version, and an update carries the version it
-  was based on. A stale write is refused with the current version — never a silent overwrite.
+- **Versions are append-only.** Every change to the page (or to the capabilities it declares) is a new
+  version, and an update carries the version it was based on. A stale write is refused with the current
+  version — never a silent overwrite. A title or description alone, or an update that changes nothing,
+  does not mint a version: it commits the metadata and the version stays where it was.
 - **A share link is a capability, not a login.** 43 random characters, revocable, rotatable, and it
   serves the current version without cookies.
 - **A share link can also take a passphrase.** `artifact_share { password }` / `POST /share { password }` /

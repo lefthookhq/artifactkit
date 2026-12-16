@@ -397,7 +397,7 @@ test('failed outbox insertion rolls back document batches, comments, state and s
   }
 });
 
-test('two concurrent share rotations commit one link and one cursor record', async () => {
+test('two concurrent share rotations serialise: the store refuses one commit, the retry rotates again, one link stays live', async () => {
   const { client } = await ready;
   const a = createSupabaseAdapter(client);
   const base = { ...a, runtime: nodeRuntime({ secret: 'test-secret-value-0123456789' }) };
@@ -416,13 +416,15 @@ test('two concurrent share rotations commit one link and one cursor record', asy
   } };
   const rotate = () => shareArtifact(host, { id: meta.id, by: 'owner', rotate: true });
   const settled = await Promise.allSettled([rotate(), rotate()]);
-  const winners = settled.filter((op) => op.status === 'fulfilled');
-  assert.equal(winners.length, 1);
-  const loser = settled.find(op => op.status === 'rejected');
-  assert.equal(loser?.reason.code, 'conflict');
-  const token = winners[0]!.value.token;
-  assert.equal((await a.store.get(meta.id))?.shareToken, token);
-  assert.equal(await a.store.resolveShare(token), meta.id);
-  assert.equal(await a.store.resolveShare(original.token), null);
-  assert.equal((await a.events.since(meta.id, before.cursor, 20)).length, 1);
+  // The store refused one commit (the share link moved under it). That is not a conflict of intent: the loser
+  // re-reads and rotates the link it now finds, as if it had run second.
+  assert.deepEqual(settled.map((op) => op.status), ['fulfilled', 'fulfilled']);
+  const tokens = settled.map((op) => (op as PromiseFulfilledResult<{ token: string }>).value.token);
+  assert.equal(new Set(tokens).size, 2);
+  const live = (await a.store.get(meta.id))?.shareToken;
+  assert.ok(live && tokens.includes(live), 'the stored link is one of the two rotations');
+  assert.equal(await a.store.resolveShare(live), meta.id);
+  for (const stale of [original.token, ...tokens.filter((t) => t !== live)]) assert.equal(await a.store.resolveShare(stale), null);
+  // One cursor record per committed rotation, none for the refused attempt.
+  assert.equal((await a.events.since(meta.id, before.cursor, 20)).length, 2);
 });

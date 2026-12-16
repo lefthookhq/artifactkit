@@ -23,15 +23,30 @@
  */
 
 import { asArtifactId, type Visibility } from '../domain/artifact/artifact.ts';
-import { forbidden, invalid, quotaExceeded, unsupported } from '../domain/errors.ts';
+import { conflict, forbidden, invalid, quotaExceeded, unsupported } from '../domain/errors.ts';
+import type { ArtifactMeta } from '../domain/artifact/artifact.ts';
 import { DEFAULT_LIMITS } from '../domain/policy/contract.ts';
 import { atLeast } from '../domain/level/level.ts';
 import type { UploadTicketRecord } from '../ports/index.ts';
-import { getArtifact, publishArtifact, updateArtifactDetailed, type Deps, type UpdateResult } from './artifacts.ts';
+import { getArtifactMeta, publishArtifact, updateArtifactDetailed, type Deps, type UpdateResult } from './artifacts.ts';
 import { createCapabilityService } from './capabilities/service.ts';
 import { assertWritesOpen } from './write-gate.ts';
 
+/**
+ * The leading segment of a ticket's signed payload, and so its domain separator: a token minted for another
+ * purpose (`v1`, `blob1`) never parses as a ticket. A host that already has a ticket format names its own through
+ * `Deps.ticketDomain`; this default keeps every existing ticket valid.
+ */
 export const TICKET_VERSION = 'ut1';
+
+/** A domain segment sits between dots in the signed payload, so it may not contain one. */
+const TICKET_DOMAIN = /^[A-Za-z0-9_-]{1,32}$/;
+
+const ticketDomainOf = (deps: Deps): string => {
+  const domain = deps.ticketDomain ?? TICKET_VERSION;
+  if (!TICKET_DOMAIN.test(domain)) throw invalid('ticketDomain is 1 to 32 letters, digits, "_" or "-" (it is one dot-separated segment of the signed ticket)');
+  return domain;
+};
 export const NEW_SCOPE = 'new';
 export const DEFAULT_TICKET_TTL_SECONDS = 300;
 export const MAX_TICKET_TTL_SECONDS = 900;
@@ -78,12 +93,13 @@ const ledgerOf = (deps: Deps) => {
 };
 
 /** The same rule as any update: the owner, or someone the grants make an admin. Returns whether it was the grant. */
-async function assertMayUpdate(deps: Deps, id: string, by: string): Promise<{ viaGrant: boolean }> {
-  const { meta } = await getArtifact(deps, id);
-  if (meta.owner === by) return { viaGrant: false };
+async function assertMayUpdate(deps: Deps, id: string, by: string): Promise<{ viaGrant: boolean; meta: ArtifactMeta }> {
+  // Metadata only: who may write needs no page body.
+  const meta = await getArtifactMeta(deps, id);
+  if (meta.owner === by) return { viaGrant: false, meta };
   const ctx = await createCapabilityService(deps).context({ artifactId: id, principal: { id: by, guest: false } });
   if (!atLeast(ctx.level, 'admin')) throw forbidden('Updating a page needs the owner or an admin grant', { id });
-  return { viaGrant: true };
+  return { viaGrant: true, meta };
 }
 
 export async function mintUploadTicket(deps: Deps, input: MintUploadInput): Promise<MintedUpload> {
@@ -100,7 +116,17 @@ export async function mintUploadTicket(deps: Deps, input: MintUploadInput): Prom
       throw invalid('An update ticket needs expectedVersion: read the artifact first and pass the version you saw');
     }
     scope = asArtifactId(input.id);
-    await assertMayUpdate(deps, scope, input.by);
+    const { meta } = await assertMayUpdate(deps, scope, input.by);
+    // The same rule as the update itself, applied now: a ticket for a version that is already stale is refused with
+    // the same error, so the agent re-reads before it uploads a page rather than after. (Redeem checks again; a
+    // write can land in the minutes between.) After the permission check, so a caller who may not write learns nothing.
+    if (input.expectedVersion !== meta.version) {
+      throw conflict('The artifact changed since it was read; re-read it and retry', {
+        id: meta.id,
+        expectedVersion: input.expectedVersion,
+        currentVersion: meta.version,
+      });
+    }
     params.expectedVersion = input.expectedVersion;
     if (typeof input.title === 'string') params.title = input.title;
   } else {
@@ -115,13 +141,17 @@ export async function mintUploadTicket(deps: Deps, input: MintUploadInput): Prom
 
   const ttl = Math.min(Math.max(Math.floor(input.ttlSeconds ?? DEFAULT_TICKET_TTL_SECONDS), 10), MAX_TICKET_TTL_SECONDS);
   const now = Math.floor(deps.runtime.now().getTime() / 1000);
-  const id = deps.runtime.ids.shareToken();
+  // The ticket id comes from its own generator when the host supplies one (its ledger may constrain the shape);
+  // otherwise from the share-token generator, byte for byte as before.
+  const id = deps.runtime.ids.ticketId?.() ?? deps.runtime.ids.shareToken();
+  if (typeof id !== 'string' || id === '' || id.includes('.')) throw invalid('A ticket id is a non-empty string without "."');
+  const domain = ticketDomainOf(deps);
   const expiresAt = now + ttl;
   const maxBytes = maxBytesOf(deps);
   const record: UploadTicketRecord = { id, scope, operation: input.operation, owner: input.by, expiresAt, maxBytes, params };
   await ledger.put(record);
 
-  const payload = `${TICKET_VERSION}.${id}.${scope}.${expiresAt}`;
+  const payload = `${domain}.${id}.${scope}.${expiresAt}`;
   // `sign` returns the whole token (`payload.signature`), as it does for view tokens.
   const ticket = await deps.runtime.signer.sign(payload);
   return { ticket, scope, path: `/api/artifacts/${scope}/upload/${ticket}`, expiresAt, maxBytes };
@@ -154,7 +184,7 @@ export async function redeemUpload(deps: Deps, input: RedeemInput): Promise<Rede
   const payload = input.ticket.slice(0, cut);
   if (!(await deps.runtime.signer.verify(payload, input.ticket.slice(cut + 1)))) throw bad();
   const [version, id, scope, exp] = payload.split('.');
-  if (version !== TICKET_VERSION || !id || !scope || !exp || !/^\d{1,12}$/.test(exp)) throw bad();
+  if (version !== ticketDomainOf(deps) || !id || !scope || !exp || !/^\d{1,12}$/.test(exp)) throw bad();
   if (Number(exp) < now) throw forbidden('This upload ticket has expired; ask for a new one');
   if (scope !== input.scope) throw forbidden('This upload ticket is for a different artifact');
 

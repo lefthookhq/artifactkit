@@ -156,7 +156,7 @@ test('notes surface in the tool results for publish and update', async () => {
   const published = await callTool(tools, 'artifact_publish', { title: 'T', html: FRAGMENT, normalize: true });
   assert.equal(published.notes[0].code, 'wrapped_fragment');
   assert.equal(published.note, published.notes[0].message);
-  const updated = await callTool(tools, 'artifact_update', { id: published.id, expectedVersion: 1, html: FRAGMENT, normalize: true });
+  const updated = await callTool(tools, 'artifact_update', { id: published.id, expectedVersion: 1, html: `${FRAGMENT}<p>more</p>`, normalize: true });
   assert.equal(updated.version, 2);
   assert.equal(updated.note, updated.notes[0].message);
   const plain = await callTool(tools, 'artifact_update', { id: published.id, expectedVersion: 2, html: PAGE });

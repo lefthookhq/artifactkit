@@ -274,10 +274,11 @@ describe('REST /data and the artifact_data MCP tool', () => {
     assert.equal(created.body.contract, 'claude-0.2.75');
     const kept = await text('artifact_update', { id: created.body.id, expectedVersion: 1, title: 'T2' });
     assert.deepEqual(Object.keys(kept.body.capabilities).sort(), ['artifact', 'db']);
-    const bad = await text('artifact_update', { id: created.body.id, expectedVersion: 2, capabilities: { dbb: {} } });
+    // A title alone is a metadata-only change: the version does not move.
+    const bad = await text('artifact_update', { id: created.body.id, expectedVersion: 1, capabilities: { dbb: {} } });
     assert.equal(bad.error, true);
     assert.match(bad.body.message, /Did you mean "db"/);
-    const cleared = await text('artifact_update', { id: created.body.id, expectedVersion: 2, capabilities: {} });
+    const cleared = await text('artifact_update', { id: created.body.id, expectedVersion: 1, capabilities: {} });
     assert.deepEqual(cleared.body.capabilities, {});
     const listed = await text('artifact_list', {});
     assert.deepEqual(listed.body.artifacts[0].capabilities, {});

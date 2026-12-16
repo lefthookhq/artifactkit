@@ -376,7 +376,8 @@ for (const { name, make } of stores) {
 
     await updateArtifact(deps, { id, by: 'alex', expectedVersion: 1, title: 'T2' });
     const afterUpdate = await getArtifact(deps, id);
-    assert.equal(afterUpdate.meta.version, 2);
+    assert.equal(afterUpdate.meta.version, 1, 'a rename is a metadata-only commit');
+    assert.equal(afterUpdate.meta.title, 'T2');
     assert.equal(afterUpdate.meta.ownerOrg, 'acme');
     assert.deepEqual((await listArtifacts(deps, 'alex')).map((m) => m.ownerOrg), ['acme']);
 

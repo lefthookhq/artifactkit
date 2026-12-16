@@ -607,7 +607,7 @@ for (const { name, make } of storeCases) {
     assert.equal('visibility' in ((await store.get(id)) ?? {}), false);
     assert.equal((await setArtifactVisibility(deps, { id, by: 'alex', visibility: 'team' })).meta.visibility, 'team');
     assert.equal((await store.get(id))?.visibility, 'team');
-    assert.equal((await store.get(id))?.version, 2, 'a visibility change does not move the version');
+    assert.equal((await store.get(id))?.version, 1, 'neither a visibility change nor a rename moves the version');
     await assert.rejects(setArtifactVisibility(deps, { id, by: 'bea', visibility: 'private' }), /Only the owner/);
   });
 
