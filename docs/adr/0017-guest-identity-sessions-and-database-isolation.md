@@ -169,8 +169,10 @@ Idempotent. It produces, for the kit's own tables:
   `usage` on the kit schema only; explicit grants only; default privileges never grant to it.
 - `force row level security` policies for that role: `artifact_meta` readable when `id` is among the holder's live guest
   grants; page bodies readable only through a security-barrier view `guest_current_page` joined to the artifact's current
-  version (a guest cannot select older versions); comment threads and comments readable by the visibility rules of
-  section 1 and **writable only through functions** (below), never by direct `insert`.
+  version (a guest cannot select older versions); comment threads and comments **readable only through a security-barrier view**
+  (`guest_visible_comments`) that applies the visibility rules of section 1, the `reviewers` audience of pending suggestions,
+  the credential's role and the session's exclusions, and **writable only through functions** (below), never by direct
+  `insert`; the role has no privilege on the comment tables themselves.
 - `SECURITY DEFINER` functions with a pinned `search_path` that are the guest's whole write API:
   `guest_add_comment`, `guest_reply`, `guest_resolve_own_thread`, `guest_add_suggestion`. Each re-checks the grant live,
   forces the author to the holder, forces the agent origin for agent credentials, enforces the caps and the visibility
