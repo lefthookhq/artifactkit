@@ -71,9 +71,14 @@ interface AccessSettings {              // existing: grants, link, linkAgent, ag
   approval when `agent.approval` is true **or** `editMode` is `suggest`. Direct edit therefore needs `editMode: 'direct'`
   **and** `approval: false`; the human guest's mode is never looser than the agent's.
 - **`commentVisibility`** and **`agentsSeeAllComments`** filter at the use-case layer, before any tool or route formats a
-  response: a thread is visible to a guest if the author is an owner or editor, the guest itself (including its agent),
+  response: a comment is visible to a guest if its author is an owner or editor, the guest itself (including its agent),
   or `commentVisibility` is `all` (humans) or `agentsSeeAllComments` is true (agents). Owners and editors see everything.
-  The filter is one function, `visibleThreads(principal, settings, threads)`, so no route can forget it.
+  **The rule applies per comment, not per thread.** Threads mix authors (a staff comment with replies from two guests), so
+  filtering on the thread's first author would still hand guest B's agent guest A's reply: the disclosure and the
+  injection channel this section closes. For a principal that may not see a comment, the comment is **omitted from its
+  thread** and the thread carries only `hiddenReplies: <count>` (no body, no author, no timestamp). A thread with no visible
+  comment is omitted entirely. The filter is one function, `visibleComments(principal, settings, threads)`, so no route can
+  forget it, and the SQL view in section 4 implements the same predicate.
 
 ### 2. Identity once: `GuestIdentityVerifier` and `GuestDirectory`
 
@@ -154,6 +159,10 @@ ADR 0013's `Proposal`, `ProposalStore`, `artifact_proposals`, `artifact_proposal
 - Accepting is an owner or editor action; a guest, including the author, never accepts. The new version's `createdBy` is
   the author and the event records `acceptedBy`, as 0013 (f) specified.
 - `editMode: 'direct'` keeps 0013's direct path with `expectedVersion` and `conflict` without HTML.
+  The guest database role of section 4 has **no function that creates a version**, so a direct guest edit cannot run under
+  that role. A host that wants `direct` supplies its own narrowly scoped writer (a further `SECURITY DEFINER` function
+  that checks the live grant, the session, the edit mode and `expectedVersion`) and takes the review that implies; the kit
+  does not generate one in this ADR.
 
 ### 4. Postgres guest role and row-level security
 
@@ -264,7 +273,7 @@ unaffected).
 Ordered, each independently releasable and inert until used. Sizes as in ADR 0013.
 
 1. **Grant and settings fields**: `expiresAt`, `editMode`, `commentVisibility`, `agentsSeeAllComments` in
-   `normaliseAccess`/`readAccess`, `levelFor` expiry, `visibleThreads`, `grant.expired`; memory adapter and conformance. M.
+   `normaliseAccess`/`readAccess`, `levelFor` expiry, `visibleComments`, `grant.expired`; memory adapter and conformance. M.
 2. **Verifier and directory ports**: types, memory implementations, the conformance suite, keyed-digest fix for the memory
    code store, `GuestPrincipal.sessionId`, directory consulted in the guest policy, uniform refusals, `GuestPolicyGate`,
    new events. M/L.
