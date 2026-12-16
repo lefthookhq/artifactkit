@@ -180,7 +180,9 @@ const tools = createArtifactTools(deps, {
   type into wire errors. (The kit's own handler-level errors are still caught and passed to the hook; only what the
   hook throws escapes.)
 
-`notes` is the page-policy notes the call produced (publish and update; an empty list for every other tool). An `allowed` set of actions is not offered: the kit has no authorization policy yet. Not part of this change: redacting share URLs.
+`notes` is the page-policy notes the call produced (publish and update; an empty list for every other tool). `allowed` is
+the set of actions the caller may take on `meta` (everything for its owner; `read` and `comment` as the host's policy
+answered for anyone else), present when the call acted on one artifact; see [Visibility and read policy](visibility.md).
 
 ### Owner organisation
 
@@ -202,6 +204,12 @@ Supabase need the `owner_org` column:** run the idempotent schema (`adapter.sche
 reads or writes unless created with `keepsOwnerOrg: true`, so an unmigrated deployment that does not set the flag
 is unaffected. On Supabase, enabling the flag against a schema that has not been re-run would silently drop the
 organisation (the old `artifactkit_put` ignores the extra key), so re-run the migration first.
+
+## Letting a team read and comment
+
+Reads and comments are owner-only by default. A host whose artifacts are team-readable passes an `ArtifactPolicy` in
+`Deps` and, usually, a store that keeps `visibility`; the whole story, with the options, the per-tool table and the
+store changes, is in [Visibility and read policy](visibility.md).
 
 ## Compatibility notes
 

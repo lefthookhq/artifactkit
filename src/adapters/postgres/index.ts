@@ -15,7 +15,7 @@ import type { DeclaredCapabilities } from '../../domain/capability/registry.ts';
 import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
 import { readOrigin } from '../../domain/comment/origin.ts';
 import { conflict, invalid } from '../../domain/errors.ts';
-import type { ArtifactStore, BodyStore, CommentStore, DocStore, GrantStore, InviteStore, StateStore, UploadTicketLedger, OwnerOrgOption } from '../../ports/index.ts';
+import type { ArtifactStore, BodyStore, CommentStore, DocStore, GrantStore, InviteStore, StateStore, UploadTicketLedger, StoreMetadataOptions } from '../../ports/index.ts';
 import { POSTGRES_DIALECT, postgresDialect, runtimeSchemaSql } from '../sql/runtime-schema.ts';
 import { createRpcDocStore, createRpcGrantStore, type RpcCall, type RpcDocStoreOptions } from '../sql/rpc-stores.ts';
 import { createPostgresStateStore, stateSchemaSql } from './state.ts';
@@ -62,7 +62,7 @@ export interface PgAdapter {
   readonly schemaName: string | null;
 }
 
-export interface PostgresAdapterOptions extends RpcDocStoreOptions, PgSchemaOption, OwnerOrgOption {}
+export interface PostgresAdapterOptions extends RpcDocStoreOptions, PgSchemaOption, StoreMetadataOptions {}
 
 const coreSchemaSql = (names: PgNames): string => {
   const q = names.qualify;
@@ -146,6 +146,10 @@ alter table ${q('artifact_meta')} add column if not exists share_password_hash t
 -- ADR 0011: the publisher's organisation, advisory metadata for the host's own policy. Nullable and only read
 -- or written by an adapter created with { keepsOwnerOrg: true }; every other adapter never names the column.
 alter table ${q('artifact_meta')} add column if not exists owner_org text;
+
+-- ADR 0011: who may see the artifact beyond its owner ('team'; null reads as private). Nullable and only read or
+-- written by an adapter created with { keepsVisibility: true }; every other adapter never names the column.
+alter table ${q('artifact_meta')} add column if not exists visibility text;
 `;
 };
 
@@ -255,11 +259,23 @@ export function createPostgresAdapter(rawPool: PgLike, options: PostgresAdapterO
 
   const events = createPostgresEventLog(pool, sub);
   const keepsOwnerOrg = options.keepsOwnerOrg === true;
+  const keepsVisibility = options.keepsVisibility === true;
   // The column list is unchanged unless the host opted in, so the default SQL is what it always was.
-  const metaColumns = `id, title, description, owner, version, share_token, created_at, updated_at, capabilities, contract, share_password_hash${keepsOwnerOrg ? ', owner_org' : ''}`;
+  const metaColumns = `id, title, description, owner, version, share_token, created_at, updated_at, capabilities, contract, share_password_hash${keepsOwnerOrg ? ', owner_org' : ''}${keepsVisibility ? ', visibility' : ''}`;
+  const withVersions = async (rows: Record<string, unknown>[]): Promise<ArtifactMeta[]> => {
+    const out = [] as ArtifactMeta[];
+    for (const row of rows) {
+      const versions = await pool.query(
+        `select version, bytes, created_by, created_at from ${q('artifact_version')} where artifact_id = $1 order by version asc`,
+        [row.id as string],
+      );
+      out.push(toMeta(row, versions.rows));
+    }
+    return out;
+  };
   const store: ArtifactStore = {
     defaultEventLog: events,
-    capabilities: { atomicConditionalWrite: true, consistentListings: true, transactionalBodies: true, keepsRuntimeDeclaration: true, ...(keepsOwnerOrg ? { keepsOwnerOrg: true } : {}) },
+    capabilities: { atomicConditionalWrite: true, consistentListings: true, transactionalBodies: true, keepsRuntimeDeclaration: true, ...(keepsOwnerOrg ? { keepsOwnerOrg: true } : {}), ...(keepsVisibility ? { keepsVisibility: true } : {}) },
 
     async get(id) {
       const meta = await pool.query(
@@ -280,12 +296,17 @@ export function createPostgresAdapter(rawPool: PgLike, options: PostgresAdapterO
     async put(meta, options) {
       const expect = options?.expectVersion;
       if (expect === null) {
+        // Optional columns are appended in a fixed order, so the placeholders follow the values.
+        const extra: { column: string; value: string | null }[] = [
+          ...(keepsOwnerOrg ? [{ column: 'owner_org', value: meta.ownerOrg ?? null }] : []),
+          ...(keepsVisibility ? [{ column: 'visibility', value: meta.visibility ?? null }] : []),
+        ];
         const inserted = await pool.query(
-          `insert into ${q('artifact_meta')} (id, title, description, owner, version, share_token, created_at, updated_at, capabilities, contract, share_password_hash${keepsOwnerOrg ? ', owner_org' : ''})
-           values ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11${keepsOwnerOrg ? ',$12' : ''})
+          `insert into ${q('artifact_meta')} (id, title, description, owner, version, share_token, created_at, updated_at, capabilities, contract, share_password_hash${extra.map((e) => `, ${e.column}`).join('')})
+           values ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11${extra.map((_, i) => `,$${12 + i}`).join('')})
            on conflict (id) do nothing
            returning id`,
-          [meta.id, meta.title, meta.description, meta.owner, meta.version, meta.shareToken, meta.createdAt, meta.updatedAt, ...declaration(meta), ...(keepsOwnerOrg ? [meta.ownerOrg ?? null] : [])],
+          [meta.id, meta.title, meta.description, meta.owner, meta.version, meta.shareToken, meta.createdAt, meta.updatedAt, ...declaration(meta), ...extra.map((e) => e.value)],
         );
         if (inserted.rows.length === 0) throw conflict('An artifact with this id already exists', { id: meta.id });
         await writeVersions(meta);
@@ -296,10 +317,10 @@ export function createPostgresAdapter(rawPool: PgLike, options: PostgresAdapterO
         const updated = await pool.query(
           `update ${q('artifact_meta')}
               set title = $2, description = $3, version = $4, share_token = $5, updated_at = $6,
-                  capabilities = $8::jsonb, contract = $9, share_password_hash = $10
+                  capabilities = $8::jsonb, contract = $9, share_password_hash = $10${keepsVisibility ? ', visibility = $11' : ''}
             where id = $1 and version = $7
             returning id`,
-          [meta.id, meta.title, meta.description, meta.version, meta.shareToken, meta.updatedAt, expect, ...declaration(meta)],
+          [meta.id, meta.title, meta.description, meta.version, meta.shareToken, meta.updatedAt, expect, ...declaration(meta), ...(keepsVisibility ? [meta.visibility ?? null] : [])],
         );
         if (updated.rows.length === 0) {
           const current = await pool.query(`select version from ${q('artifact_meta')} where id = $1`, [meta.id]);
@@ -317,9 +338,9 @@ export function createPostgresAdapter(rawPool: PgLike, options: PostgresAdapterO
       // No expectation: a plain replace (used by share/unshare, which do not change the version).
       const updated = await pool.query(
         `update ${q('artifact_meta')} set title = $2, description = $3, version = $4, share_token = $5, updated_at = $6,
-                capabilities = $7::jsonb, contract = $8, share_password_hash = $9
+                capabilities = $7::jsonb, contract = $8, share_password_hash = $9${keepsVisibility ? ', visibility = $10' : ''}
           where id = $1 returning id`,
-        [meta.id, meta.title, meta.description, meta.version, meta.shareToken, meta.updatedAt, ...declaration(meta)],
+        [meta.id, meta.title, meta.description, meta.version, meta.shareToken, meta.updatedAt, ...declaration(meta), ...(keepsVisibility ? [meta.visibility ?? null] : [])],
       );
       if (updated.rows.length === 0) throw conflict('No such artifact', { id: meta.id });
     },
@@ -341,16 +362,36 @@ export function createPostgresAdapter(rawPool: PgLike, options: PostgresAdapterO
            from ${q('artifact_meta')} where owner = $1 order by updated_at desc limit $2`,
         [owner, options?.limit ?? 50],
       );
-      const out = [] as ArtifactMeta[];
-      for (const row of rows.rows) {
-        const versions = await pool.query(
-          `select version, bytes, created_by, created_at from ${q('artifact_version')} where artifact_id = $1 order by version asc`,
-          [row.id as string],
-        );
-        out.push(toMeta(row, versions.rows));
-      }
-      return out;
+      return withVersions(rows.rows);
     },
+
+    ...(keepsVisibility
+      ? {
+          async listVisible(query: { owner: string; org?: string; limit: number }) {
+            // The same rule as `isVisibleTo` (domain/visibility.ts). The organisation is only consulted when this
+            // adapter keeps it; an artifact that records none is admitted to any caller's organisation.
+            const orgMatch = keepsOwnerOrg ? ' and (owner_org is null or owner_org = $2)' : '';
+            const orgParams = keepsOwnerOrg ? [query.org ?? null] : [];
+            if (query.limit <= 0) {
+              // No page was asked for, so no row can carry the count: ask for it alone.
+              const counted = await pool.query(
+                `select count(*) as total_count from ${q('artifact_meta')} where owner = $1 or (visibility = 'team'${orgMatch})`,
+                [query.owner, ...orgParams],
+              );
+              return { items: [], total: Number(counted.rows[0]?.total_count ?? 0) };
+            }
+            const rows = await pool.query(
+              `select ${metaColumns}, count(*) over () as total_count
+                 from ${q('artifact_meta')}
+                where owner = $1 or (visibility = 'team'${orgMatch})
+                order by updated_at desc limit $${keepsOwnerOrg ? 3 : 2}`,
+              [query.owner, ...orgParams, query.limit],
+            );
+            const total = rows.rows.length === 0 ? 0 : Number(rows.rows[0]!.total_count);
+            return { items: await withVersions(rows.rows), total };
+          },
+        }
+      : {}),
 
     async putShare(token, id) {
       await pool.query(
@@ -500,6 +541,7 @@ function toMeta(row: Record<string, unknown>, versions: Record<string, unknown>[
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
     ...(typeof row.owner_org === 'string' && row.owner_org !== '' ? { ownerOrg: row.owner_org } : {}),
+    ...(row.visibility === 'team' ? { visibility: 'team' as const } : {}),
     // A row with no declaration stays exactly as it was before ADR 0007 (no keys), so metadata read
     // from here equals what memory returns for the same publish.
     ...(row.capabilities == null

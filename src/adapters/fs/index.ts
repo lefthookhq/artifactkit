@@ -8,8 +8,9 @@ import { mkdir, readdir, readFile, rm, writeFile, rename } from 'node:fs/promise
 import { dirname, join } from 'node:path';
 import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts';
 import { normalizeThread, type ThreadId, type ThreadState } from '../../domain/comment/thread.ts';
+import { selectVisible } from '../../domain/visibility.ts';
 import { docStoreOverState } from '../docstore/over-state.ts';
-import type { ArtifactStore, BodyStore, CommentStore, AssetStore, DocStore, GrantStore, LeadStore, StateStore, OwnerOrgOption } from '../../ports/index.ts';
+import type { ArtifactStore, BodyStore, CommentStore, AssetStore, DocStore, GrantStore, LeadStore, StateStore, StoreMetadataOptions } from '../../ports/index.ts';
 import { createFsStateStore } from './state.ts';
 import { createFsEventLog } from './events.ts';
 import { createFsLeadStore } from './lead.ts';
@@ -52,7 +53,7 @@ const readJson = async <T>(path: string): Promise<T | null> => {
   }
 };
 
-export function createFsAdapter(root: string, options: OwnerOrgOption = {}): FsAdapter {
+export function createFsAdapter(root: string, options: StoreMetadataOptions = {}): FsAdapter {
   const metaPath = (id: string) => join(root, 'artifacts', `${id}.json`);
   const bodyPath = (key: string) => join(root, 'bodies', `${key}.html`);
   const sharePath = (token: string) => join(root, 'shares', `${token}.json`);
@@ -61,7 +62,7 @@ export function createFsAdapter(root: string, options: OwnerOrgOption = {}): FsA
   const events = createFsEventLog(root);
   const store: ArtifactStore = {
     defaultEventLog: events,
-    capabilities: { atomicConditionalWrite: false, consistentListings: true, transactionalBodies: false, keepsRuntimeDeclaration: true, ...(options.keepsOwnerOrg === true ? { keepsOwnerOrg: true } : {}) },
+    capabilities: { atomicConditionalWrite: false, consistentListings: true, transactionalBodies: false, keepsRuntimeDeclaration: true, ...(options.keepsOwnerOrg === true ? { keepsOwnerOrg: true } : {}), ...(options.keepsVisibility === true ? { keepsVisibility: true } : {}) },
 
     async get(id) {
       return readJson<ArtifactMeta>(metaPath(id));
@@ -102,6 +103,17 @@ export function createFsAdapter(root: string, options: OwnerOrgOption = {}): FsA
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
         .slice(0, options?.limit ?? 50);
     },
+
+    ...(options.keepsVisibility === true
+      ? {
+          async listVisible(query: { owner: string; org?: string; limit: number }) {
+            const dir = join(root, 'artifacts');
+            const files = await readdir(dir).catch(() => [] as string[]);
+            const metas = await Promise.all(files.filter((f) => f.endsWith('.json')).map((f) => readJson<ArtifactMeta>(join(dir, f))));
+            return selectVisible(metas.filter((m): m is ArtifactMeta => m !== null), query);
+          },
+        }
+      : {}),
 
     async putShare(token, id) {
       await writeAtomic(sharePath(token), JSON.stringify({ id }));

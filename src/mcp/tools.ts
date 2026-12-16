@@ -10,13 +10,17 @@ import {
   deleteArtifact,
   getArtifact,
   listArtifacts,
+  listVisibleArtifacts,
   publishArtifact,
+  setArtifactVisibility,
   shareArtifact,
   unshareArtifactResult,
   updateArtifactDetailed,
+  assertStoreKeepsVisibility,
   toCode,
   type Deps,
 } from '../application/artifacts.ts';
+import { ALL_ACTIONS, admittedByPolicy, mayAccess, scopeFor, type ArtifactAction, type DefaultVisibility } from '../application/policy.ts';
 import { noteFields, type PageNote } from '../application/page-policy.ts';
 import { createStateService } from '../application/state.ts';
 import { searchVersions, validateQuery, validateLimit, validateArtifactId, REGEX_UNSUPPORTED, SEARCH_BOUNDS } from '../application/search.ts';
@@ -29,7 +33,7 @@ import { isLevel } from '../domain/level/level.ts';
 import { DEFAULT_LIMITS, type Limits } from '../domain/policy/contract.ts';
 import { DomainError, type DomainErrorCode } from '../domain/errors.ts';
 import { assertWritesOpen, type WriteOp } from '../application/write-gate.ts';
-import type { ArtifactMeta } from '../domain/artifact/artifact.ts';
+import { isVisibility, type ArtifactMeta, type Visibility } from '../domain/artifact/artifact.ts';
 import { readUsage, type UsageProvider } from './usage.ts';
 import { restoreVersion, resolveReviewThread, getReviewSnapshot, getReviewComments, postReviewReply, pollReviewEvents, addReviewComment } from '../application/review.ts';
 import { ORIGIN_LIMITS, ORIGIN_SESSION_PATTERN, validateOrigin, type CommentOrigin } from '../domain/comment/origin.ts';
@@ -104,6 +108,12 @@ export interface ToolSuccessContext {
   readonly meta?: ArtifactMeta;
   /** The page-policy notes this call produced (publish and update); empty for every other tool. */
   readonly notes: readonly PageNote[];
+  /**
+   * What this caller may do to `meta`, when the call acted on one artifact: everything for its owner; for anyone
+   * else `read` and `comment` as the host's `ArtifactPolicy` answered them. `write` and `manage` are the owner's
+   * alone today. Absent when the call has no single artifact (a list, a usage check).
+   */
+  readonly allowed?: ReadonlySet<ArtifactAction>;
 }
 
 /** What a host's `responses.failure` is told about a call that failed. */
@@ -174,6 +184,15 @@ export interface ToolOptions {
   readonly agentAuthorName?: (input: { readonly origin: CommentOrigin; readonly principal: Principal }) => string;
   readonly usage?: UsageProvider;
   /**
+   * The visibility a new artifact gets when it is published through these tools (ADR 0011): `'private'` (the kit's
+   * own default) or `'team'`, or a function of the publisher evaluated at each publish so a setting can change
+   * without a restart. Read once, when the artifact is published, and stamped on it: changing it later never alters
+   * an artifact that already exists, and the owner changes a single artifact with `artifact_visibility`. A fixed
+   * `'team'` on a store that does not keep visibility throws here, at construction; a function that answers `'team'`
+   * on such a store is refused as `unsupported` at that publish. REST publishes do not use it.
+   */
+  readonly defaultVisibility?: DefaultVisibility;
+  /**
    * List and answer only these tools (see `TOOL_GROUPS` for named sets). A name this kit has never had
    * throws at construction. A tool that is not listed is also refused in `call()`, with the same
    * "Unknown tool" answer as a name that does not exist, so the two cannot be told apart.
@@ -184,8 +203,8 @@ export interface ToolOptions {
   /**
    * Do not list, and refuse in `call()`, a tool whose dependency is not wired: `webhook_*` without
    * `deps.webhooks`, `artifact_state_*` without `deps.state`, `artifact_data` without `deps.caps.docs`,
-   * `artifact_upload_url` without `deps.caps.tickets`. Default false: today those tools are listed and answer
-   * `unsupported`.
+   * `artifact_upload_url` without `deps.caps.tickets`, `artifact_visibility` without a store that keeps visibility.
+   * Default false: today those tools are listed and answer `unsupported`.
    */
   readonly hideUnwired?: boolean;
 }
@@ -471,6 +490,21 @@ const SPECS: readonly ToolSpec[] = [
     inputSchema: { type: 'object', required: ['id'], properties: { id: ARTIFACT_ID }, additionalProperties: false },
   },
   {
+    name: 'artifact_visibility',
+    title: 'Set who can see an artifact',
+    description:
+      'Choose who may see and comment on one of your artifacts beyond you: "private" (only you) or "team" (the people ' +
+      'your host treats as your team can read it and comment; they still cannot change, share or delete it). ' +
+      'Only the owner can change it. It does not create or remove a public link; use artifact_share for that.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      required: ['id', 'visibility'],
+      properties: { id: ARTIFACT_ID, visibility: { type: 'string', enum: ['private', 'team'] } },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'artifact_state_get',
     title: 'Read artifact state',
     description:
@@ -607,6 +641,8 @@ export const TOOL_GROUPS = Object.freeze({
   write: Object.freeze(['artifact_publish', 'artifact_update', 'artifact_upload_url', 'artifact_restore', 'artifact_delete']),
   /** Share links. */
   share: Object.freeze(['artifact_share', 'artifact_unshare']),
+  /** Who beyond the owner may see an artifact. Opt-in: it is listed only when `only` names it. */
+  visibility: Object.freeze(['artifact_visibility']),
   /** Per-artifact state and the document store. */
   state: Object.freeze(['artifact_state_get', 'artifact_state_set', 'artifact_state_list', 'artifact_data']),
   /** Webhook subscriptions. */
@@ -620,6 +656,7 @@ const TOOL_WRITE_OPS: Readonly<Record<string, WriteOp>> = Object.freeze({
   artifact_upload_url: 'upload_mint',
   artifact_share: 'share',
   artifact_unshare: 'unshare',
+  artifact_visibility: 'visibility',
   artifact_delete: 'delete',
   artifact_restore: 'restore',
   artifact_state_set: 'state_write',
@@ -652,16 +689,38 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
     upload: options.urls?.upload ?? fallbackUrls.upload,
   };
   const fields = options.resultFields ?? {};
+  if (options.defaultVisibility !== undefined && typeof options.defaultVisibility !== 'function') {
+    if (!isVisibility(options.defaultVisibility)) throw new Error('defaultVisibility is "private", "team" or a function returning one');
+    // Fails here, not on the first publish, when a store that cannot keep visibility is asked for team.
+    if (options.defaultVisibility === 'team') assertStoreKeepsVisibility(deps);
+  }
+  /** The default for a publish by `principal`, read now and stamped on the new artifact. */
+  const defaultVisibilityFor = async (principal: Principal): Promise<Visibility> => {
+    const configured = options.defaultVisibility;
+    if (configured === undefined) return 'private';
+    const value = typeof configured === 'function' ? await configured({ principal }) : configured;
+    if (!isVisibility(value)) throw new Error('defaultVisibility returned something other than "private" or "team"');
+    if (value === 'team') assertStoreKeepsVisibility(deps);
+    return value;
+  };
+  const showsVisibility = deps.store.capabilities.keepsVisibility === true;
 
-  const view = (meta: ArtifactMeta) => {
+  /**
+   * One artifact as the tools show it, to `viewer`. A share link is a bearer capability, so `shareUrl` is only
+   * ever the owner's to see: anyone else the host's policy lets read the artifact gets `null` (ADR 0011).
+   * `visibility` and `mine` appear only on a mount that can have them (a store that keeps visibility, a policy), so
+   * every other mount's payload is exactly what it was.
+   */
+  const view = (meta: ArtifactMeta, viewer: Principal) => {
     const url = urls.view(meta.id);
+    const owns = meta.owner === viewer.id;
     return {
       id: meta.id,
       title: meta.title,
       description: meta.description,
       version: meta.version,
       versions: meta.versions.map((v) => ({ version: v.version, bytes: v.bytes, createdAt: v.createdAt })),
-      shareUrl: meta.shareToken ? urls.share(meta.shareToken) : null,
+      shareUrl: meta.shareToken && owns ? urls.share(meta.shareToken) : null,
       passwordProtected: Boolean(meta.sharePasswordHash),
       url,
       capabilities: meta.capabilities ?? {},
@@ -669,6 +728,8 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
       // Additive and opt-in, appended last so the default payload is untouched.
       ...(fields.bytes ? { bytes: meta.versions.find((v) => v.version === meta.version)?.bytes ?? 0 } : {}),
       ...(fields.viewerUrl ? { viewerUrl: url } : {}),
+      ...(showsVisibility ? { visibility: meta.visibility ?? 'private' } : {}),
+      ...(deps.policy ? { mine: owns } : {}),
     };
   };
 
@@ -679,11 +740,23 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
     return validateOrigin(args.origin);
   };
   /** The byline: the principal's own name, or "<agent> for <principal>" when the comment declares an origin. */
-  const bylineFor = (principal: Principal, origin: CommentOrigin | null): string => {
-    if (!origin) return principal.label || 'Artifact owner';
+  const bylineFor = (principal: Principal, origin: CommentOrigin | null, fallback = 'Artifact owner'): string => {
+    if (!origin) return principal.label || fallback;
     const hosted = options.agentAuthorName?.({ origin, principal })?.trim();
-    return hosted || `${origin.agent} for ${principal.label || 'Artifact owner'}`;
+    return hosted || `${origin.agent} for ${principal.label || fallback}`;
   };
+  /** What `principal` may do to `meta`: everything as its owner, otherwise read and comment as the host's policy says. */
+  const allowedOn = async (meta: ArtifactMeta, principal: Principal, tool: string): Promise<ReadonlySet<ArtifactAction>> => {
+    if (meta.owner === principal.id) return new Set(ALL_ACTIONS);
+    const granted = new Set<ArtifactAction>();
+    for (const action of ['read', 'comment'] as const) {
+      if (await mayAccess(deps, { principal, action, meta, tool })) granted.add(action);
+    }
+    return granted;
+  };
+  /** Did the host's policy admit this caller to an artifact someone else owns? (Never true with no policy.) */
+  const admitted = (id: string, principal: Principal, action: ArtifactAction, tool: string): Promise<boolean> =>
+    admittedByPolicy(deps, { id, principal, action, tool });
 
   const handler = async (
     name: string,
@@ -716,9 +789,11 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
         }
         const resolved = fromStatus ?? (args.resolved as boolean | undefined);
         if (resolved === undefined) throw new DomainError('invalid', 'Pass a boolean resolved value, or status "open" or "resolved"');
-        return resolveReviewThread(deps, str(args, 'id'), principal.id, str(args, 'threadId'), resolved);
+        const id = str(args, 'id');
+        return resolveReviewThread(deps, id, principal.id, str(args, 'threadId'), resolved, await admitted(id, principal, 'comment', name));
       }
       case 'artifact_publish': {
+        const visibility = await defaultVisibilityFor(principal);
         const { meta, notes } = await publishArtifact(deps, {
           title: str(args, 'title'),
           html: str(args, 'html'),
@@ -728,10 +803,11 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
           ...(args.normalize === true ? { normalize: true } : {}),
           owner: principal.id,
           ...(principal.org === undefined ? {} : { ownerOrg: principal.org }),
+          ...(visibility === 'team' ? { visibility } : {}),
         });
         seen.meta = meta;
         seen.notes = notes ?? [];
-        return { ...view(meta), ...noteFields(notes) };
+        return { ...view(meta, principal), ...noteFields(notes) };
       }
       case 'artifact_update': {
         const { meta, notes } = await updateArtifactDetailed(deps, {
@@ -748,9 +824,10 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
         });
         seen.meta = meta;
         seen.notes = notes ?? [];
-        return { ...view(meta), ...noteFields(notes) };
+        return { ...view(meta, principal), ...noteFields(notes) };
       }
       case 'artifact_upload_url': {
+        const visibility = args.operation === 'publish' ? await defaultVisibilityFor(principal) : 'private';
         const minted = await mintUploadTicket(deps, {
           operation: str(args, 'operation') as 'publish' | 'update',
           by: principal.id,
@@ -763,6 +840,7 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
           ...(typeof args.expectedVersion === 'number' ? { expectedVersion: args.expectedVersion } : {}),
           ...(typeof args.ttlSeconds === 'number' ? { ttlSeconds: args.ttlSeconds } : {}),
           ...(principal.org === undefined ? {} : { ownerOrg: principal.org }),
+          ...(visibility === 'team' ? { visibility } : {}),
         });
         return {
           operation: args.operation,
@@ -776,13 +854,27 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
       }
       case 'artifact_get': {
         const read = await getArtifact(deps, str(args, 'id'), typeof args.version === 'number' ? args.version : undefined);
-        if (read.meta.owner !== principal.id) throw new DomainError('forbidden', 'That artifact belongs to someone else');
+        if (!(await mayAccess(deps, { principal, action: 'read', meta: read.meta, tool: name }))) {
+          throw new DomainError('forbidden', 'That artifact belongs to someone else');
+        }
         seen.meta = read.meta;
-        return { ...view(read.meta), html: read.html };
+        return { ...view(read.meta, principal), html: read.html };
       }
       case 'artifact_list': {
         const limit = Math.min(Math.max(typeof args.limit === 'number' ? args.limit : 20, 1), 100);
-        return { artifacts: (await listArtifacts(deps, principal.id, limit)).map(view) };
+        const scope = await scopeFor(deps, principal, args.mine === true);
+        if (scope.kind === 'owner') return { artifacts: (await listArtifacts(deps, principal.id, limit)).map((meta) => view(meta, principal)) };
+        const found = await listVisibleArtifacts(deps, { owner: scope.owner, ...(scope.org === undefined ? {} : { org: scope.org }), limit });
+        // The store matched on visibility and organisation; the policy still has the last word on each artifact.
+        const readable: ArtifactMeta[] = [];
+        for (const meta of found.items) {
+          if (await mayAccess(deps, { principal, action: 'read', meta, tool: name })) readable.push(meta);
+        }
+        const dropped = found.items.length - readable.length;
+        return {
+          artifacts: readable.map((meta) => view(meta, principal)),
+          total: Math.max(readable.length, found.total - dropped),
+        };
       }
       case 'artifact_search': {
         // `mode` is no longer in the schema, but old clients may still send it. Refuse rather than
@@ -796,20 +888,36 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
         const artifactId = args.artifactId === undefined ? undefined : validateArtifactId(args.artifactId);
         const ceiling = artifactId === undefined ? SEARCH_BOUNDS.maxMatches : SEARCH_BOUNDS.maxVersions;
         const limit = args.limit === undefined ? undefined : validateLimit(args.limit, ceiling);
+        const query = validateQuery(args.query);
+        const authorised = artifactId !== undefined && (await admitted(artifactId, principal, 'read', name));
+        const scope = artifactId === undefined ? await scopeFor(deps, principal, false) : undefined;
         return searchVersions(deps, {
           owner: principal.id,
-          query: validateQuery(args.query),
+          query,
           ...(artifactId === undefined ? {} : { artifactId }),
           ...(limit === undefined ? {} : { limit }),
+          ...(authorised ? { authorised: true } : {}),
+          ...(scope?.kind === 'visible'
+            ? {
+                visible: {
+                  ...(scope.org === undefined ? {} : { org: scope.org }),
+                  allows: (meta: ArtifactMeta) => mayAccess(deps, { principal, action: 'read', meta, tool: name }),
+                },
+              }
+            : {}),
         });
       }
-      case 'artifact_comments':
-        return getReviewComments(deps, str(args, 'id'), principal.id, integer(args, 'offset', 0) ?? 0,
-          args.threadId === undefined ? undefined : str(args, 'threadId'));
+      case 'artifact_comments': {
+        const id = str(args, 'id');
+        return getReviewComments(deps, id, principal.id, integer(args, 'offset', 0) ?? 0,
+          args.threadId === undefined ? undefined : str(args, 'threadId'), await admitted(id, principal, 'read', name));
+      }
       case 'artifact_comment_reply': {
         const origin = declaredOrigin(args);
-        return postReviewReply(deps, str(args, 'id'), principal.id, bylineFor(principal, origin),
-          str(args, 'threadId'), str(args, 'body'), origin);
+        const id = str(args, 'id');
+        const authorised = await admitted(id, principal, 'comment', name);
+        return postReviewReply(deps, id, principal.id, bylineFor(principal, origin, authorised ? 'Team member' : undefined),
+          str(args, 'threadId'), str(args, 'body'), origin, authorised);
       }
       case 'artifact_comment_add': {
         const origin = declaredOrigin(args);
@@ -824,17 +932,21 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
         }
         const quote = optionalText('quote');
         const version = integer(args, 'version', 1);
-        return addReviewComment(deps, str(args, 'id'), principal.id, bylineFor(principal, origin), {
+        const id = str(args, 'id');
+        const authorised = await admitted(id, principal, 'comment', name);
+        return addReviewComment(deps, id, principal.id, bylineFor(principal, origin, authorised ? 'Team member' : undefined), {
           body: str(args, 'body'),
           ...(anchorKey === undefined ? {} : { anchorKey }),
           ...(quote === undefined ? {} : { quote }),
           ...(version === undefined ? {} : { version }),
           origin,
-        });
+        }, authorised);
       }
-      case 'artifact_events':
-        return pollReviewEvents(deps, str(args, 'id'), principal.id,
-          integer(args, 'after', 0) ?? 0, integer(args, 'limit', 1, 100) ?? 25);
+      case 'artifact_events': {
+        const id = str(args, 'id');
+        return pollReviewEvents(deps, id, principal.id,
+          integer(args, 'after', 0) ?? 0, integer(args, 'limit', 1, 100) ?? 25, await admitted(id, principal, 'read', name));
+      }
       case 'artifact_share': {
         const shared = await shareArtifact(deps, {
           id: str(args, 'id'),
@@ -853,12 +965,19 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
       case 'artifact_unshare': {
         const { meta, revoked } = await unshareArtifactResult(deps, { id: str(args, 'id'), by: principal.id });
         seen.meta = meta;
-        return { ...view(meta), ...(fields.revoked ? { revoked } : {}) };
+        return { ...view(meta, principal), ...(fields.revoked ? { revoked } : {}) };
+      }
+      case 'artifact_visibility': {
+        const visibility = str(args, 'visibility');
+        if (!isVisibility(visibility)) throw new DomainError('invalid', 'visibility is "private" or "team"');
+        const { meta, changed } = await setArtifactVisibility(deps, { id: str(args, 'id'), by: principal.id, visibility });
+        seen.meta = meta;
+        return { ...view(meta, principal), visibility: meta.visibility ?? 'private', changed };
       }
       case 'artifact_state_get': {
         if (!deps.state) throw new DomainError('unsupported', 'This deployment has no artifact state store');
         const meta = await getArtifact(deps, str(args, 'id'));
-        if (meta.meta.owner !== principal.id) throw new DomainError('forbidden', 'That artifact belongs to someone else');
+        if (!(await mayAccess(deps, { principal, action: 'read', meta: meta.meta, tool: name }))) throw new DomainError('forbidden', 'That artifact belongs to someone else');
         const scope = args.shared === true ? ({ kind: 'shared' } as const) : ({ kind: 'personal', principal: principal.id } as const);
         const entry = await createStateService({ state: deps.state, clock: deps.runtime }).read({
           artifactId: meta.meta.id,
@@ -888,7 +1007,7 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
       case 'artifact_state_list': {
         if (!deps.state) throw new DomainError('unsupported', 'This deployment has no artifact state store');
         const meta = await getArtifact(deps, str(args, 'id'));
-        if (meta.meta.owner !== principal.id) throw new DomainError('forbidden', 'That artifact belongs to someone else');
+        if (!(await mayAccess(deps, { principal, action: 'read', meta: meta.meta, tool: name }))) throw new DomainError('forbidden', 'That artifact belongs to someone else');
         const scope = args.shared === true ? ({ kind: 'shared' } as const) : ({ kind: 'personal', principal: principal.id } as const);
         return {
           keys: await createStateService({ state: deps.state, clock: deps.runtime }).list({
@@ -1007,6 +1126,7 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
     if (name.startsWith('artifact_state_')) return Boolean(deps.state);
     if (name === 'artifact_data') return Boolean(deps.caps?.docs);
     if (name === 'artifact_upload_url') return Boolean(deps.caps?.tickets);
+    if (name === 'artifact_visibility') return deps.store.capabilities.keepsVisibility === true;
     return true;
   };
 
@@ -1015,11 +1135,22 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
     (name !== 'artifact_usage' || options.usage) &&
     (name !== 'artifact_upgrade' || options.usage?.billingUrl) &&
     (name !== 'artifact_restore' || options.restore) &&
+    // A new tool never appears by upgrading: visibility is listed only when `only` names it.
+    (name !== 'artifact_visibility' || only?.has(name) === true) &&
     (name !== 'artifact_comment_resolve' || options.resolveComments || options.agentComments))
     .concat(options.agentComments ? AGENT_COMMENT_SPECS : [])
     .filter(({ name }) => selected(name))
     .map((spec) => {
       if (options.reviewApp && spec.name === 'artifact_review') return { ...spec, _meta: { ui: { resourceUri: ARTIFACT_REVIEW_URI } } };
+      // A policy that lists beyond the owner changes what the list answers, so the tool says so and offers `mine`.
+      if (spec.name === 'artifact_list' && typeof deps.policy?.scope === 'function') {
+        const schema = spec.inputSchema as { properties: Record<string, unknown> };
+        return {
+          ...spec,
+          description: 'List the artifacts you own and the ones shared with you as a team, newest change first. Pass mine=true for only your own.',
+          inputSchema: { ...schema, properties: { ...schema.properties, mine: { type: 'boolean', description: 'Only artifacts you own' } } },
+        };
+      }
       // The reply tool only advertises `origin` where the mount has opted in.
       if (options.agentComments && spec.name === 'artifact_comment_reply') {
         const schema = spec.inputSchema as { properties: Record<string, unknown> };
@@ -1049,6 +1180,7 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
         const finish = async <T>(raw: T): Promise<T> => {
           const hook = options.responses?.success;
           if (!hook || raw === null || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+          const allowed = seen.meta === undefined ? undefined : await allowedOn(seen.meta, principal, name);
           return (await hook({
             tool: name,
             principal,
@@ -1056,11 +1188,13 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
             payload: raw as Record<string, unknown>,
             notes: seen.notes ?? [],
             ...(seen.meta === undefined ? {} : { meta: seen.meta }),
+            ...(allowed === undefined ? {} : { allowed }),
           })) as T;
         };
         if (name === 'artifact_review') {
-          const { summary: raw, html } = await getReviewSnapshot(deps, str(args, 'id'), principal.id,
-            integer(args, 'version', 1), Boolean(options.reviewApp));
+          const reviewId = str(args, 'id');
+          const { summary: raw, html } = await getReviewSnapshot(deps, reviewId, principal.id,
+            integer(args, 'version', 1), Boolean(options.reviewApp), await admitted(reviewId, principal, 'read', name));
           const summary = await finish(raw);
           return {
             content: [{ type: 'text', text: JSON.stringify(summary, null, 2) }],

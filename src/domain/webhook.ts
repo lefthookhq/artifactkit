@@ -32,6 +32,7 @@ export const EVENT_KINDS = [
   'comment.created',
   'artifact.lead.captured',
   'artifact.share.protected',
+  'artifact.visibility_changed',
 ] as const;
 
 export type EventKind = (typeof EVENT_KINDS)[number];
@@ -53,6 +54,8 @@ export function kindOf(event: ArtifactEvent): EventKind {
       return 'artifact.share.revoked';
     case 'artifact.share.protected':
       return 'artifact.share.protected';
+    case 'artifact.visibility_changed':
+      return 'artifact.visibility_changed';
     case 'artifact.viewed':
       return 'artifact.viewed';
     case 'artifact.state.changed':

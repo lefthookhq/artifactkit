@@ -28,7 +28,7 @@ import { readOrigin } from '../../domain/comment/origin.ts';
 import type { DeclaredCapabilities } from '../../domain/capability/registry.ts';
 import { conflict, quotaExceeded, unsupported } from '../../domain/errors.ts';
 import type { StateEntry } from '../../domain/state/state.ts';
-import type { AccessStore, AnalyticsStore, ArtifactStore, ArtifactWriteOptions, BodyStore, CommentStore, DocStore, GrantStore, LeadStore, MutationOptions, StateStore, UploadTicketLedger, OwnerOrgOption } from '../../ports/index.ts';
+import type { AccessStore, AnalyticsStore, ArtifactStore, ArtifactWriteOptions, BodyStore, CommentStore, DocStore, GrantStore, LeadStore, MutationOptions, StateStore, UploadTicketLedger, StoreMetadataOptions } from '../../ports/index.ts';
 import { createSupabaseEventLog, type SupabaseActivity } from './events.ts';
 import { RUNTIME_SCHEMA_VERSION, SUPABASE_EVENT_SCHEMA_VERSION } from '../sql/runtime-schema.ts';
 import { createRpcDocStore, createRpcGrantStore, type RpcDocStoreOptions } from '../sql/rpc-stores.ts';
@@ -82,8 +82,9 @@ const projectLogs = new WeakMap<SupabaseLike, SupabaseActivity>();
 
 const iso = (value: unknown): string => new Date(value as string | Date).toISOString();
 
-export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStoreOptions & OwnerOrgOption = {}): SupabaseAdapter {
+export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStoreOptions & StoreMetadataOptions = {}): SupabaseAdapter {
   const keepsOwnerOrg = options.keepsOwnerOrg === true;
+  const keepsVisibility = options.keepsVisibility === true;
   const rpc = async <T>(fn: string, args: Record<string, unknown>): Promise<T> => {
     const { data, error } = await client.rpc(fn, args);
     if (error) {
@@ -137,6 +138,25 @@ export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStore
       { installed: version, required: RUNTIME_SCHEMA_VERSION },
     );
   }
+  /**
+   * An older schema's write function has no `visibility` column to fill: it would accept a `team` write and store
+   * the artifact as private while the caller is told it is shared with the team. The listing function ships in the
+   * same migration, so its presence says the column and the write function are current. Checked once it succeeds.
+   */
+  let visibilitySchema: Promise<void> | undefined;
+  function requireVisibilitySchema(): Promise<void> {
+    visibilitySchema ??= (async () => {
+      const { error } = await client.rpc('artifactkit_list_visible', { p_owner: '', p_org: null, p_limit: 0, p_use_org: false });
+      if (error) {
+        visibilitySchema = undefined;
+        if (error.code === '42883' || error.code === 'PGRST202') {
+          throw unsupported("This project's artifactkit schema has no artifact visibility yet and would store a team artifact as private. Run SUPABASE_SCHEMA_SQL, then retry.");
+        }
+        throw new Error(`Cannot check the artifactkit visibility schema: ${error.message}`);
+      }
+    })();
+    return visibilitySchema;
+  }
   const available = async () => (await installedVersion()) >= SUPABASE_EVENT_SCHEMA_VERSION;
   const events = projectLogs.get(client) ?? createSupabaseEventLog(rpc, available);
   projectLogs.set(client, events);
@@ -154,6 +174,7 @@ export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStore
     const expect = options?.expectVersion;
     if (meta.capabilities !== undefined) await requireDeclarationSchema();
     if (meta.sharePasswordHash !== undefined) await requireSharePasswordSchema();
+    if (keepsVisibility && meta.visibility !== undefined) await requireVisibilitySchema();
     const mode = expect === null ? 'create' : typeof expect === 'number' ? 'cas' : 'replace';
 
     // Only versions that came with a buffered body are written; older versions are already stored.
@@ -193,6 +214,8 @@ export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStore
           contract: meta.contract ?? null,
           // Only sent by a host that opted in, so the default payload is exactly what it always was.
           ...(keepsOwnerOrg ? { owner_org: meta.ownerOrg ?? null } : {}),
+          // Sent on every write by a host that opted in, null for private, so a change back to private is stored.
+          ...(keepsVisibility ? { visibility: meta.visibility ?? null } : {}),
         },
         p_mode: mode,
         p_expect_version: typeof expect === 'number' ? expect : null,
@@ -219,11 +242,11 @@ export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStore
   const store: ArtifactStore = {
     mutationLog,
     managesShareIndex: available,
-    capabilities: { atomicConditionalWrite: true, consistentListings: true, transactionalBodies: true, keepsRuntimeDeclaration: true, ...(keepsOwnerOrg ? { keepsOwnerOrg: true } : {}) },
+    capabilities: { atomicConditionalWrite: true, consistentListings: true, transactionalBodies: true, keepsRuntimeDeclaration: true, ...(keepsOwnerOrg ? { keepsOwnerOrg: true } : {}), ...(keepsVisibility ? { keepsVisibility: true } : {}) },
 
     async get(id) {
       const row = await rpc<Row | null>('artifactkit_get', { p_id: id });
-      return row ? toMeta(row, keepsOwnerOrg) : null;
+      return row ? toMeta(row, keepsOwnerOrg, keepsVisibility) : null;
     },
 
     async put(meta, options) {
@@ -240,8 +263,25 @@ export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStore
 
     async list(owner, options) {
       const rows = await rpc<Row[] | null>('artifactkit_list', { p_owner: owner, p_limit: options?.limit ?? 50 });
-      return (rows ?? []).map((row) => toMeta(row, keepsOwnerOrg));
+      return (rows ?? []).map((row) => toMeta(row, keepsOwnerOrg, keepsVisibility));
     },
+
+    ...(keepsVisibility
+      ? {
+          async listVisible(query: { owner: string; org?: string; limit: number }) {
+            const result = await rpc<{ items: Row[] | null; total: number | string } | null>('artifactkit_list_visible', {
+              p_owner: query.owner,
+              p_org: query.org ?? null,
+              p_limit: query.limit,
+              p_use_org: keepsOwnerOrg,
+            });
+            return {
+              items: (result?.items ?? []).map((row) => toMeta(row, keepsOwnerOrg, keepsVisibility)),
+              total: Number(result?.total ?? 0),
+            };
+          },
+        }
+      : {}),
 
     async putShare(token, id) {
       await rpc('artifactkit_put_share', { p_token: token, p_id: id });
@@ -387,6 +427,7 @@ type Row = {
   share_token?: string | null;
   share_password_hash?: string | null;
   owner_org?: string | null;
+  visibility?: string | null;
   created_at: string;
   updated_at: string;
   capabilities?: DeclaredCapabilities | null;
@@ -406,7 +447,7 @@ type ThreadRow = {
   comments: { id: string; author_id: string | null; author_name: string; body: string; origin?: unknown; created_at: string }[];
 };
 
-function toMeta(row: Row, keepsOwnerOrg = false): ArtifactMeta {
+function toMeta(row: Row, keepsOwnerOrg = false, keepsVisibility = false): ArtifactMeta {
   return {
     id: row.id as ArtifactId,
     title: row.title,
@@ -424,6 +465,7 @@ function toMeta(row: Row, keepsOwnerOrg = false): ArtifactMeta {
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
     ...(keepsOwnerOrg && row.owner_org ? { ownerOrg: row.owner_org } : {}),
+    ...(keepsVisibility && row.visibility === 'team' ? { visibility: 'team' as const } : {}),
     // No declaration stays as it was before ADR 0007 (no keys), matching what memory returns.
     ...(row.capabilities == null ? {} : { capabilities: row.capabilities, contract: row.contract ?? null }),
   };

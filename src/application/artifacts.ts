@@ -3,7 +3,7 @@
  * port, publish events. No storage technology, no HTTP, no framework is knowable from here.
  */
 
-import { Artifact, asArtifactId, bodyKey, type ArtifactEvent, type ArtifactId, type ArtifactMeta } from '../domain/artifact/artifact.ts';
+import { Artifact, asArtifactId, bodyKey, isVisibility, type ArtifactEvent, type ArtifactId, type ArtifactMeta, type Visibility } from '../domain/artifact/artifact.ts';
 import { decodeBase64Url, encodeBase64Url } from '../domain/base64url.ts';
 import { DomainError, conflict, forbidden, notFound, invalid, type DomainErrorCode } from '../domain/errors.ts';
 import { DEFAULT_LIMITS, type Limits } from '../domain/policy/contract.ts';
@@ -16,6 +16,7 @@ import { commitMutation, type ActivityReader } from './events.ts';
 import { assertDeclarationServable } from './capabilities/declaration.ts';
 import { checkSharePassword, hashSharePassword, type SharePasswordHasher, type SharePasswordStale } from './share-password.ts';
 import type { WriteGate } from './write-gate.ts';
+import type { ArtifactPolicy } from './policy.ts';
 
 export interface Deps {
   readonly store: ArtifactStore;
@@ -61,6 +62,12 @@ export interface Deps {
   readonly limits?: Limits;
   /** Optional page policy (ADR 0011): default normalization, a host validator, notes for the agent. Absent means today's behaviour. */
   readonly pages?: PagePolicy;
+  /**
+   * Optional authorization policy for reads and comments beyond the owner (ADR 0011 section 2): who else may see
+   * and comment on an artifact through the MCP tools, and what `artifact_list` enumerates. Absent means the owner
+   * and nobody else, byte for byte today's behaviour. See `application/policy.ts`.
+   */
+  readonly policy?: ArtifactPolicy;
   /**
    * The capability runtime's ports (ADR 0007). All optional: a deployment that wires none of them is
    * the single-owner deployment it always was. `docs` defaults to a state-backed store when `state`
@@ -147,8 +154,15 @@ export async function publishArtifact(
     normalize?: boolean;
     /** The owner's organisation (ADR 0011). Dropped, not refused, when the store does not keep it. */
     ownerOrg?: string;
+    /**
+     * Who may see it beyond the owner (ADR 0011). `team` is refused as `unsupported` by a store that does not keep
+     * it, instead of quietly publishing a private artifact; `private` (and absent) store nothing.
+     */
+    visibility?: Visibility;
   },
 ): Promise<PublishResult> {
+  if (input.visibility !== undefined && !isVisibility(input.visibility)) throw invalid('visibility is "private" or "team"');
+  if (input.visibility === 'team') assertStoreKeepsVisibility(deps);
   const page = normalizePage(deps.pages, { html: input.html, title: input.title, requested: input.normalize === true });
   const validate = pageValidator(deps.pages);
   const artifact = Artifact.create({
@@ -163,6 +177,7 @@ export async function publishArtifact(
     ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
     ...(input.contract === undefined ? {} : { contract: input.contract }),
     ...(input.ownerOrg !== undefined && input.ownerOrg !== '' && deps.store.capabilities.keepsOwnerOrg === true ? { ownerOrg: input.ownerOrg } : {}),
+    ...(input.visibility === 'team' ? { visibility: 'team' as const } : {}),
   });
   assertStoreKeepsDeclaration(deps, artifact.snapshot());
   await assertDeclarationServable(deps, artifact.snapshot().capabilities, input.owner);
@@ -336,6 +351,44 @@ export async function unshareArtifactResult(
     return { meta: artifact.snapshot(), revoked: Boolean(previous) };
   });
   return result;
+}
+
+/** `team` needs a store that keeps it: refuse loudly rather than leave the artifact private by accident. */
+export function assertStoreKeepsVisibility(deps: Pick<Deps, 'store'>): void {
+  if (deps.store.capabilities.keepsVisibility !== true) {
+    throw unsupported('This store does not keep artifact visibility: create it with keepsVisibility (and run its schema) before using team visibility');
+  }
+}
+
+/**
+ * Change who may see an artifact beyond its owner (ADR 0011). Owner only, like share and delete: `visibility` is a
+ * management act and no policy delegates it. Idempotent, and a metadata-only commit (the version does not move).
+ */
+export async function setArtifactVisibility(
+  deps: Deps,
+  input: { id: string; by: string; visibility: Visibility },
+): Promise<{ meta: ArtifactMeta; changed: boolean }> {
+  if (!isVisibility(input.visibility)) throw invalid('visibility is "private" or "team"');
+  if (input.visibility === 'team') assertStoreKeepsVisibility(deps);
+  return mutate(deps, input.id, async (artifact) => {
+    const { changed } = artifact.setVisibility({ visibility: input.visibility, by: input.by });
+    // `meta` in the result is what tells mutate to commit a metadata-only change.
+    return { meta: artifact.snapshot(), changed };
+  });
+}
+
+/**
+ * The owner's artifacts plus every `team` artifact of `org`, newest change first, with the count of everything that
+ * matched (ADR 0011). `unsupported` on a store that cannot list them, never a silent fall back to the owner's own.
+ */
+export async function listVisibleArtifacts(
+  deps: Deps,
+  input: { owner: string; org?: string; limit?: number },
+): Promise<{ items: ArtifactMeta[]; total: number }> {
+  if (!deps.store.listVisible) {
+    throw unsupported('This store cannot list artifacts beyond the owner\u2019s: create it with keepsVisibility (and run its schema)');
+  }
+  return deps.store.listVisible({ owner: input.owner, ...(input.org === undefined ? {} : { org: input.org }), limit: input.limit ?? 50 });
 }
 
 /** One removal sweep that failed after the artifact's metadata was already gone. */

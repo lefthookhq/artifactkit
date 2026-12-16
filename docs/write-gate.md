@@ -18,7 +18,7 @@ const deps = { ...rest, writeGate /*, gateComments: true */ };
 ```
 
 `check` receives `{ op, principal? }`. `op` is one of `publish`, `update`, `delete`, `restore`, `share`, `unshare`,
-`upload_mint`, `upload_redeem`, `state_write`, `data_write`, `asset_write`, `webhook_write`, `access_write`, `invite`,
+`visibility`, `upload_mint`, `upload_redeem`, `state_write`, `data_write`, `asset_write`, `webhook_write`, `access_write`, `invite`,
 `embed_write` or `comment_write`, so a host can pause only some of them. `principal` is the authenticated caller's id
 and is absent for `upload_redeem`, where the ticket is the credential.
 
@@ -30,7 +30,7 @@ message). A gate may also throw `unavailable(message, { retryAfterSeconds })` it
 
 | Surface | Gated | Never gated |
 |---|---|---|
-| MCP tools | `artifact_publish`, `artifact_update`, `artifact_upload_url`, `artifact_share`, `artifact_unshare`, `artifact_delete`, `artifact_restore`, `artifact_state_set`, `artifact_data` with `set`/`update`/`str_replace`/`delete`/`batch`, `webhook_subscribe`, `webhook_delete` | `artifact_get`, `artifact_list`, `artifact_search`, `artifact_review`, `artifact_events`, `artifact_comments`, `artifact_state_get`, `artifact_state_list`, `artifact_data` with `get`/`list`/`query`, `webhook_list`, usage and upgrade |
+| MCP tools | `artifact_publish`, `artifact_update`, `artifact_upload_url`, `artifact_share`, `artifact_unshare`, `artifact_visibility`, `artifact_delete`, `artifact_restore`, `artifact_state_set`, `artifact_data` with `set`/`update`/`str_replace`/`delete`/`batch`, `webhook_subscribe`, `webhook_delete` | `artifact_get`, `artifact_list`, `artifact_search`, `artifact_review`, `artifact_events`, `artifact_comments`, `artifact_state_get`, `artifact_state_list`, `artifact_data` with `get`/`list`/`query`, `webhook_list`, usage and upgrade |
 | REST (`createApiHandler`) | every `POST`/`PUT`/`PATCH`/`DELETE` route: publish, update, delete, share, unshare, upload mint, state, access settings and codes, access requests, invites, embeds, webhooks (including `drain`) | every `GET`/`HEAD`, serving, an unknown or mistyped path (stays 404; only the exact implemented route and method pairs are writes), and the inbound engagement callback, which only records facts |
 | Capability and data routes | `db` `set`/`update`/`delete`/`acquire`, `storage` `set`/`delete`, `artifact.publish`, `assets` `upload`/`delete`, and the `/data` `PUT`/`PATCH`/`DELETE`/batch routes | reads and queries, `user`, `permissions`, `room`, `sample`, `mcp` |
 | Upload redemption | `PUT /api/artifacts/{id}/upload/{ticket}` | |

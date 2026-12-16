@@ -46,6 +46,9 @@ alter table artifactkit.artifact_meta add column if not exists share_password_ha
 -- ADR 0011: the publisher's organisation, advisory metadata for the host's own policy (nullable; written at
 -- create only, and read back only by an adapter created with { keepsOwnerOrg: true }).
 alter table artifactkit.artifact_meta add column if not exists owner_org text;
+-- ADR 0011: who may see the artifact beyond its owner ('team'; null reads as private). Nullable, written on every
+-- put that carries the key, and read back only by an adapter created with { keepsVisibility: true }.
+alter table artifactkit.artifact_meta add column if not exists visibility text;
 create unique index if not exists artifact_meta_share_token
   on artifactkit.artifact_meta (share_token) where share_token is not null;
 create index if not exists artifact_meta_owner
@@ -117,7 +120,7 @@ as $fn$
     'version', m.version, 'share_token', m.share_token,
     'created_at', m.created_at, 'updated_at', m.updated_at,
     'capabilities', m.capabilities, 'contract', m.contract, 'share_password_hash', m.share_password_hash,
-    'owner_org', m.owner_org,
+    'owner_org', m.owner_org, 'visibility', m.visibility,
     'versions', coalesce((
       select jsonb_agg(jsonb_build_object(
         'version', v.version, 'bytes', v.bytes, 'created_by', v.created_by, 'created_at', v.created_at
@@ -141,6 +144,32 @@ as $fn$
     select id, updated_at from artifactkit.artifact_meta
      where owner = p_owner order by updated_at desc limit greatest(p_limit, 0)
   ) t
+$fn$;
+
+-- The owner's artifacts plus every team artifact (ADR 0011), newest change first, with the count of everything that
+-- matched. p_use_org is true only for an adapter that keeps the owner organisation: then an artifact that records
+-- one is listed only for a caller of that organisation, and one that records none is listed for any.
+create or replace function public.artifactkit_list_visible(
+  p_owner text, p_org text default null, p_limit integer default 50, p_use_org boolean default false
+)
+returns jsonb
+language sql
+stable
+security invoker
+set search_path = ''
+as $fn$
+  with matched as (
+    select id, updated_at from artifactkit.artifact_meta
+     where owner = p_owner
+        or (visibility = 'team' and (not p_use_org or owner_org is null or owner_org = p_org))
+  )
+  select jsonb_build_object(
+    'total', (select count(*) from matched),
+    'items', coalesce((
+      select jsonb_agg(public.artifactkit_get(t.id) order by t.updated_at desc)
+        from (select id, updated_at from matched order by updated_at desc limit greatest(p_limit, 0)) t
+    ), '[]'::jsonb)
+  )
 $fn$;
 
 -- Write metadata and the new version bodies in one transaction.
@@ -167,12 +196,12 @@ declare
   v_entry jsonb;
 begin
   if p_mode = 'create' then
-    insert into artifactkit.artifact_meta (id, title, description, owner, version, share_token, created_at, updated_at, capabilities, contract, share_password_hash, owner_org)
+    insert into artifactkit.artifact_meta (id, title, description, owner, version, share_token, created_at, updated_at, capabilities, contract, share_password_hash, owner_org, visibility)
     values (v_id, p_meta->>'title', coalesce(p_meta->>'description', ''), p_meta->>'owner',
             (p_meta->>'version')::integer, p_meta->>'share_token',
             (p_meta->>'created_at')::timestamptz, (p_meta->>'updated_at')::timestamptz,
             nullif(p_meta->'capabilities', 'null'::jsonb), p_meta->>'contract', p_meta->>'share_password_hash',
-            nullif(p_meta->>'owner_org', ''))
+            nullif(p_meta->>'owner_org', ''), nullif(p_meta->>'visibility', ''))
     on conflict (id) do nothing;
     get diagnostics v_rows = row_count;
     if v_rows = 0 then return jsonb_build_object('ok', false, 'code', 'exists'); end if;
@@ -185,7 +214,8 @@ begin
            -- stored declaration alone; one that sends null clears it.
            capabilities = case when p_meta ? 'capabilities' then nullif(p_meta->'capabilities', 'null'::jsonb) else capabilities end,
            contract = case when p_meta ? 'contract' then p_meta->>'contract' else contract end,
-           share_password_hash = case when p_meta ? 'share_password_hash' then nullif(p_meta->>'share_password_hash', '') else share_password_hash end
+           share_password_hash = case when p_meta ? 'share_password_hash' then nullif(p_meta->>'share_password_hash', '') else share_password_hash end,
+           visibility = case when p_meta ? 'visibility' then nullif(p_meta->>'visibility', '') else visibility end
      where id = v_id and (p_mode = 'replace' or version = p_expect_version);
     get diagnostics v_rows = row_count;
     if v_rows = 0 then
@@ -326,6 +356,7 @@ $fn$;
 -- Explicit grants: nobody but service_role may call these.
 revoke all on function public.artifactkit_get(text)                           from public, anon, authenticated;
 revoke all on function public.artifactkit_list(text, integer)                 from public, anon, authenticated;
+revoke all on function public.artifactkit_list_visible(text, text, integer, boolean) from public, anon, authenticated;
 revoke all on function public.artifactkit_put(jsonb, text, integer, jsonb)    from public, anon, authenticated;
 revoke all on function public.artifactkit_remove(text)                        from public, anon, authenticated;
 revoke all on function public.artifactkit_remove_bodies(text)                 from public, anon, authenticated;
@@ -339,6 +370,7 @@ revoke all on function public.artifactkit_put_thread(jsonb)                   fr
 
 grant execute on function public.artifactkit_get(text)                        to service_role;
 grant execute on function public.artifactkit_list(text, integer)              to service_role;
+grant execute on function public.artifactkit_list_visible(text, text, integer, boolean) to service_role;
 grant execute on function public.artifactkit_put(jsonb, text, integer, jsonb) to service_role;
 grant execute on function public.artifactkit_remove(text)                     to service_role;
 grant execute on function public.artifactkit_remove_bodies(text)              to service_role;
@@ -371,6 +403,7 @@ notify pgrst, 'reload schema';
 export const SUPABASE_CORE_RPC_NAMES = [
   'artifactkit_get',
   'artifactkit_list',
+  'artifactkit_list_visible',
   'artifactkit_put',
   'artifactkit_remove',
   'artifactkit_remove_bodies',

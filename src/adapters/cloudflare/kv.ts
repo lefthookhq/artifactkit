@@ -11,8 +11,9 @@
  */
 
 import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts';
+import { selectVisible } from '../../domain/visibility.ts';
 import { normalizeThread, type ThreadId, type ThreadState } from '../../domain/comment/thread.ts';
-import type { ArtifactStore, BodyStore, CommentStore, StateStore, OwnerOrgOption } from '../../ports/index.ts';
+import type { ArtifactStore, BodyStore, CommentStore, StateStore, StoreMetadataOptions } from '../../ports/index.ts';
 import { createKvStateStore } from './state.ts';
 import { conflict } from '../../domain/errors.ts';
 
@@ -52,10 +53,10 @@ async function allKeys(kv: KVNamespaceLike, prefix: string): Promise<string[]> {
   }
 }
 
-export function createKvAdapter(kv: KVNamespaceLike, options: OwnerOrgOption = {}): KvAdapter {
+export function createKvAdapter(kv: KVNamespaceLike, options: StoreMetadataOptions = {}): KvAdapter {
   const state = createKvStateStore(kv);
   const store: ArtifactStore = {
-    capabilities: { atomicConditionalWrite: false, consistentListings: false, transactionalBodies: false, keepsRuntimeDeclaration: true, ...(options.keepsOwnerOrg === true ? { keepsOwnerOrg: true } : {}) },
+    capabilities: { atomicConditionalWrite: false, consistentListings: false, transactionalBodies: false, keepsRuntimeDeclaration: true, ...(options.keepsOwnerOrg === true ? { keepsOwnerOrg: true } : {}), ...(options.keepsVisibility === true ? { keepsVisibility: true } : {}) },
 
     async get(id) {
       const raw = await kv.get(metaKey(id));
@@ -98,6 +99,19 @@ export function createKvAdapter(kv: KVNamespaceLike, options: OwnerOrgOption = {
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
         .slice(0, options?.limit ?? 50);
     },
+
+    ...(options.keepsVisibility === true
+      ? {
+          async listVisible(query: { owner: string; org?: string; limit: number }) {
+            const keys = await allKeys(kv, 'meta/');
+            const metas = await Promise.all(keys.map(async (key) => {
+              const raw = await kv.get(key);
+              return raw ? (JSON.parse(raw) as ArtifactMeta) : null;
+            }));
+            return selectVisible(metas.filter((m): m is ArtifactMeta => m !== null), query);
+          },
+        }
+      : {}),
 
     async putShare(token, id) {
       await kv.put(shareKey(token), JSON.stringify({ id }));

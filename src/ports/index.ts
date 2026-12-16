@@ -32,6 +32,12 @@ export interface StoreCapabilities {
    * the organisation at publish rather than failing: it is advisory, unlike a capability declaration.
    */
   readonly keepsOwnerOrg?: boolean;
+  /**
+   * Does the store keep `ArtifactMeta.visibility` and answer `listVisible` (ADR 0011)? Absent means false, and a
+   * store that cannot keep it refuses `team` (publish with a team default, `artifact_visibility`) as `unsupported`
+   * instead of quietly leaving the artifact private.
+   */
+  readonly keepsVisibility?: boolean;
 }
 
 /** The adapter option that turns `keepsOwnerOrg` on. Off by default, so an existing store's capabilities do not change. */
@@ -39,6 +45,15 @@ export interface OwnerOrgOption {
   /** Keep `ArtifactMeta.ownerOrg` (ADR 0011). Postgres and Supabase also need the `owner_org` column; see docs/native-stores.md. */
   readonly keepsOwnerOrg?: boolean;
 }
+
+/** The adapter option that turns `keepsVisibility` on. Off by default, so an existing store's capabilities and SQL do not change. */
+export interface VisibilityOption {
+  /** Keep `ArtifactMeta.visibility` and offer `listVisible` (ADR 0011). Postgres and Supabase also need the `visibility` column; see docs/native-stores.md. */
+  readonly keepsVisibility?: boolean;
+}
+
+/** Both opt-in metadata flags an adapter accepts. */
+export interface StoreMetadataOptions extends OwnerOrgOption, VisibilityOption {}
 
 /** A store with a transactional outbox accepts domain events on the same write as the mutation. */
 export interface MutationStore {
@@ -79,6 +94,14 @@ export interface ArtifactStore extends MutationStore {
   ): Promise<void>;
   remove(id: ArtifactId): Promise<void>;
   list(owner: string, options?: { readonly limit?: number }): Promise<ArtifactMeta[]>;
+  /**
+   * The owner's own artifacts plus every `team` artifact of `org`, newest change first (ADR 0011). `org` is the
+   * caller's own organisation: an artifact that records one is listed only for a caller of that organisation, so a
+   * team never crosses organisations. `total` counts everything that matched, whatever `limit` returned. Present
+   * only on a store created with `keepsVisibility`; a store without it makes a `visible` scope `unsupported`
+   * rather than quietly falling back to the owner's list.
+   */
+  listVisible?(options: { readonly owner: string; readonly org?: string; readonly limit: number }): Promise<{ readonly items: ArtifactMeta[]; readonly total: number }>;
   putShare(token: string, id: ArtifactId): Promise<void>;
   resolveShare(token: string): Promise<ArtifactId | null>;
   removeShare(token: string): Promise<void>;

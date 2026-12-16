@@ -390,6 +390,14 @@ are rough diff sizes (S under 150 lines, M under 500, L over).
    `ArtifactMeta.visibility`, `artifact_visibility`, `ArtifactStore.listVisible` (memory and Postgres), `mine`, `shareUrl`
    redaction, `visibilityPolicy`. L, the riskiest, and the one that makes team read possible. A test iterates every tool and asserts the default
    policy returns the same code as before.
+   *Built:* the kit asks the policy about `read` and `comment` only, for an artifact someone else owns; the owner is never
+   asked, and `write`/`manage` stay owner-only in the aggregate (`ArtifactAction` names them for `allowed` and for later).
+   `authorised` went through the review family, single-artifact search and `artifact_state_get`/`_list`; multi-artifact
+   search takes a `visible` scope and ignores a host `SearchIndex` (keyed by owner). Team artifacts with no `ownerOrg`
+   admit any caller of any organisation (the host's `isTeamMember` still decides); one with `ownerOrg` admits only that
+   organisation, in the policy and in `listVisible` alike. `visibility` stores only `team` (private is absence).
+   `artifact_visibility` is listed only when `only` names it. Every listed artifact is re-checked against the policy
+   before `artifact_list` returns it. See `docs/visibility.md`.
 7. ~~Store concurrency token~~ **Dropped** (section 9).
 8. **Host adoption.** A host builds the config above, runs a contract test that records its current `tools/list` and a
    golden result per tool, and compares both surfaces. How it stages the switch, how long it keeps its own tools
