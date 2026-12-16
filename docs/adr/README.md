@@ -21,3 +21,4 @@ One file per decision, numbered in the order they were written. The status is co
 | [0014](0014-margin-widgets-for-anchored-comments.md) | Margin widgets for anchored comments | proposed |
 | [0015](0015-versions-as-deltas.md) | Versions as deltas | proposed |
 | [0016](0016-send-to-agent.md) | Send to agent: handing a comment thread to a listening agent | proposed |
+| [0017](0017-guest-identity-sessions-and-database-isolation.md) | Guest identity, sessions, edits as suggestions, and database isolation for the guest path | proposed |
