@@ -4,7 +4,7 @@
 
 **Amended:** 2026-12-15 (guest identity record and host hook, host-chosen agent admission, OAuth for any MCP-authorization client)
 
-**Amended by ADR 0017:** guest edits are ADR 0016 suggestions, so section (f)'s `Proposal` record and implementation PR 8 are superseded; grants gain an expiry and an edit mode.
+**Amended by ADR 0017:** guest edits are ADR 0016 suggestions, so section (f)'s `Proposal` record and implementation PR 8 are superseded; guest tool descriptions are static (section (c) wording about "whom the agent acts for" moves into result fields); grants gain an expiry and an edit mode.
 
 ## Context
 

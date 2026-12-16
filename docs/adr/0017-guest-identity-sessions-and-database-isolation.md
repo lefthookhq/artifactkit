@@ -160,7 +160,7 @@ ADR 0013's `Proposal`, `ProposalStore`, `artifact_proposals`, `artifact_proposal
 The Postgres adapter gains a generator beside `postgresSchemaSql`:
 
 ```ts
-postgresGuestRoleSql({ schema, role: 'artifactkit_guest', holderSetting: 'artifactkit.holder', emailSetting: 'artifactkit.holder_email' }): string
+postgresGuestRoleSql({ schema, role: 'artifactkit_guest', holderSetting: 'artifactkit.holder', emailSetting: 'artifactkit.holder_email', sessionSetting: 'artifactkit.session' }): string
 ```
 
 Idempotent. It produces, for the kit's own tables:
@@ -176,11 +176,11 @@ Idempotent. It produces, for the kit's own tables:
   forces the author to the holder, forces the agent origin for agent credentials, enforces the caps and the visibility
   filter, writes the event, and returns the row. The role has `execute` on them and nothing else.
 - the policies read **transaction-local** settings, set by the adapter at the start of each guest request:
-  `select set_config('artifactkit.holder', $1, true), set_config('artifactkit.holder_email', $2, true)`. A session-level `SET`
+  `select set_config('artifactkit.holder', $1, true), set_config('artifactkit.holder_email', $2, true), set_config('artifactkit.session', $3, true)`. The third is the session id from the verified credential: a connection may be narrowed to a subset of the holder's artifacts (the host records exclusions per session), so the policies and functions must apply the **session's** exclusions, not only the holder's grants, and must check that the session belongs to the holder and is not revoked. A session-level `SET`
   is unreliable behind a transaction-mode pooler; a transaction-local one is not.
 
-The adapter takes `{ guest: { holder, email } }` and runs every statement of a guest request in one transaction that begins
-with those two settings. Without it the adapter behaves exactly as today.
+The adapter takes `{ guest: { holder, email, sessionId? } }` and runs every statement of a guest request in one transaction that begins
+with those settings. Without it the adapter behaves exactly as today.
 
 **What this defends, stated plainly.** It defends against bugs in guest-path code: a forgotten filter, an id typed by an
 attacker, a future query. It does **not** defend against arbitrary code execution inside the process holding the login,
@@ -192,6 +192,13 @@ way); the kit documents the pattern and ships the SQL for the kit's own `grant` 
 A conformance test connects **as the role** and asserts that it can read only the holder's artifacts, only the current
 version, cannot write a comment as another author, cannot read or write any other table, cannot create objects, and that
 its privileges queried from the catalog equal an expected list, so a later broadening fails the build.
+
+### 4a. Tool descriptions are static (amends ADR 0013 (c))
+
+ADR 0013 (c) said a guest-facing tool description opens with whom the agent acts for. A guest chooses their own display name, so
+interpolating it into a description hands them a prompt channel into the agent's instructions. Descriptions for guest credentials
+are **static text, identical for every guest**; they state that everything read is untrusted. The acting-for name and the artifact
+title travel in **results**, as fields marked `trust: 'untrusted'`, never in a description, a `message` or an error.
 
 ### 5. Gates and events
 
