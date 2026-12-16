@@ -169,7 +169,7 @@ ADR 0013's `Proposal`, `ProposalStore`, `artifact_proposals`, `artifact_proposal
 The Postgres adapter gains a generator beside `postgresSchemaSql`:
 
 ```ts
-postgresGuestRoleSql({ schema, role: 'artifactkit_guest', holderSetting: 'artifactkit.holder', emailSetting: 'artifactkit.holder_email', sessionSetting: 'artifactkit.session' }): string
+postgresGuestRoleSql({ schema, role: 'artifactkit_guest', holderSetting: 'artifactkit.holder', emailSetting: 'artifactkit.holder_email', sessionSetting: 'artifactkit.session', credentialSetting: 'artifactkit.credential', keySetting: 'artifactkit.key' }): string
 ```
 
 Idempotent. It produces, for the kit's own tables:
@@ -187,10 +187,17 @@ Idempotent. It produces, for the kit's own tables:
   forces the author to the holder, forces the agent origin for agent credentials, enforces the caps and the visibility
   filter, writes the event, and returns the row. The role has `execute` on them and nothing else.
 - the policies read **transaction-local** settings, set by the adapter at the start of each guest request:
-  `select set_config('artifactkit.holder', $1, true), set_config('artifactkit.holder_email', $2, true), set_config('artifactkit.session', $3, true)`. The third is the session id from the verified credential: a connection may be narrowed to a subset of the holder's artifacts (the host records exclusions per session), so the policies and functions must apply the **session's** exclusions, not only the holder's grants, and must check that the session belongs to the holder and is not revoked. A session-level `SET`
+  `select set_config('artifactkit.holder', $1, true), set_config('artifactkit.holder_email', $2, true), set_config('artifactkit.session', $3, true)`. The third is the session id from the verified credential. Two more settings carry the **credential's own scope**:
+`artifactkit.credential` (`human` for a browser session, `oauth` for an agent token, `key` for an ADR 0013 agent key) and
+`artifactkit.key` (the key id, empty otherwise). The functions and policies resolve the credential's live restrictions in
+the database, not from the application's claim: for `key`, the key row must exist, be unexpired and unrevoked, belong to
+the holder, and bind exactly the artifact being touched, with its `credentialCeiling` applied to the role; for `oauth` and
+`human` the session's exclusions apply; and `credential = 'oauth' | 'key'` forces the agent origin on every write, which a
+`human` credential sharing the same guest session cannot get. A key therefore cannot read artifact B even when the holder
+holds grants to both A and B, and a forgotten application filter cannot change that. On the session setting: a connection may be narrowed to a subset of the holder's artifacts (the host records exclusions per session), so the policies and functions must apply the **session's** exclusions, not only the holder's grants, and must check that the session belongs to the holder and is not revoked. A session-level `SET`
   is unreliable behind a transaction-mode pooler; a transaction-local one is not.
 
-The adapter takes `{ guest: { holder, email, sessionId? } }` and runs every statement of a guest request in one transaction that begins
+The adapter takes `{ guest: { holder, email, credential, sessionId?, keyId? } }` and runs every statement of a guest request in one transaction that begins
 with those settings. Without it the adapter behaves exactly as today.
 
 **What this defends, stated plainly.** It defends against bugs in guest-path code: a forgotten filter, an id typed by an
