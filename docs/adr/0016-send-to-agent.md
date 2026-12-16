@@ -110,7 +110,7 @@ resolved to a guest, a commenter or a link holder. The sender picks one in the v
   naming only that it is claimed (not by whom).
 - **The lease is the guard against a dead agent.** An agent that crashes mid-task stops renewing; at `leaseUntil` the
   handoff reads as `pending` again. Expiry is **evaluated on read and on the next write**, not by a sweeper, so a
-  host needs no worker for correctness. (A sweep may emit the `released` event sooner; see section 4.)
+  host needs no worker for correctness. (A sweep may emit the `released` event sooner; the inbox read in section 2 materializes it either way.)
 - **`claimId` is a fencing token.** `respond`, `renew` and `decline` must present it. An agent whose lease lapsed and
   was re-claimed cannot overwrite the new claimant's answer: it receives `conflict`.
 - **Terminal states are final.** To ask again, the sender sends a new handoff (the earlier one stays in the thread's
@@ -172,8 +172,15 @@ artifact_handoffs({ after?: cursor, wait?: 0..25, status?: 'pending' | 'claimed'
                  expiresAt, leaseUntil? }], cursor }
 ```
 
-It reads the same events (`seq` is already global) and joins the live handoff row, so what it returns is current state,
-not a replay. It carries **no comment text and no instruction**: those arrive only after a claim. `title` is data,
+**The inbox is a state query, and the cursor only decides when to wake.** Each call (1) finds lease-lapsed claims
+addressed to the caller and **materializes** them, with a compare-and-set back to `pending` and an idempotent
+`comment.handoff.released` event, so crash recovery needs no worker and cannot be missed by an agent whose cursor has
+already passed the `claimed` event; then (2) returns the eligible handoffs from the live rows (state `pending`, target
+admitting the caller, authorized now), not a replay of events. `after` decides only when a wait **ends early**: as soon as an eligible handoff changed after this `seq`. Eligible
+handoffs from before the cursor are still **listed** (and do not end the wait), so a client that restarts with
+`after: 0` or a stale cursor loses nothing, and one that ignores a pending handoff does not spin the loop. While waiting, the server also wakes at the earliest
+`leaseUntil` among claimed handoffs the caller could take over, so an abandoned claim is picked up when its lease ends
+and not at the end of the budget. It carries **no comment text and no instruction**: those arrive only after a claim. `title` is data,
 quoted, never interpolated into instructions (ADR 0013, section c). The `artifactId` filter and the per-row
 authorization above bound its cost.
 
@@ -531,7 +538,7 @@ byte-identical (golden tests). Sizes: S under 150 lines, M under 500, L over. De
   not found; sender demotion between send and claim and between claim and respond; an `any` handoff never reaches a guest;
   a property test that no agent credential can send a handoff.
 - **Loop safety:** no sequence of agent replies, suggestions and resolves creates a handoff.
-- **Waiting:** returns at once on a matching row; returns empty at the cap; concurrency caps; a grant removed during a
+- **Waiting and recovery:** a claimant that crashes after the listener's cursor passed `claimed` is rediscovered through the inbox, with no sweeper, at lease end; `after: 0` and a stale cursor both return every eligible handoff; returns at once on a matching row; returns empty at the cap; concurrency caps; a grant removed during a
   wait returns nothing for it; cursor never skips or repeats across `wait` boundaries.
 - **Suggestions:** propose validation (no-match, ambiguous match, policy failure, oversize); accept at equal version, at a
   later version that still applies, at one that does not (`stale`), and under a publish that lands after the preview (`conflict`, nothing applied, no silent rebase); reject and withdraw;
