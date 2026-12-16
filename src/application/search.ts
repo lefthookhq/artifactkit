@@ -14,6 +14,7 @@ import { asArtifactId, bodyKey, type ArtifactId, type ArtifactMeta } from '../do
 import { forbidden, invalid, notFound, unsupported } from '../domain/errors.ts';
 import type { SearchIndexCandidate } from '../ports/index.ts';
 import type { Deps } from './artifacts.ts';
+import { POLICY_CANDIDATE_WINDOW } from './policy.ts';
 
 /** Every bound a search may not cross; `truncated` says when one stopped the walk. */
 export const SEARCH_BOUNDS = {
@@ -536,16 +537,18 @@ async function candidatesFor(
   }
   if (input.visible !== undefined) {
     if (!deps.store.listVisible) throw unsupported('This store cannot list artifacts beyond the owner\u2019s: create it with keepsVisibility (and run its schema)');
-    const { items } = await deps.store.listVisible({
+    const { items, total } = await deps.store.listVisible({
       owner: input.owner,
       ...(input.visible.org === undefined ? {} : { org: input.visible.org }),
-      limit: SEARCH_BOUNDS.maxArtifacts + 1,
+      limit: POLICY_CANDIDATE_WINDOW,
     });
+    // The policy decides across the candidates, then the bound applies to what it admitted, so a refused artifact
+    // cannot crowd a readable one out of the walk.
     const readable: ArtifactMeta[] = [];
     for (const meta of items) {
       if (meta.owner === input.owner || (await input.visible.allows(meta)) === true) readable.push(meta);
     }
-    return { metas: readable.slice(0, SEARCH_BOUNDS.maxArtifacts), truncated: items.length > SEARCH_BOUNDS.maxArtifacts };
+    return { metas: readable.slice(0, SEARCH_BOUNDS.maxArtifacts), truncated: readable.length > SEARCH_BOUNDS.maxArtifacts || total > items.length };
   }
   const listed = await deps.store.list(input.owner, { limit: SEARCH_BOUNDS.maxArtifacts + 1 });
   return {

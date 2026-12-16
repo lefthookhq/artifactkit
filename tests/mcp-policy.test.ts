@@ -136,7 +136,9 @@ test('the policy never changes what the owner sees, except the new keys a config
   const right = body(await b.call('artifact_get', { id: idB }, alex));
   const { mine, ...rest } = right;
   assert.equal(mine, true);
-  assert.deepEqual({ ...rest, id: left.id, url: left.url }, left);
+  // Two mounts, two clocks: the version timestamps are the only thing that may differ.
+  const sameTime = (v: { versions: { createdAt: string }[] }) => ({ ...v, versions: v.versions.map((entry) => ({ ...entry, createdAt: '' })) });
+  assert.deepEqual(sameTime({ ...rest, id: left.id, url: left.url }), sameTime(left));
 });
 
 test('a mount with no policy and no visibility store lists the same tools as before, and artifact_visibility is not one of them', async () => {
@@ -271,6 +273,30 @@ test('isTeamMember has the last word, and a policy that throws or answers loosel
   assert.equal(body(await tools({ ...deps, policy: loose }).call('artifact_get', { id }, bea)).error, 'forbidden');
   const throwing = { authorize: () => { throw new Error('directory down'); } };
   assert.equal(body(await tools({ ...deps, policy: throwing }).call('artifact_get', { id }, bea)).error, 'internal');
+});
+
+test('the policy decides across every candidate before the page is cut and the total counted', async () => {
+  const denied = new Set<string>();
+  const filtering = visibilityPolicy({ isTeamMember: (_principal, meta) => !denied.has(meta.id) });
+  const { deps } = await mountDeps(withVisibility, { policy: filtering });
+  const t = tools(deps);
+  const ids: string[] = [];
+  for (let i = 0; i < 3; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    ids.push(await publish(deps, 'team'));
+  }
+  // All three refused: no artifacts, and a total that does not depend on the page size or reveal the count.
+  ids.forEach((id) => denied.add(id));
+  for (const limit of [1, 2, 3, 100]) {
+    assert.deepEqual(body(await t.call('artifact_list', { limit }, bea)), { artifacts: [], total: 0 }, `limit ${limit}`);
+  }
+  // The two newest refused, the oldest readable: the refusals must not crowd it out of a page of one.
+  denied.delete(ids[0]!);
+  const page = body(await t.call('artifact_list', { limit: 1 }, bea));
+  assert.deepEqual(page.artifacts.map((a: { id: string }) => a.id), [ids[0]]);
+  assert.equal(page.total, 1);
+  // Search is bounded after the policy has spoken, too.
+  assert.deepEqual(body(await t.call('artifact_search', { query: 'pricing' }, bea)).matches.map((m: { artifactId: string }) => m.artifactId), [ids[0]]);
 });
 
 test('the owner is never asked: a policy cannot lock an owner out', async () => {

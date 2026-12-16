@@ -138,5 +138,13 @@ export async function scopeFor(
   return { kind: 'visible', owner: principal.id, ...(asked.org === undefined ? {} : { org: asked.org }) };
 }
 
+/**
+ * How many matching artifacts a policy-filtered list or search examines before it filters, pages and counts. The
+ * store matches on visibility and organisation; the policy has the last word on each artifact, and it must say it
+ * across the candidates, not only across the page, or a refusal would change the total and crowd readable artifacts
+ * out of the page. Beyond this many matches the rest is counted as the store counted it.
+ */
+export const POLICY_CANDIDATE_WINDOW = 500;
+
 /** What the default `visibility` of a new artifact is: a value, or a function of the publisher evaluated at each publish. */
 export type DefaultVisibility = Visibility | ((input: { readonly principal: PolicyPrincipal }) => Visibility | Promise<Visibility>);

@@ -71,7 +71,7 @@ team's, newest change first, through `ArtifactStore.listVisible`. The tool then:
 - accepts `mine: true` to list only the caller's own (the schema advertises `mine` only on such a mount);
 - answers `total`, the number that matched before `limit`;
 - marks each artifact with `mine` and, when the store keeps it, `visibility`;
-- re-asks the policy about every artifact before returning it, so a store that lists too much cannot widen the answer.
+- re-asks the policy about every artifact before returning it, across the first 500 matches and before the page is cut and `total` counted, so a store that lists too much cannot widen the answer, a refusal cannot leak through the count, and a refused artifact cannot crowd a readable one out of the page. Past 500 matches the rest is counted as the store counted it.
 
 `artifact_search` without `artifactId` searches the same set. It walks the stores' bodies and **does not consult
 `Deps.search`**, because a host's index is keyed by owner. A store that has no `listVisible` makes a visible scope

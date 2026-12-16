@@ -20,7 +20,7 @@ import {
   toCode,
   type Deps,
 } from '../application/artifacts.ts';
-import { ALL_ACTIONS, admittedByPolicy, mayAccess, scopeFor, type ArtifactAction, type DefaultVisibility } from '../application/policy.ts';
+import { ALL_ACTIONS, POLICY_CANDIDATE_WINDOW, admittedByPolicy, mayAccess, scopeFor, type ArtifactAction, type DefaultVisibility } from '../application/policy.ts';
 import { noteFields, type PageNote } from '../application/page-policy.ts';
 import { createStateService } from '../application/state.ts';
 import { searchVersions, validateQuery, validateLimit, validateArtifactId, REGEX_UNSUPPORTED, SEARCH_BOUNDS } from '../application/search.ts';
@@ -864,16 +864,17 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
         const limit = Math.min(Math.max(typeof args.limit === 'number' ? args.limit : 20, 1), 100);
         const scope = await scopeFor(deps, principal, args.mine === true);
         if (scope.kind === 'owner') return { artifacts: (await listArtifacts(deps, principal.id, limit)).map((meta) => view(meta, principal)) };
-        const found = await listVisibleArtifacts(deps, { owner: scope.owner, ...(scope.org === undefined ? {} : { org: scope.org }), limit });
-        // The store matched on visibility and organisation; the policy still has the last word on each artifact.
+        // The store matched on visibility and organisation; the policy still has the last word on each artifact, and
+        // it says it across the candidates before the page is cut and the total counted, so a refusal can neither
+        // leak through the count nor crowd a readable artifact out of the page.
+        const found = await listVisibleArtifacts(deps, { owner: scope.owner, ...(scope.org === undefined ? {} : { org: scope.org }), limit: POLICY_CANDIDATE_WINDOW });
         const readable: ArtifactMeta[] = [];
         for (const meta of found.items) {
           if (await mayAccess(deps, { principal, action: 'read', meta, tool: name })) readable.push(meta);
         }
-        const dropped = found.items.length - readable.length;
         return {
-          artifacts: readable.map((meta) => view(meta, principal)),
-          total: Math.max(readable.length, found.total - dropped),
+          artifacts: readable.slice(0, limit).map((meta) => view(meta, principal)),
+          total: readable.length + Math.max(found.total - found.items.length, 0),
         };
       }
       case 'artifact_search': {

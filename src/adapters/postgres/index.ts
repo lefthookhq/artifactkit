@@ -263,15 +263,20 @@ export function createPostgresAdapter(rawPool: PgLike, options: PostgresAdapterO
   // The column list is unchanged unless the host opted in, so the default SQL is what it always was.
   const metaColumns = `id, title, description, owner, version, share_token, created_at, updated_at, capabilities, contract, share_password_hash${keepsOwnerOrg ? ', owner_org' : ''}${keepsVisibility ? ', visibility' : ''}`;
   const withVersions = async (rows: Record<string, unknown>[]): Promise<ArtifactMeta[]> => {
-    const out = [] as ArtifactMeta[];
-    for (const row of rows) {
-      const versions = await pool.query(
-        `select version, bytes, created_by, created_at from ${q('artifact_version')} where artifact_id = $1 order by version asc`,
-        [row.id as string],
-      );
-      out.push(toMeta(row, versions.rows));
+    if (rows.length === 0) return [];
+    // One query for every row's versions, so a long list is two round trips rather than one per artifact.
+    const all = await pool.query(
+      `select artifact_id, version, bytes, created_by, created_at from ${q('artifact_version')}
+        where artifact_id = any($1::text[]) order by artifact_id, version asc`,
+      [rows.map((row) => row.id as string)],
+    );
+    const byArtifact = new Map<string, Record<string, unknown>[]>();
+    for (const version of all.rows) {
+      const key = version.artifact_id as string;
+      const list = byArtifact.get(key);
+      if (list) list.push(version); else byArtifact.set(key, [version]);
     }
-    return out;
+    return rows.map((row) => toMeta(row, byArtifact.get(row.id as string) ?? []));
   };
   const store: ArtifactStore = {
     defaultEventLog: events,
