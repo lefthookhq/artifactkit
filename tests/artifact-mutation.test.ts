@@ -26,7 +26,14 @@ import {
 import { createMemoryAdapter } from '../src/adapters/memory/index.ts';
 import { nodeRuntime, collectingEvents } from '../src/adapters/runtime/node.ts';
 import type { ArtifactStore } from '../src/ports/index.ts';
-import { PAGE } from './helpers.ts';
+import { createFsAdapter } from '../src/adapters/fs/index.ts';
+import { createKvAdapter } from '../src/adapters/cloudflare/kv.ts';
+import { createPostgresAdapter } from '../src/adapters/postgres/index.ts';
+import { createSupabaseAdapter } from '../src/adapters/supabase/index.ts';
+import { mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fakeKv, freshPglite, freshSupabaseDb, PAGE } from './helpers.ts';
 
 const body = (result: ToolResult) => JSON.parse(result.content[0]!.text);
 
@@ -54,8 +61,11 @@ function mount(options: { keepsVisibility?: boolean } = {}) {
     return real(...args);
   };
   type ArtifactStoreMeta = Parameters<ArtifactStore['put']>[0];
+  /** Runs before the nth `store.get` from now (1 = the next one): a writer slipping in between a read and the write. */
+  const gets = { count: 0, hook: null as null | ((n: number) => Promise<void>) };
   const store: ArtifactStore = {
     ...adapter.store,
+    async get(id) { gets.count += 1; if (gets.hook) await gets.hook(gets.count); return adapter.store.get(id); },
     put: wrap(adapter.store.put.bind(adapter.store)),
     ...(adapter.store.putWithBodies ? { putWithBodies: wrap(adapter.store.putWithBodies.bind(adapter.store)) } : {}),
   };
@@ -69,7 +79,7 @@ function mount(options: { keepsVisibility?: boolean } = {}) {
   };
   /** The same artifact through a view that does not count or race, for the interfering writer. */
   const quiet: Deps = { ...deps, store: adapter.store, bodies: adapter.bodies };
-  return { deps, quiet, store: adapter.store, events, reads, writes, puts, racers, failures };
+  return { deps, quiet, store: adapter.store, events, reads, writes, puts, racers, failures, gets };
 }
 
 const withVersions = async (m: ReturnType<typeof mount>, count: number) => {
@@ -247,6 +257,45 @@ test('a title change that races a share rotation, and a visibility change that r
   assert.deepEqual([team.changed, team.meta.version, team.meta.visibility], [true, 2, 'team']);
 });
 
+test('a rename that lands between another update\'s read and write is not overwritten by it', async () => {
+  const m = mount();
+  const id = await withVersions(m, 1);
+  m.racers.push(async () => { await updateArtifact(m.quiet, { id, by: 'alex', expectedVersion: 1, title: 'Renamed by someone else' }); });
+
+  const updated = await updateArtifact(m.deps, { id, by: 'alex', expectedVersion: 1, html: PAGE.replace('Hello', 'New page') });
+  const stored = await m.store.get(id);
+  assert.deepEqual([stored?.version, stored?.title], [2, 'Renamed by someone else']);
+  assert.equal(updated.title, 'Renamed by someone else', 'the retry applied the page to what was stored, title included');
+  assert.equal(m.puts.length, 2);
+  assert.equal((await getArtifact(m.deps, id)).html, PAGE.replace('Hello', 'New page'));
+});
+
+test('two renames in the same instant are told apart: updatedAt moves strictly forward on a fixed clock', async () => {
+  const m = mount();
+  const fixed = { ...m.deps, runtime: { ...m.deps.runtime, now: () => new Date('2026-06-01T00:00:00.000Z') } };
+  const { meta } = await publishArtifact(fixed, { title: 'T', html: PAGE, owner: 'alex' });
+  const a = await updateArtifact(fixed, { id: meta.id, by: 'alex', expectedVersion: 1, title: 'A' });
+  const b = await updateArtifact(fixed, { id: meta.id, by: 'alex', expectedVersion: 1, title: 'B' });
+  assert.ok(a.updatedAt > meta.updatedAt && b.updatedAt > a.updatedAt, [meta.updatedAt, a.updatedAt, b.updatedAt].join(' < '));
+});
+
+test('a store that ignores expectUpdatedAt is still covered by a re-read just before the write', async () => {
+  const m = mount();
+  const id = await withVersions(m, 1);
+  const ignoring = (put: ArtifactStore['put']): ArtifactStore['put'] => (meta, options) => put(meta, options && { ...options, expectUpdatedAt: undefined as never });
+  const store: ArtifactStore = {
+    ...m.deps.store,
+    put: ignoring(m.deps.store.put),
+    ...(m.deps.store.putWithBodies ? { putWithBodies: (meta, bodies, options) => m.deps.store.putWithBodies!(meta, bodies, options && { ...options, expectUpdatedAt: undefined as never }) } : {}),
+  };
+  const deps = { ...m.deps, store };
+  // The second read of the row is the re-read: someone renames in front of it.
+  m.gets.count = 0;
+  m.gets.hook = async (n) => { if (n === 2) { m.gets.hook = null; await updateArtifact(m.quiet, { id, by: 'alex', expectedVersion: 1, title: 'Renamed first' }); } };
+  const updated = await updateArtifact(deps, { id, by: 'alex', expectedVersion: 1, html: PAGE.replace('Hello', 'Later') });
+  assert.deepEqual([updated.version, updated.title], [2, 'Renamed first']);
+});
+
 test('a change that truly conflicts still surfaces as a conflict: a stale expectedVersion is not retried', async () => {
   const m = mount();
   const id = await withVersions(m, 1);
@@ -345,3 +394,48 @@ test('domain: a partly loaded aggregate offers only the bodies it holds, and ref
   assert.throws(() => partial.htmlAt(1), /not loaded/);
   assert.throws(() => partial.htmlAt(7), (e: unknown) => e instanceof DomainError && e.code === 'not_found');
 });
+
+/* ── the guard against a stale rename, on every stock store ────────────────────────────────────────────── */
+
+type Made = { store: ArtifactStore; deps: Deps };
+const runtime = () => nodeRuntime({ secret: 'test-secret-value-0123456789' });
+const stores: { name: string; atomicGuard: boolean; make: () => Promise<Made> }[] = [
+  { name: 'memory', atomicGuard: true, make: async () => { const a = createMemoryAdapter(); return { store: a.store, deps: { store: a.store, bodies: a.bodies, comments: a.comments, runtime: runtime() } }; } },
+  { name: 'fs', atomicGuard: true, make: async () => { const a = createFsAdapter(await mkdtemp(join(tmpdir(), 'artifactkit-mut-'))); return { store: a.store, deps: { store: a.store, bodies: a.bodies, comments: a.comments, runtime: runtime() } }; } },
+  { name: 'cloudflare-kv', atomicGuard: true, make: async () => { const a = createKvAdapter(fakeKv()); return { store: a.store, deps: { store: a.store, bodies: a.bodies, comments: a.comments, runtime: runtime() } }; } },
+  { name: 'postgres (pglite)', atomicGuard: true, make: async () => { const { pool } = await freshPglite(); const a = createPostgresAdapter(pool); return { store: a.store, deps: { store: a.store, bodies: a.bodies, comments: a.comments, runtime: runtime() } }; } },
+  { name: 'postgres with visibility', atomicGuard: true, make: async () => { const { pool } = await freshPglite(); const a = createPostgresAdapter(pool, { keepsVisibility: true }); return { store: a.store, deps: { store: a.store, bodies: a.bodies, comments: a.comments, runtime: runtime() } }; } },
+  { name: 'supabase', atomicGuard: false, make: async () => { const { client } = await freshSupabaseDb(); const a = createSupabaseAdapter(client); return { store: a.store, deps: { store: a.store, bodies: a.bodies, comments: a.comments, runtime: runtime() } }; } },
+];
+
+for (const { name, atomicGuard, make } of stores) {
+  test(`[${name}] a rename is a metadata-only commit, and ${atomicGuard ? 'a rename that lands mid-write is not overwritten' : 'the store keeps a rename across a later page update'}`, async () => {
+    const { store, deps } = await make();
+    const { meta } = await publishArtifact(deps, { title: 'T', html: PAGE, owner: 'alex' });
+    const renamed = await updateArtifact(deps, { id: meta.id, by: 'alex', expectedVersion: 1, title: 'Renamed', description: 'Described' });
+    assert.deepEqual([renamed.version, renamed.versions.length], [1, 1]);
+    const stored = await store.get(meta.id);
+    assert.deepEqual([stored?.title, stored?.description, stored?.version, stored?.versions.length], ['Renamed', 'Described', 1, 1]);
+    assert.ok(stored!.updatedAt > meta.updatedAt || stored!.updatedAt === meta.updatedAt, 'readable timestamps');
+    assert.equal((await getArtifact(deps, meta.id)).html, PAGE);
+
+    if (atomicGuard) {
+      // Someone renames between this writer's read and its write.
+      let armed = true;
+      // Another process: it does not hold this process's lock.
+      const other: Deps = { ...deps, runtime: { ...deps.runtime, lock: undefined as never } };
+      delete (other.runtime as { lock?: unknown }).lock;
+      const racing: Deps = { ...deps, store: {
+        ...store,
+        async put(m, o) { if (armed) { armed = false; await updateArtifact(other, { id: meta.id, by: 'alex', expectedVersion: 1, title: 'Raced' }); } return store.put(m, o); },
+        ...(store.putWithBodies ? { async putWithBodies(m, b, o) { if (armed) { armed = false; await updateArtifact(other, { id: meta.id, by: 'alex', expectedVersion: 1, title: 'Raced' }); } return store.putWithBodies!(m, b, o); } } : {}),
+      } as ArtifactStore };
+      const updated = await updateArtifact(racing, { id: meta.id, by: 'alex', expectedVersion: 1, html: PAGE.replace('Hello', 'Fresh') });
+      assert.deepEqual([updated.version, updated.title], [2, 'Raced']);
+      assert.deepEqual([(await store.get(meta.id))?.title, (await store.get(meta.id))?.version], ['Raced', 2]);
+    } else {
+      const next = await updateArtifact(deps, { id: meta.id, by: 'alex', expectedVersion: 1, html: PAGE.replace('Hello', 'Fresh') });
+      assert.deepEqual([next.version, next.title], [2, 'Renamed']);
+    }
+  });
+}

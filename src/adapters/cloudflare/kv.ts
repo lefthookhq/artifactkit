@@ -76,6 +76,9 @@ export function createKvAdapter(kv: KVNamespaceLike, options: StoreMetadataOptio
           currentVersion: existing?.version ?? null,
         });
       }
+      if (options?.expectUpdatedAt !== undefined && existing && existing.updatedAt !== options.expectUpdatedAt) {
+        throw conflict('The artifact changed since it was read', { id: meta.id, expectedVersion: options.expectVersion ?? null, currentVersion: existing.version });
+      }
       await kv.put(metaKey(meta.id), JSON.stringify(meta));
     },
 

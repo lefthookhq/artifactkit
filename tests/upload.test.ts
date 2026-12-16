@@ -309,6 +309,22 @@ test('a ticket domain or id that would break the signed payload is refused at mi
   const { deps } = await setup();
   await assert.rejects(mintUploadTicket({ ...deps, ticketDomain: 'a.b' }, { operation: 'publish', by: 'alex', title: 'T' }), /ticketDomain/);
   await assert.rejects(mintUploadTicket({ ...deps, ticketDomain: '' }, { operation: 'publish', by: 'alex', title: 'T' }), /ticketDomain/);
-  const dotted = { ...deps, runtime: { ...deps.runtime, ids: { ...deps.runtime.ids, ticketId: () => 'has.dot' } } };
-  await assert.rejects(mintUploadTicket(dotted, { operation: 'publish', by: 'alex', title: 'T' }), /ticket id/);
+  // A dot would split the payload; a slash, `?`, `#` or `%` would not survive as one URL path segment.
+  for (const bad of ['has.dot', 'host/ticket', 'a?b', 'a#b', 'a%2Fb', 'a b', '', 'x'.repeat(129)]) {
+    const odd = { ...deps, runtime: { ...deps.runtime, ids: { ...deps.runtime.ids, ticketId: () => bad } } };
+    await assert.rejects(mintUploadTicket(odd, { operation: 'publish', by: 'alex', title: 'T' }), /ticket id/, JSON.stringify(bad));
+  }
+  const fine = { ...deps, runtime: { ...deps.runtime, ids: { ...deps.runtime.ids, ticketId: () => '0b8e6f1c-4d2a-4c3b-9e7f-1a2b3c4d5e6f' } } };
+  assert.match((await mintUploadTicket(fine, { operation: 'publish', by: 'alex', title: 'T' })).path, /^\/api\/artifacts\/new\/upload\/ut1\.0b8e6f1c-4d2a-4c3b-9e7f-1a2b3c4d5e6f\.new\./);
+});
+
+test('a host-shaped ticket id redeems through the REST route end to end', async () => {
+  const { deps, auth } = await setup();
+  const hostDeps = { ...deps, runtime: { ...deps.runtime, ids: { ...deps.runtime.ids, ticketId: () => '0b8e6f1c-4d2a-4c3b-9e7f-1a2b3c4d5e6f' } } };
+  const api = createApiHandler({ deps: hostDeps, auth, baseUrl: BASE });
+  const minted = await api(new Request(`${BASE}/api/uploads`, { method: 'POST', headers: { authorization: 'Bearer tok_sean', 'content-type': 'application/json' }, body: JSON.stringify({ operation: 'publish', title: 'Hosted id' }) }));
+  const { url } = (await minted.json()) as { url: string };
+  assert.match(url, /upload\/ut1\.0b8e6f1c-4d2a-4c3b-9e7f-1a2b3c4d5e6f\./);
+  const put = await api(new Request(url, { method: 'PUT', body: PAGE }));
+  assert.equal(put.status, 201);
 });

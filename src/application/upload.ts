@@ -39,6 +39,9 @@ import { assertWritesOpen } from './write-gate.ts';
  */
 export const TICKET_VERSION = 'ut1';
 
+/** What `ids.ticketId()` may return: one URL-safe, dot-free segment. The default (43 base36 characters) fits. */
+const TICKET_ID = /^[A-Za-z0-9_-]{1,128}$/;
+
 /** A domain segment sits between dots in the signed payload, so it may not contain one. */
 const TICKET_DOMAIN = /^[A-Za-z0-9_-]{1,32}$/;
 
@@ -144,7 +147,8 @@ export async function mintUploadTicket(deps: Deps, input: MintUploadInput): Prom
   // The ticket id comes from its own generator when the host supplies one (its ledger may constrain the shape);
   // otherwise from the share-token generator, byte for byte as before.
   const id = deps.runtime.ids.ticketId?.() ?? deps.runtime.ids.shareToken();
-  if (typeof id !== 'string' || id === '' || id.includes('.')) throw invalid('A ticket id is a non-empty string without "."');
+  // The ticket travels in a URL path segment and its payload is dot-separated, so an id is URL-safe and dot-free.
+  if (typeof id !== 'string' || !TICKET_ID.test(id)) throw invalid('A ticket id is 1 to 128 letters, digits, "_" or "-" (it is one dot-separated segment of a URL path)');
   const domain = ticketDomainOf(deps);
   const expiresAt = now + ttl;
   const maxBytes = maxBytesOf(deps);

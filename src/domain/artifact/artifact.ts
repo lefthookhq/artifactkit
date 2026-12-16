@@ -347,7 +347,11 @@ export class Artifact {
     const title = input.title === undefined ? this.#state.title : normaliseTitle(input.title);
     const description = input.description === undefined ? this.#state.description : input.description.slice(0, input.limits.maxDescriptionChars);
     if (title === this.#state.title && description === this.#state.description) return { version: null, changed: false };
-    this.#state = { ...this.#state, title, description, updatedAt: input.now.toISOString() };
+    // Strictly later than what is stored, even on a coarse or fixed clock: `updatedAt` is the only thing a store can
+    // compare to notice that a change which kept the version happened (`ArtifactWriteOptions.expectUpdatedAt`).
+    const previous = Date.parse(this.#state.updatedAt);
+    const stamp = new Date(Number.isFinite(previous) ? Math.max(input.now.getTime(), previous + 1) : input.now.getTime()).toISOString();
+    this.#state = { ...this.#state, title, description, updatedAt: stamp };
     this.#events.push({ type: 'artifact.updated', id: this.#state.id, version: this.#state.version, by: input.by });
     return { version: null, changed: true };
   }

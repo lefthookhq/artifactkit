@@ -319,13 +319,15 @@ export function createPostgresAdapter(rawPool: PgLike, options: PostgresAdapterO
       }
 
       if (typeof expect === 'number') {
+        const guardUpdatedAt = options?.expectUpdatedAt;
+        // Compared to the millisecond: that is the precision the kit writes, whatever the column keeps.
         const updated = await pool.query(
           `update ${q('artifact_meta')}
               set title = $2, description = $3, version = $4, share_token = $5, updated_at = $6,
                   capabilities = $8::jsonb, contract = $9, share_password_hash = $10${keepsVisibility ? ', visibility = $11' : ''}
-            where id = $1 and version = $7
+            where id = $1 and version = $7${guardUpdatedAt === undefined ? '' : ` and date_trunc('milliseconds', updated_at) = $${keepsVisibility ? 12 : 11}::timestamptz`}
             returning id`,
-          [meta.id, meta.title, meta.description, meta.version, meta.shareToken, meta.updatedAt, expect, ...declaration(meta), ...(keepsVisibility ? [meta.visibility ?? null] : [])],
+          [meta.id, meta.title, meta.description, meta.version, meta.shareToken, meta.updatedAt, expect, ...declaration(meta), ...(keepsVisibility ? [meta.visibility ?? null] : []), ...(guardUpdatedAt === undefined ? [] : [guardUpdatedAt])],
         );
         if (updated.rows.length === 0) {
           const current = await pool.query(`select version from ${q('artifact_meta')} where id = $1`, [meta.id]);

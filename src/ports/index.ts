@@ -65,6 +65,14 @@ export interface MutationOptions {
 
 export interface ArtifactWriteOptions extends MutationOptions {
   readonly expectVersion?: number | null;
+  /**
+   * Only if the stored `updatedAt` is this value. A metadata-only change keeps the version, so `expectVersion`
+   * cannot see it; every change that writes the row bumps `updatedAt` (strictly, even on a coarse clock). Refused
+   * as `conflict` like a stale version. The memory, filesystem, KV and Postgres stores honour it in the same step as
+   * `expectVersion`; a store that ignores it is still covered by the re-read the use case does just before the write
+   * (narrower, not atomic), so a host store that wraps its own conditional write should compare it too.
+   */
+  readonly expectUpdatedAt?: string;
   /** Protect against an intervening share rotation, which does not bump the artifact version. */
   readonly expectShareToken?: string | null;
 }
@@ -183,7 +191,8 @@ export interface IdSource {
   shareToken(): string;
   /**
    * Optional: the id of an upload ticket (the ledger key). A host whose ledger constrains ids to its own shape
-   * supplies it; absent, tickets use `shareToken()` as they always have. Must not contain ".".
+   * supplies it; absent, tickets use `shareToken()` as they always have. 1 to 128 letters, digits, "_" or "-": the
+   * ticket is one dot-separated payload and one URL path segment, so nothing that needs escaping is accepted.
    */
   ticketId?(): string;
 }

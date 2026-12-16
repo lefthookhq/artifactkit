@@ -700,7 +700,7 @@ async function persistWithBodies(
   deps: Deps,
   meta: ArtifactMeta,
   bodies: readonly { readonly key: string; readonly html: string }[],
-  options: { readonly expectVersion: number | null; readonly expectShareToken?: string | null },
+  options: { readonly expectVersion: number | null; readonly expectShareToken?: string | null; readonly expectUpdatedAt?: string },
   events: readonly ArtifactEvent[],
 ): Promise<void> {
   await commitMutation(deps.store, deps.runtime.events, events, async (batch) => {
@@ -713,6 +713,14 @@ async function persistWithBodies(
     for (const body of bodies) await deps.bodies.put(body.key, body.html);
     await deps.store.put(meta, writeOptions);
   });
+}
+
+/** The fallback for a store that cannot compare `updatedAt` inside its write: refuse as a conflict if the row moved. */
+async function assertUnchangedSince(deps: Deps, id: ArtifactId, updatedAt: string): Promise<void> {
+  const current = await deps.store.get(id);
+  if (current && current.updatedAt !== updatedAt) {
+    throw conflict('The artifact changed since it was read', { id, currentVersion: current.version });
+  }
 }
 
 /**
@@ -746,15 +754,22 @@ async function mutate<T>(
     const artifact = await load(deps, id, bodiesNeeded);
     const before = artifact.version;
     const expectShareToken = artifact.meta.shareToken;
+    const expectUpdatedAt = artifact.meta.updatedAt;
     const result = await fn(artifact);
     const events = artifact.pullEvents();
+    const guards = { expectVersion: before, expectShareToken, expectUpdatedAt };
     try {
+      if (artifact.version !== before || (events.length && result && typeof result === 'object' && 'meta' in (result as Record<string, unknown>))) {
+        // The row is looked at again right before it is written, so a store that ignores `expectUpdatedAt` still
+        // refuses a stale writer, if narrower than a guard inside the write (a gap of one round trip, not airtight).
+        await assertUnchangedSince(deps, artifact.id, expectUpdatedAt);
+      }
       if (artifact.version !== before) {
         // Keep this operation's body attached to its metadata until the conditional commit.
         const bodies = artifact.bodies().filter((body) => body.key === bodyKey(artifact.id, artifact.version));
-        await persistWithBodies(deps, artifact.snapshot(), bodies, { expectVersion: before, expectShareToken }, events);
+        await persistWithBodies(deps, artifact.snapshot(), bodies, guards, events);
       } else if (events.length && result && typeof result === 'object' && 'meta' in (result as Record<string, unknown>)) {
-        await persistWithBodies(deps, artifact.snapshot(), [], { expectVersion: before, expectShareToken }, events);
+        await persistWithBodies(deps, artifact.snapshot(), [], guards, events);
       } else {
         await deps.runtime.events.publish(events);
       }

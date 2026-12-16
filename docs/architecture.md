@@ -165,6 +165,14 @@ Only a change to the page or its declared capabilities mints a version. A title 
 that changes nothing, does not: the first is a metadata-only commit (the version does not move, and `artifact.updated`
 reports the unchanged version), the second writes nothing. `expectedVersion` is checked for all of them.
 
+A change that keeps the version (a rename, a share) cannot be caught by `expectVersion`, so every write also carries
+`expectUpdatedAt`, the row's timestamp as it was read; a metadata-only change moves `updatedAt` strictly forward even
+on a coarse clock. The memory, filesystem, KV and Postgres stores compare it in the same step as the version, so a
+stale writer cannot put an old title back. A store that does not (Supabase today: its write RPC has no such
+parameter, and adding one is a schema change; or a host store that ignores it) is covered by a re-read of the row
+immediately before every write, which narrows the window to one round trip but is not atomic. A host store that
+wraps its own conditional write should compare `expectUpdatedAt` in it.
+
 When the store refuses a commit with `conflict` because another writer got there first (a version moved, or the share
 link was rotated), the write is retried against what is stored now, up to `MAX_COMMIT_RETRIES` (3) more times. A change
 that still applies (a share, a visibility change, a rename) succeeds; one that truly conflicts (a stale
