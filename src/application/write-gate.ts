@@ -25,6 +25,8 @@ export type WriteOp =
   | 'restore'
   | 'share'
   | 'unshare'
+  /** The owner changed who may see an artifact (`artifact_visibility`, ADR 0011). */
+  | 'visibility'
   | 'upload_mint'
   | 'upload_redeem'
   | 'state_write'

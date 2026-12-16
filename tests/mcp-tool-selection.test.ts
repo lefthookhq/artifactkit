@@ -34,12 +34,16 @@ test('default listing is unchanged: every option is additive', async () => {
 });
 
 test('TOOL_GROUPS name only real tools, never overlap, and cover every tool but the allowance pair', async () => {
-  const all = names(createArtifactTools(await wired(), ALL_ON as never));
+  // `artifact_visibility` is opt-in by selection: a mount lists it only when `only` names it.
+  const all = [
+    ...names(createArtifactTools(await wired(), ALL_ON as never)),
+    ...names(createArtifactTools(await wired(), { ...(ALL_ON as object), auth, only: TOOL_GROUPS.visibility } as never)),
+  ].sort();
   const grouped = Object.values(TOOL_GROUPS).flat();
   assert.equal(new Set(grouped).size, grouped.length, 'a tool is in two groups');
   for (const n of grouped) assert.ok(all.includes(n), `${n} is not a tool`);
   assert.deepEqual([...all.filter((n) => !grouped.includes(n))].sort(), ['artifact_upgrade', 'artifact_usage']);
-  assert.deepEqual(Object.keys(TOOL_GROUPS).sort(), ['comment', 'read', 'share', 'state', 'webhook', 'write']);
+  assert.deepEqual(Object.keys(TOOL_GROUPS).sort(), ['comment', 'read', 'share', 'state', 'visibility', 'webhook', 'write']);
 });
 
 for (const [group, members] of Object.entries(TOOL_GROUPS)) {

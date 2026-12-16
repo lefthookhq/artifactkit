@@ -75,6 +75,17 @@ adapter is created with `{ keepsOwnerOrg: true }`, which also sets `StoreCapabil
 the SQL the adapter sends is unchanged and an organisation on the publishing principal is dropped at publish. Run the
 schema before turning the flag on. See `docs/integrate-existing-mcp-server.md`.
 
+### The visibility column (ADR 0011)
+
+The core schema also adds a nullable `visibility text` column to `artifact_meta` (`team`, or null for private).
+Nothing reads or writes it unless the adapter is created with `{ keepsVisibility: true }`, which sets
+`StoreCapabilities.keepsVisibility` and adds `listVisible`; without the flag the SQL the adapter sends is unchanged.
+Supabase also gains `artifactkit_list_visible(p_owner, p_org, p_limit, p_use_org)`, and its `artifactkit_put` and
+`artifactkit_get` carry the column. **Re-run the schema before turning the flag on:** an older `artifactkit_put`
+ignores the extra key, which would leave a `team` artifact private rather than fail. A store that cannot keep
+visibility refuses `team` (`unsupported`) instead of publishing a private artifact. See
+[Visibility and read policy](visibility.md).
+
 ### Applying it next to the collaboration schema
 
 A deployment that also adopts the collaboration features (persistent state, access settings, leads, analytics)

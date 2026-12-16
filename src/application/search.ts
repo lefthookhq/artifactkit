@@ -11,9 +11,10 @@
  */
 
 import { asArtifactId, bodyKey, type ArtifactId, type ArtifactMeta } from '../domain/artifact/artifact.ts';
-import { forbidden, invalid, notFound } from '../domain/errors.ts';
+import { forbidden, invalid, notFound, unsupported } from '../domain/errors.ts';
 import type { SearchIndexCandidate } from '../ports/index.ts';
 import type { Deps } from './artifacts.ts';
+import { POLICY_CANDIDATE_WINDOW } from './policy.ts';
 
 /** Every bound a search may not cross; `truncated` says when one stopped the walk. */
 export const SEARCH_BOUNDS = {
@@ -44,6 +45,21 @@ export interface SearchInput {
   readonly artifactId?: string;
   /** Matches to return, 1..50 (default 50). A smaller value stops the walk and reports `truncated`. */
   readonly limit?: number;
+  /**
+   * The caller already proved they may read the named `artifactId` another way (the host's `ArtifactPolicy`, ADR
+   * 0011), so the owner rule is skipped for it. Meaningless without `artifactId`; every other caller leaves it unset.
+   */
+  readonly authorised?: boolean;
+  /**
+   * Search every artifact the caller may read, not only the ones they own (ADR 0011): their own plus every `team`
+   * artifact of `org`, from `ArtifactStore.listVisible` (`unsupported` where the store has none). `allows` is the
+   * host policy's last word on each candidate, so a store that lists too much cannot widen the answer. A host's
+   * `SearchIndex` is keyed by owner and is not consulted for a visible search: the walk is what runs.
+   */
+  readonly visible?: {
+    readonly org?: string;
+    readonly allows: (meta: ArtifactMeta) => boolean | Promise<boolean>;
+  };
 }
 
 export interface VersionMatch {
@@ -516,8 +532,23 @@ async function candidatesFor(
     const id = validateArtifactId(input.artifactId);
     const meta = await deps.store.get(id);
     if (meta === null) throw notFound('No such artifact', { id });
-    if (meta.owner !== input.owner) throw forbidden('That artifact belongs to someone else');
+    if (meta.owner !== input.owner && input.authorised !== true) throw forbidden('That artifact belongs to someone else');
     return { metas: [meta], truncated: false };
+  }
+  if (input.visible !== undefined) {
+    if (!deps.store.listVisible) throw unsupported('This store cannot list artifacts beyond the owner\u2019s: create it with keepsVisibility (and run its schema)');
+    const { items, total } = await deps.store.listVisible({
+      owner: input.owner,
+      ...(input.visible.org === undefined ? {} : { org: input.visible.org }),
+      limit: POLICY_CANDIDATE_WINDOW,
+    });
+    // The policy decides across the candidates, then the bound applies to what it admitted, so a refused artifact
+    // cannot crowd a readable one out of the walk.
+    const readable: ArtifactMeta[] = [];
+    for (const meta of items) {
+      if (meta.owner === input.owner || (await input.visible.allows(meta)) === true) readable.push(meta);
+    }
+    return { metas: readable.slice(0, SEARCH_BOUNDS.maxArtifacts), truncated: readable.length > SEARCH_BOUNDS.maxArtifacts || total > items.length };
   }
   const listed = await deps.store.list(input.owner, { limit: SEARCH_BOUNDS.maxArtifacts + 1 });
   return {
@@ -545,7 +576,7 @@ async function planWalk(deps: SearchDeps, input: SearchInput, terms: readonly st
     };
   }
 
-  if (deps.search !== undefined) {
+  if (deps.search !== undefined && input.visible === undefined) {
     const indexed = await deps.search.search({ owner: input.owner, terms, limit: SEARCH_BOUNDS.maxVersions });
     if (indexed !== null) return groupsFromIndex(deps, input.owner, indexed);
   }

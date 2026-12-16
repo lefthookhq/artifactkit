@@ -5,8 +5,9 @@
 
 import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts';
 import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
+import { selectVisible } from '../../domain/visibility.ts';
 import { docStoreOverState } from '../docstore/over-state.ts';
-import type { AccessStore, AnalyticsStore, ArtifactStore, AssetStore, BodyStore, CommentStore, DocStore, GrantStore, InviteStore, LeadStore, StateStore, UploadTicketLedger, OwnerOrgOption } from '../../ports/index.ts';
+import type { AccessStore, AnalyticsStore, ArtifactStore, AssetStore, BodyStore, CommentStore, DocStore, GrantStore, InviteStore, LeadStore, StateStore, UploadTicketLedger, StoreMetadataOptions } from '../../ports/index.ts';
 import { createMemoryStateStore } from './state.ts';
 import { createMemoryEventLog } from './events.ts';
 import { createMemoryLeadStore } from './lead.ts';
@@ -43,7 +44,7 @@ export interface MemoryAdapter {
   readonly inspect: { readonly metas: Map<string, ArtifactMeta>; readonly bodies: Map<string, string> };
 }
 
-export function createMemoryAdapter(options: OwnerOrgOption = {}): MemoryAdapter {
+export function createMemoryAdapter(options: StoreMetadataOptions = {}): MemoryAdapter {
   const metas = new Map<string, ArtifactMeta>();
   const bodies = new Map<string, string>();
   const shares = new Map<string, ArtifactId>();
@@ -81,7 +82,7 @@ export function createMemoryAdapter(options: OwnerOrgOption = {}): MemoryAdapter
 
   const store: ArtifactStore = {
     defaultEventLog: events,
-    capabilities: { atomicConditionalWrite: true, consistentListings: true, transactionalBodies: false, keepsRuntimeDeclaration: true, ...(options.keepsOwnerOrg === true ? { keepsOwnerOrg: true } : {}) },
+    capabilities: { atomicConditionalWrite: true, consistentListings: true, transactionalBodies: false, keepsRuntimeDeclaration: true, ...(options.keepsOwnerOrg === true ? { keepsOwnerOrg: true } : {}), ...(options.keepsVisibility === true ? { keepsVisibility: true } : {}) },
 
     async get(id) {
       return metas.get(id) ?? null;
@@ -114,6 +115,10 @@ export function createMemoryAdapter(options: OwnerOrgOption = {}): MemoryAdapter
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
         .slice(0, options?.limit ?? 50);
     },
+
+    ...(options.keepsVisibility === true
+      ? { async listVisible(query: { owner: string; org?: string; limit: number }) { return selectVisible([...metas.values()], query); } }
+      : {}),
 
     async putShare(token, id) {
       shares.set(token, id);

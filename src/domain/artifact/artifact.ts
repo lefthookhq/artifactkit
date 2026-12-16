@@ -18,6 +18,15 @@ import { privateCapabilities } from '../capability/visibility.ts';
 export type ArtifactId = string & { readonly __brand: 'ArtifactId' };
 
 /**
+ * Who, beyond the owner, may see and comment on an artifact (ADR 0011). `private` is the owner alone; `team` is a
+ * statement for the host's policy to act on. The kit never decides who the team is: `visibilityPolicy` asks the
+ * host's `isTeamMember`.
+ */
+export type Visibility = 'private' | 'team';
+export const VISIBILITIES: readonly Visibility[] = Object.freeze(['private', 'team']);
+export const isVisibility = (value: unknown): value is Visibility => value === 'private' || value === 'team';
+
+/**
  * `art_` + 16 lowercase base36 characters, as minted here — plus the legacy 22-character base64url
  * form, accepted so adopting this core against an existing store does not mean rewriting keys.
  * Ids are opaque: the domain validates shape, never derives meaning from the prefix.
@@ -74,6 +83,13 @@ export interface ArtifactMeta {
    * `StoreCapabilities.keepsOwnerOrg`; any other store drops it at publish. Never changes after publish.
    */
   readonly ownerOrg?: string;
+  /**
+   * Who may see it beyond the owner (ADR 0011). Absent reads as `private`, so nothing stored today becomes
+   * readable by an upgrade; `private` is never written, only `team` is. Kept only by a store that sets
+   * `StoreCapabilities.keepsVisibility`, which refuses `team` otherwise. The owner changes it with
+   * `artifact_visibility`.
+   */
+  readonly visibility?: Visibility;
 }
 
 export type ArtifactEvent =
@@ -81,6 +97,8 @@ export type ArtifactEvent =
   | { readonly type: 'artifact.updated'; readonly id: ArtifactId; readonly version: number; readonly by: string }
   | { readonly type: 'artifact.shared'; readonly id: ArtifactId; readonly by: string }
   | { readonly type: 'artifact.unshared'; readonly id: ArtifactId; readonly by: string }
+  /** The owner changed who may see the artifact (ADR 0011). Names the new value only. */
+  | { readonly type: 'artifact.visibility_changed'; readonly id: ArtifactId; readonly by: string; readonly visibility: Visibility }
   /**
    * The passphrase on a live share link was set, replaced or removed. Names no secret: the hash is
    * metadata and a subscriber reads the artifact if it needs to know that the link is protected.
@@ -168,6 +186,8 @@ export interface CreateInput {
   readonly contract?: unknown;
   /** Advisory owner organisation (ADR 0011); the application layer passes it only to a store that keeps it. */
   readonly ownerOrg?: string;
+  /** Stamped at publish (ADR 0011). Only `team` is stored; `private` is what an absent field means. */
+  readonly visibility?: Visibility;
   /**
    * Replaces the kit's page validator (`validatePage`). Injected by the application layer from the host's
    * page policy, never read from a request; omitted means today's validator.
@@ -239,6 +259,7 @@ export class Artifact {
       createdAt: now,
       updatedAt: now,
       ...(input.ownerOrg === undefined ? {} : { ownerOrg: input.ownerOrg }),
+      ...(input.visibility === 'team' ? { visibility: 'team' as const } : {}),
       // Pages that declare nothing keep the exact metadata shape they always had.
       ...(declaresAny || declared.contract ? { capabilities: declared.capabilities, contract: declared.contract ?? CONTRACT } : {}),
     });
@@ -380,6 +401,22 @@ export class Artifact {
       by: input.by,
       passwordProtected: input.hash !== null,
     });
+    return { changed: true };
+  }
+
+  /**
+   * Change who may see this beyond the owner (ADR 0011). Owner only: no policy delegates it. Idempotent: setting what is already true changes nothing and
+   * emits nothing. `private` removes the field instead of storing it, so a private artifact's metadata has the
+   * exact shape it always had.
+   */
+  setVisibility(input: { visibility: Visibility; by: string }): { changed: boolean } {
+    if (!isVisibility(input.visibility)) throw invalid('visibility is "private" or "team"');
+    this.assertOwner(input.by);
+    const current: Visibility = this.#state.visibility ?? 'private';
+    if (current === input.visibility) return { changed: false };
+    const { visibility: _previous, ...rest } = this.#state;
+    this.#state = input.visibility === 'team' ? { ...rest, visibility: 'team' } : rest;
+    this.#events.push({ type: 'artifact.visibility_changed', id: this.#state.id, by: input.by, visibility: input.visibility });
     return { changed: true };
   }
 

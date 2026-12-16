@@ -15,13 +15,30 @@ async function requireOwner(deps: Deps, id: string, owner: string) {
   return meta;
 }
 
+/**
+ * The review family's access rule. `authorised` is the escape hatch `updateArtifact` already has: the MCP layer
+ * asked the host's `ArtifactPolicy` and it admitted a non-owner, so the owner check is skipped. Every other caller
+ * leaves it false and gets exactly the owner rule, with the same `not_found` for a stranger as for a missing id.
+ */
+async function requireAccess(deps: Deps, id: string, owner: string, authorised: boolean) {
+  return authorised ? requireExisting(deps, id) : requireOwner(deps, id, owner);
+}
+
+async function requireExisting(deps: Deps, id: string) {
+  const meta = await deps.store.get(asArtifactId(id));
+  if (!meta) throw notFound('No such artifact');
+  return meta;
+}
+
 function displayComment({ id, authorName, body, origin, createdAt }: ThreadState['comments'][number]) {
   // `origin` appears only on agent-authored comments, so a host that never enables them sees the shape it always did.
   return { id, authorName, body, createdAt, ...(origin ? { origin } : {}) };
 }
 
-export async function getReviewSnapshot(deps: Deps, id: string, owner: string, version: number | undefined, inline: boolean) {
-  const meta = await requireOwner(deps, id, owner);
+export async function getReviewSnapshot(
+  deps: Deps, id: string, owner: string, version: number | undefined, inline: boolean, authorised = false,
+) {
+  const meta = await requireAccess(deps, id, owner, authorised);
   const selected = version ?? meta.version;
   const revision = meta.versions.find((entry) => entry.version === selected);
   if (!revision) throw notFound('No such artifact version');
@@ -34,8 +51,10 @@ export async function getReviewSnapshot(deps: Deps, id: string, owner: string, v
   };
 }
 
-export async function getReviewComments(deps: Deps, id: string, owner: string, offset: number, threadId?: string) {
-  await requireOwner(deps, id, owner);
+export async function getReviewComments(
+  deps: Deps, id: string, owner: string, offset: number, threadId?: string, authorised = false,
+) {
+  await requireAccess(deps, id, owner, authorised);
   const threads = await listThreads(deps, { artifactId: id });
   if (threadId) {
     const match = threads.find(({ thread }) => thread.id === threadId);
@@ -65,9 +84,9 @@ export async function getReviewComments(deps: Deps, id: string, owner: string, o
 
 export async function postReviewReply(
   deps: Deps, id: string, owner: string, authorName: string, threadId: string, body: string,
-  origin: CommentOrigin | null = null,
+  origin: CommentOrigin | null = null, authorised = false,
 ) {
-  await requireOwner(deps, id, owner);
+  await requireAccess(deps, id, owner, authorised);
   const thread = await replyToThread(deps, { artifactId: id, threadId, authorId: owner, authorName, body, origin });
   return { id, threadId: thread.id, status: thread.status, comment: displayComment(thread.comments.at(-1)!) };
 }
@@ -79,8 +98,9 @@ export async function postReviewReply(
 export async function addReviewComment(
   deps: Deps, id: string, owner: string, authorName: string,
   input: { body: string; anchorKey?: string; quote?: string; version?: number; origin: CommentOrigin | null },
+  authorised = false,
 ) {
-  await requireOwner(deps, id, owner);
+  await requireAccess(deps, id, owner, authorised);
   const target = await resolveCommentTarget(deps, {
     artifactId: id,
     ...(input.version === undefined ? {} : { version: input.version }),
@@ -108,8 +128,8 @@ export async function addReviewComment(
   };
 }
 
-export async function pollReviewEvents(deps: Deps, id: string, owner: string, after: number, limit: number) {
-  await requireOwner(deps, id, owner);
+export async function pollReviewEvents(deps: Deps, id: string, owner: string, after: number, limit: number, authorised = false) {
+  await requireAccess(deps, id, owner, authorised);
   if (!deps.events) throw new DomainError('unsupported', 'This deployment has no event log');
   const { events, cursor } = await deps.events.since({ artifactId: id, after, limit });
   return {
@@ -138,8 +158,8 @@ export async function restoreVersion(deps: Deps, id: string, owner: string, vers
   return { id, version: next.version, restoredFrom: version };
 }
 
-export async function resolveReviewThread(deps: Deps, id: string, owner: string, threadId: string, resolved: boolean) {
-  await requireOwner(deps, id, owner);
+export async function resolveReviewThread(deps: Deps, id: string, owner: string, threadId: string, resolved: boolean, authorised = false) {
+  await requireAccess(deps, id, owner, authorised);
   const thread = await deps.comments.getThread(asThreadId(threadId));
   if (!thread || thread.artifactId !== id) throw notFound('No such comment thread');
   const status = resolved ? 'resolved' : 'open';

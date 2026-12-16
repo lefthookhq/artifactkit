@@ -22,7 +22,7 @@
  * version guard and owner/admin rule as any other write.
  */
 
-import { asArtifactId } from '../domain/artifact/artifact.ts';
+import { asArtifactId, type Visibility } from '../domain/artifact/artifact.ts';
 import { forbidden, invalid, quotaExceeded, unsupported } from '../domain/errors.ts';
 import { DEFAULT_LIMITS } from '../domain/policy/contract.ts';
 import { atLeast } from '../domain/level/level.ts';
@@ -51,6 +51,8 @@ export interface MintUploadInput {
   readonly normalize?: boolean;
   /** The publisher's organisation (ADR 0011), carried to the publish the upload performs. */
   readonly ownerOrg?: string;
+  /** The default visibility of a new artifact (ADR 0011), fixed now and applied when the upload publishes. Only `team` is carried. */
+  readonly visibility?: Visibility;
   /** Required for `update`: the version guard. */
   readonly expectedVersion?: number;
   readonly ttlSeconds?: number;
@@ -109,6 +111,7 @@ export async function mintUploadTicket(deps: Deps, input: MintUploadInput): Prom
   if (input.contract !== undefined) params.contract = input.contract;
   if (input.normalize === true) params.normalize = true;
   if (input.operation === 'publish' && typeof input.ownerOrg === 'string' && input.ownerOrg !== '') params.ownerOrg = input.ownerOrg;
+  if (input.operation === 'publish' && input.visibility === 'team') params.visibility = 'team';
 
   const ttl = Math.min(Math.max(Math.floor(input.ttlSeconds ?? DEFAULT_TICKET_TTL_SECONDS), 10), MAX_TICKET_TTL_SECONDS);
   const now = Math.floor(deps.runtime.now().getTime() / 1000);
@@ -182,6 +185,7 @@ export async function redeemUpload(deps: Deps, input: RedeemInput): Promise<Rede
       ...('contract' in p ? { contract: p.contract } : {}),
       ...(p.normalize === true ? { normalize: true } : {}),
       ...(text('ownerOrg') === undefined ? {} : { ownerOrg: text('ownerOrg') as string }),
+      ...(text('visibility') === 'team' ? { visibility: 'team' as const } : {}),
     });
     return { operation: 'publish', meta, ...(notes ? { notes } : {}) };
   }

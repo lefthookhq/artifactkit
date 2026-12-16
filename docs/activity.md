@@ -25,6 +25,7 @@ single artifact's numbers is normal.
 |---|---|
 | `artifact.published` / `artifact.updated` | a version was added |
 | `artifact.shared` / `artifact.unshared` | the public link changed |
+| `artifact.visibility_changed` | the owner changed who may see it beyond themselves — `{ visibility }`, `private` or `team` |
 | `artifact.viewed` | a page was served — `{ version, channel }`, one per GET; HEAD is not a view |
 | `artifact.state.changed` | a state key was written — `{ scope, key, bytes }`, **never the value** |
 | `artifact.data.changed` | a `db` document was written or deleted — `{ path, version, deleted? }`, never the value (`version` is 0 on delete) |
