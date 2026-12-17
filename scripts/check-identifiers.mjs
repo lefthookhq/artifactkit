@@ -11,7 +11,7 @@ import { pathToFileURL } from 'node:url';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const POLICY_PATH = join(ROOT, 'scripts', 'identifier-policy.json');
-const CONTEXT = 20;
+const CONTEXT = 20; // characters of surrounding text shown in a finding
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b/g;
 // Assets that are not text; scanning bytes as UTF-8 would only produce noise.
 const BINARY = /\.(?:png|jpe?g|gif|webp|ico|woff2?|ttf|otf|eot|pdf|zip|gz|tgz|wasm)$/i;
@@ -38,18 +38,32 @@ const globToRegExp = (glob) => new RegExp('^' + glob.split('**').map((part) =>
   part.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]')).join('.*') + '$');
 const fileMatches = (rule, path) => rule.files.some((glob) => globToRegExp(glob).test(path));
 
+// An exception excuses a hit only when its `match` regex matches a span of the file that contains the whole
+// hit, so a nearby denied occurrence is never covered by an allowed one.
+const excused = (rule, text, start, end) => {
+  if (!rule.match) return true;
+  for (const span of text.matchAll(new RegExp(rule.match, 'g'))) {
+    if (span.index <= start && span.index + span[0].length >= end) return true;
+    if (span[0].length === 0) break;
+  }
+  return false;
+};
+
 export function scanText(path, text, policy) {
   const findings = [];
   const report = (id, found, index, reason) => {
+    const line = text.slice(0, index).split('\n').length;
+    // Credential-shaped hits are never echoed: CI logs would keep a copy after the file is fixed.
+    if (id.startsWith('secret-')) { findings.push({ path, line, id, found: `[redacted, ${found.length} characters]`, context: '[redacted]', reason }); return; }
     const context = text.slice(Math.max(0, index - CONTEXT), index + found.length + CONTEXT);
-    findings.push({ path, id, found, context: context.replace(/\s+/g, ' '), reason });
+    findings.push({ path, line, id, found, context: context.replace(/\s+/g, ' '), reason });
   };
   for (const pattern of policy.patterns) {
     for (const hit of text.matchAll(new RegExp(pattern.regex, `${pattern.flags ?? ''}g`.replace(/g+/, 'g')))) {
-      const context = text.slice(Math.max(0, hit.index - CONTEXT), hit.index + hit[0].length + CONTEXT);
-      const excused = policy.allow.some((rule) => rule.pattern === pattern.id && fileMatches(rule, path)
-        && (!rule.match || new RegExp(rule.match).test(context)));
-      if (!excused) report(pattern.id, hit[0], hit.index, pattern.reason);
+      const end = hit.index + hit[0].length;
+      const allowed = policy.allow.some((rule) => rule.pattern === pattern.id && fileMatches(rule, path)
+        && excused(rule, text, hit.index, end));
+      if (!allowed) report(pattern.id, hit[0], hit.index, pattern.reason);
     }
   }
   for (const hit of text.matchAll(EMAIL)) {
@@ -94,7 +108,7 @@ export function scanTarball(tarball, policy) {
 }
 
 export function formatFindings(findings) {
-  return findings.map((f) => `  ${f.path}  [${f.id}]  "${f.found}"  …${f.context}…\n      ${f.reason}`).join('\n');
+  return findings.map((f) => `  ${f.path}:${f.line}  [${f.id}]  "${f.found}"  …${f.context}…\n      ${f.reason}`).join('\n');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

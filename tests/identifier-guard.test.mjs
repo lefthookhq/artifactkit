@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadPolicy, scanText, scanFiles, scanTarball, packedPaths } from '../scripts/check-identifiers.mjs';
+import { loadPolicy, formatFindings, scanText, scanFiles, scanTarball, packedPaths } from '../scripts/check-identifiers.mjs';
 
 const policy = loadPolicy();
 const ids = (path, text) => scanText(path, text, policy).map((finding) => finding.id).sort();
@@ -53,6 +53,21 @@ test('exceptions are per file and per pattern', () => {
   assert.deepEqual(ids('src/http/home-page.ts', "'https://github.com/lefthookhq/private-repo'"), ['company-org']);
   assert.deepEqual(ids('LICENSE', 'Copyright (c) 2026 Sean Matthews'), []);
   assert.deepEqual(ids('docs/notes.md', 'Copyright (c) 2026 Sean Matthews'), ['person-name']);
+});
+
+test('an exception never covers a nearby denied occurrence', () => {
+  assert.deepEqual(ids('README.md', '© Left Hook\nLeft Hook internal'), ['company-name']);
+  assert.deepEqual(ids('package.json', '"author": "Left Hook (https://lefthook.com)", "x": "Left Hook"'), ['company-name']);
+  assert.deepEqual(ids('src/http/home-page.ts', "'https://github.com/lefthookhq/artifactkit' lefthookhq/secret"), ['company-org']);
+});
+
+test('credential-shaped findings are redacted in the output', () => {
+  const secret = 'sk_live_' + '4eC39HqLyjWDarjtT1zdp7dc';
+  const [finding] = scanText('src/seed.ts', `const a = 1;\nconst key = "${secret}";`, policy);
+  assert.equal(finding.id, 'secret-live-key');
+  assert.equal(finding.line, 2);
+  assert(!JSON.stringify(finding).includes(secret) && !JSON.stringify(finding).includes('4eC39'));
+  assert(!formatFindings([finding]).includes('4eC39'));
 });
 
 test('a malformed policy is rejected', () => {

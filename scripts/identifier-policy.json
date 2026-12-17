@@ -1,5 +1,5 @@
 {
-  "_readme": "Data for scripts/check-identifiers.mjs. To add an exception, append an entry to `allow` naming the file glob, the pattern id and a one-line reason; keep `match` as narrow as the text you are excusing. `match` is a regex tested against the flagged text plus 20 characters of context on each side. `*` in a file glob matches within one path segment; `**` matches across segments.",
+  "_readme": "Data for scripts/check-identifiers.mjs. To add an exception, append an entry to `allow` naming the file glob, the pattern id and a one-line reason; keep `match` as narrow as the text you are excusing. `match` is a regex run over the whole file; the exception applies only to a hit that lies entirely inside one of its matched spans, so include the flagged text itself in the regex. `*` in a file glob matches within one path segment; `**` matches across segments.",
   "allowedEmailDomains": [
     "example.com",
     "example.org",
