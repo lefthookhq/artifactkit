@@ -1,0 +1,173 @@
+{
+  "_readme": "Data for scripts/check-identifiers.mjs. To add an exception, append an entry to `allow` naming the file glob, the pattern id and a one-line reason; keep `match` as narrow as the text you are excusing. `match` is a regex tested against the flagged text plus 20 characters of context on each side. `*` in a file glob matches within one path segment; `**` matches across segments.",
+  "allowedEmailDomains": [
+    "example.com",
+    "example.org",
+    "example.net",
+    "localhost"
+  ],
+  "allowedEmails": [
+    {
+      "files": [
+        "src/mcp/review-app.generated.ts",
+        "dist/mcp/review-app.generated.*"
+      ],
+      "email": "espen@hovlandsdal.com",
+      "reason": "Bundled third-party MIT licence notice naming that library's author; not our data"
+    }
+  ],
+  "patterns": [
+    {
+      "id": "company-name",
+      "regex": "Left[\\s-]Hook",
+      "flags": "i",
+      "reason": "Publisher/company name must not appear in examples or copy"
+    },
+    {
+      "id": "company-slug",
+      "regex": "lefthook(?!hq|\\.(?:com|co)\\b)",
+      "flags": "i",
+      "reason": "Publisher slug in any other form"
+    },
+    {
+      "id": "company-host",
+      "regex": "lefthook\\.(?:com|co)\\b",
+      "flags": "i",
+      "reason": "Publisher hostnames"
+    },
+    {
+      "id": "company-org",
+      "regex": "lefthookhq",
+      "flags": "i",
+      "reason": "Publisher GitHub organisation; only the repository URL is public identity"
+    },
+    {
+      "id": "maintainer-handle",
+      "regex": "seanspeaks",
+      "flags": "i",
+      "reason": "Maintainer account handle"
+    },
+    {
+      "id": "person-name",
+      "regex": "Sean\\s+Matthews",
+      "flags": "i",
+      "reason": "Real person's name"
+    },
+    {
+      "id": "netlify-host",
+      "regex": "[a-z0-9-]+\\.netlify\\.app",
+      "flags": "i",
+      "reason": "Netlify project hostname"
+    },
+    {
+      "id": "fly-host",
+      "regex": "[a-z0-9-]+\\.fly\\.dev",
+      "flags": "i",
+      "reason": "Fly.io app hostname"
+    },
+    {
+      "id": "supabase-host",
+      "regex": "[a-z0-9]+\\.supabase\\.co",
+      "flags": "i",
+      "reason": "Supabase project host"
+    },
+    {
+      "id": "secret-live-key",
+      "regex": "\\b(?:sk|rk)_live_[A-Za-z0-9]{8,}",
+      "flags": "",
+      "reason": "Live payment-provider key"
+    },
+    {
+      "id": "secret-token",
+      "regex": "\\b(?:ghp|gho|ghs|github_pat)_[A-Za-z0-9_]{20,}|\\bxox[baprs]-[A-Za-z0-9-]{10,}|\\bAKIA[0-9A-Z]{16}\\b",
+      "flags": "",
+      "reason": "Credential-shaped token"
+    },
+    {
+      "id": "secret-private-key",
+      "regex": "-----BEGIN [A-Z0-9 ]*PRIVATE KEY",
+      "flags": "",
+      "reason": "PEM private key block"
+    }
+  ],
+  "allow": [
+    {
+      "files": [
+        "package.json"
+      ],
+      "pattern": "company-name",
+      "match": "\"Left Hook \\(https",
+      "reason": "package.json author: publisher identity is intentionally public"
+    },
+    {
+      "files": [
+        "package.json"
+      ],
+      "pattern": "company-host",
+      "match": "lefthook\\.com\\)",
+      "reason": "package.json author URL: publisher identity is intentionally public"
+    },
+    {
+      "files": [
+        "package.json"
+      ],
+      "pattern": "company-org",
+      "match": "lefthookhq/artifactkit",
+      "reason": "package.json repository and bugs URLs"
+    },
+    {
+      "files": [
+        "README.md"
+      ],
+      "pattern": "company-name",
+      "match": "© Left Hook",
+      "reason": "README licence footer"
+    },
+    {
+      "files": [
+        "README.md",
+        "site/*.html",
+        "src/http/home-page.ts",
+        "src/http/openapi.ts",
+        "dist/http/home-page.*",
+        "dist/http/openapi.*"
+      ],
+      "pattern": "company-org",
+      "match": "lefthookhq/artifactkit",
+      "reason": "Links to the public source repository"
+    },
+    {
+      "files": [
+        "site/index.html"
+      ],
+      "pattern": "company-name",
+      "match": "built by Left Hook",
+      "reason": "Site footer: publisher credit"
+    },
+    {
+      "files": [
+        "site/artifactkit-demo.html"
+      ],
+      "pattern": "company-name",
+      "match": "<span>Left Hook · ",
+      "reason": "Demo page footer: publisher credit"
+    },
+    {
+      "files": [
+        "LICENSE"
+      ],
+      "pattern": "person-name",
+      "match": "Copyright \\(c\\) 2026 Sean Matthews",
+      "reason": "MIT copyright line names the licence holder; changing the holder is a legal decision, not a scrub"
+    },
+    {
+      "files": [
+        "src/domain/files/deny.ts",
+        "dist/domain/files/deny.*"
+      ],
+      "pattern": "secret-private-key",
+      "match": "-----BEGIN \\[A-Z0-9 \\]\\*PRIVATE KEY",
+      "reason": "A detector regex for private keys, not a key"
+    }
+  ]
+}

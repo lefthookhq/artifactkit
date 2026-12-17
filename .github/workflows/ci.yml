@@ -52,3 +52,5 @@ jobs:
           ARTIFACTKIT_PG_URL: postgres://postgres:artifactkit-ci@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
         run: node --import tsx --test --test-name-pattern="Postgres (readers cannot advance|event batches)" tests/events.test.ts
       - run: npm run test:package
+      - name: Guard the published package against identifiers and credentials
+        run: npm run check:identifiers
