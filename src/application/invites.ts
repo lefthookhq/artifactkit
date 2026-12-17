@@ -12,7 +12,7 @@
  */
 
 import { hasOpenLink } from './verification.ts';
-import { readAccess } from '../domain/access.ts';
+import { activeGrant, readAccess } from '../domain/access.ts';
 import { forbidden, invalid, notFound } from '../domain/errors.ts';
 import { asInstant, asRole, isViewSource, normalizeEmail, type InviteRecord } from '../domain/invite.ts';
 import type { EngagementEvent } from '../ports/engagement-source.ts';
@@ -162,7 +162,7 @@ export async function sendInvite(deps: Deps, input: SendInviteInput): Promise<In
   const email = normalizeEmail(input.email);
 
   const settings = (await deps.access?.get(meta.id))?.settings;
-  const grant = settings ? readAccess(settings).grants.find((entry) => entry.email === email) : undefined;
+  const grant = settings ? activeGrant(readAccess(settings), email, deps.runtime.now()) : undefined;
   if (!grant && !await hasOpenLink(deps, meta, settings)) throw forbidden('That address has no access to this artifact; grant it first');
   if (!deps.sender) throw forbidden('This deployment cannot send invitations');
 

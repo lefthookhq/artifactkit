@@ -234,7 +234,7 @@ export async function updateArtifactDetailed(deps: Deps, input: UpdateArtifactIn
       const { identity, token } = input.editor;
       if (identity.id !== input.by) throw forbidden('Editor identity does not match the caller');
       const settings = (await deps.access.get(artifact.id))?.settings ?? DEFAULT_ACCESS;
-      editorAuthorized = accessFor({ owner: artifact.owner, validLink: artifact.meta.shareToken === token && await deps.store.resolveShare(token) === artifact.id, identity, settings }).edit;
+      editorAuthorized = accessFor({ owner: artifact.owner, validLink: artifact.meta.shareToken === token && await deps.store.resolveShare(token) === artifact.id, identity, settings, now: deps.runtime.now() }).edit;
     }
     const authorised = input.authorised === true || editorAuthorized;
     if (!authorised) artifact.assertOwner(input.by);

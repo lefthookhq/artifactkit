@@ -17,7 +17,7 @@
  */
 
 import { forbidden, invalid, notFound } from '../domain/errors.ts';
-import { accessFor, readAccess, type AccessSettings } from '../domain/access.ts';
+import { accessFor, activeGrant, readAccess, type AccessSettings } from '../domain/access.ts';
 import type { MessageSender } from '../ports/index.ts';
 import type { ArtifactMeta } from '../domain/artifact/artifact.ts';
 import type { Deps } from './artifacts.ts';
@@ -63,7 +63,7 @@ export async function requestCode(
   const email = input.email.trim().toLowerCase();
   const stored = await deps.access.get(meta.id);
   const settings = stored ? readAccess(stored.settings) : null;
-  const invited = settings?.grants.some((grant) => grant.email === email) ?? false;
+  const invited = settings ? activeGrant(settings, email, deps.runtime.now()) !== undefined : false;
   if (!invited && (input.namedOnly || !await hasOpenLink(deps, meta, settings ?? undefined))) {
     // Same answer whether the address is unknown or the artifact exists: no oracle either way.
     throw forbidden('That address has no access to this artifact');
@@ -105,8 +105,9 @@ export async function checkCode(
   });
   if (!ok) return { ok: false };
   const stored = await deps.access?.get(input.id as never);
+  // An expired grant is no grant: the code still proves the inbox, but it opens nothing the open link would not.
   const role = stored
-    ? readAccess(stored.settings).grants.find((grant) => grant.email === input.email.trim().toLowerCase())?.role
+    ? activeGrant(readAccess(stored.settings), input.email.trim().toLowerCase(), deps.runtime.now())?.role
     : undefined;
   if (role) return { ok: true, role };
   // A code proves control of the inbox. Access may have changed since issuance.

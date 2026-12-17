@@ -123,6 +123,7 @@ export function createCapabilityService(deps: Deps, options: CapabilityServiceOp
           validLink: viaLink,
           identity: { ...(principal ? { id: principal.id } : {}), ...(principal?.email ? { verifiedEmail: principal.email } : {}) },
           settings: readAccess(stored.settings),
+          now: deps.runtime.now(),
         });
         const personal = levelFromGrants({ owner: meta.owner, principal, viaLink: false, grants: grants.filter((g) => g.subject.kind === 'principal') });
         found = maxLevel([decision.level, personal].filter((l): l is Level => l !== null));
