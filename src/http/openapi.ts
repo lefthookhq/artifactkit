@@ -325,7 +325,7 @@ export function buildDocument(base: string, { embeds = true }: { embeds?: boolea
           tags: ['artifacts'],
           summary: 'Read the access settings',
           description:
-            'Who may read this artifact and at what role: a link role (or null to close the link to named people only), and up to 100 per-email roles. `canIdentifyVisitors` says whether a link role above viewer can be honoured here.',
+            'Who may read this artifact and at what role: a link role (or null to close the link to named people only), and up to 100 per-email roles. A grant may carry an optional `expiresAt` (ISO 8601 date-time, returned in UTC); once that instant has passed the grant holds nothing, exactly as if it had been removed, and the owner still sees it here so it can be renewed or deleted. `canIdentifyVisitors` says whether a link role above viewer can be honoured here.',
           responses: {
             '200': {
               description: 'Settings and revision',
@@ -349,7 +349,7 @@ export function buildDocument(base: string, { embeds = true }: { embeds?: boolea
           tags: ['artifacts'],
           summary: 'Set the access settings',
           description:
-            'Replaces the whole settings document. `expectRev` is the revision you read; a stale one answers 409. A link role above viewer is refused unless the deployment can identify visitors.',
+            'Replaces the whole settings document. `expectRev` is the revision you read; a stale one answers 409. A link role above viewer is refused unless the deployment can identify visitors. Each entry in `settings.grants` is `{ email, role }` with an optional `expiresAt`: an ISO 8601 date-time with a timezone (`2026-12-31T23:59:59Z`), stored in UTC. Leave it out for a grant that never expires; an unparseable value is refused with 400. Because the whole document is replaced, resend `expiresAt` on grants you want to keep expiring.',
           requestBody: {
             content: {
               'application/json': {
@@ -357,7 +357,25 @@ export function buildDocument(base: string, { embeds = true }: { embeds?: boolea
                   type: 'object',
                   properties: {
                     expectRev: { type: 'integer', nullable: true },
-                    settings: { type: 'object', additionalProperties: true },
+                    settings: {
+                      type: 'object',
+                      additionalProperties: true,
+                      properties: {
+                        grants: {
+                          type: 'array',
+                          maxItems: 100,
+                          items: {
+                            type: 'object',
+                            required: ['email', 'role'],
+                            properties: {
+                              email: { type: 'string' },
+                              role: { type: 'string', enum: ['viewer', 'commenter', 'contributor', 'editor'] },
+                              expiresAt: { type: 'string', format: 'date-time', description: 'Optional. When this instant is reached the grant stops granting anything. Absent means no expiry.' },
+                            },
+                          },
+                        },
+                      },
+                    },
                   },
                   required: ['settings'],
                 },

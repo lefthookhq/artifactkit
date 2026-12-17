@@ -293,6 +293,15 @@ Ordered, each independently releasable and inert until used. Sizes as in ADR 001
 5. **Docs**: a host guide (identity, sessions, revocation levels, role and RLS limits, pooler note) and the conformance
    suite's README. S.
 
+## As implemented: grant expiry (step 1, `expiresAt` only)
+
+`expiresAt` is an optional field on a named-email grant in `AccessSettings`. It is validated on write as a full ISO 8601
+date-time with an explicit timezone and stored normalised to UTC; anything else is `invalid`. Absent means no expiry.
+It is evaluated per call against the runtime clock by `levelFor`/`accessFor` (a `now` input), by the emailed-code and
+invite paths, by the access-request check, and by the `GrantStore` projection, so an expired grant looks like no grant to
+everyone but the owner (who still reads it in the settings document). With no `now` supplied, a grant that has an
+`expiresAt` fails closed as expired. `editMode` and the `grant.expired` event are not part of this change.
+
 ## Open questions
 
 1. Should `GuestDirectory` be optional forever, or required once a host enables guest agents? **Recommend optional**, with

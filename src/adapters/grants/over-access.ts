@@ -12,7 +12,7 @@
  * keeps its per-person `admin` and `interact` grants. Without `inner`, they are refused too.
  */
 
-import { levelOfRole, readAccess } from '../../domain/access.ts';
+import { isGrantActive, levelOfRole, readAccess } from '../../domain/access.ts';
 import { unsupported } from '../../domain/errors.ts';
 import { subjectKey, type Grant, type GrantSubject } from '../../domain/grant/grant.ts';
 import type { AccessStore, GrantStore } from '../../ports/index.ts';
@@ -25,7 +25,7 @@ const PROJECTED_BY = 'access-settings';
 const REFUSAL =
   'Link and email grants are projected from the artifact\'s access settings; change them with setAccessSettings (ADR 0006)';
 
-export function grantStoreOverAccess(access: AccessStore, inner?: GrantStore): GrantStore {
+export function grantStoreOverAccess(access: AccessStore, inner?: GrantStore, clock: () => Date = () => new Date()): GrantStore {
   const principalGrants = async (artifactId: string): Promise<Grant[]> =>
     inner ? (await inner.list(artifactId)).filter((g) => g.subject.kind === 'principal') : [];
 
@@ -40,7 +40,10 @@ export function grantStoreOverAccess(access: AccessStore, inner?: GrantStore): G
         if (settings.linkRole !== null) {
           projected.push({ artifactId, subject: { kind: 'link' }, level: levelOfRole(settings.linkRole), createdAt: PROJECTED_AT, createdBy: PROJECTED_BY });
         }
+        const now = clock();
         for (const g of settings.grants) {
+          // A lapsed grant is not access: leave it out of "who can read this" the way a removed one is.
+          if (!isGrantActive(g, now)) continue;
           projected.push({ artifactId, subject: { kind: 'email', email: g.email }, level: levelOfRole(g.role), createdAt: PROJECTED_AT, createdBy: PROJECTED_BY });
         }
       }

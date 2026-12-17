@@ -12,7 +12,7 @@
  */
 
 import { invalid, notFound } from '../domain/errors.ts';
-import { ACCESS_ROLES, type AccessRole, readAccess, withEmailGrant } from '../domain/access.ts';
+import { ACCESS_ROLES, type AccessRole, activeGrant, readAccess, withEmailGrant } from '../domain/access.ts';
 import type { MessageSender } from '../ports/index.ts';
 import type { Deps } from './artifacts.ts';
 
@@ -50,7 +50,7 @@ export async function requestAccess(
   // Already invited? Then there is nothing to ask for, and saying so tells the visitor to use the
   // code route instead of waiting on a human.
   const stored = deps.access ? await deps.access.get(meta.id) : null;
-  const granted = stored ? readAccess(stored.settings).grants.some((grant) => grant.email === email) : false;
+  const granted = stored ? activeGrant(readAccess(stored.settings), email, deps.runtime.now()) !== undefined : false;
   if (granted) throw invalid('That address already has access');
 
   const now = deps.runtime.now().toISOString();

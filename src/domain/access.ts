@@ -8,18 +8,56 @@ import type { Level } from './level/level.ts';
  */
 export type AccessRole = 'viewer' | 'commenter' | 'contributor' | 'editor';
 export const ACCESS_ROLES: readonly AccessRole[] = ['viewer', 'commenter', 'contributor', 'editor'];
+/**
+ * A named-email grant. `expiresAt` is optional: absent means the grant never expires, which is what every
+ * grant written before the field existed means. When present it is an ISO 8601 instant normalised to UTC.
+ */
+export interface AccessGrant { readonly email: string; readonly role: AccessRole; readonly expiresAt?: string }
 export interface AccessSettings {
   readonly linkRole: AccessRole | null;
   readonly verifiedEmailComments: boolean;
   readonly requireVerifiedEmail: boolean;
   readonly captureLeads: boolean;
-  readonly grants: readonly { email: string; role: AccessRole }[];
+  readonly grants: readonly AccessGrant[];
 }
 /** Identity is supplied by trusted host code, never from an artifact's message/body. */
 export interface AccessIdentity { readonly id?: string; readonly verifiedEmail?: string }
 export interface AccessCapabilities { view: boolean; comment: boolean; edit: boolean; manage: boolean }
 export const DEFAULT_ACCESS: AccessSettings = Object.freeze({ linkRole: 'viewer', verifiedEmailComments: false, requireVerifiedEmail: false, captureLeads: false, grants: Object.freeze([]) });
 const role = (value: unknown): value is AccessRole => ACCESS_ROLES.includes(value as AccessRole);
+
+/** A full ISO 8601 date-time with an explicit offset, so a stored instant never depends on a server's timezone. */
+const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/i;
+
+/** Parse a grant expiry to a UTC ISO string, or refuse it. Never silently drops a bad value. */
+function normaliseExpiry(value: unknown): string {
+  if (typeof value !== 'string' || value.length > 40 || !ISO_INSTANT.test(value)) throw invalid('expiresAt must be an ISO 8601 date-time with a timezone, such as 2026-12-31T23:59:59Z');
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) throw invalid('expiresAt is not a valid date-time');
+  const iso = new Date(ms).toISOString();
+  // JS rolls 2026-02-30 forward to March; compare the calendar date as written so an impossible date is refused.
+  const [y, m, d] = value.slice(0, 10).split('-').map(Number);
+  const probe = new Date(Date.UTC(y as number, (m as number) - 1, d as number));
+  if (probe.getUTCFullYear() !== y || probe.getUTCMonth() !== (m as number) - 1 || probe.getUTCDate() !== d) throw invalid('expiresAt is not a valid date-time');
+  return iso;
+}
+
+/**
+ * Whether a grant still grants anything at `now`. A grant with no `expiresAt` never lapses. One that has
+ * reached its instant (`expiresAt <= now`) is over. Fail closed: a stored value that cannot be read as an
+ * instant, or no clock to compare against, counts as expired rather than as permanent access.
+ */
+export function isGrantActive(grant: { readonly expiresAt?: string }, now: Date | undefined): boolean {
+  if (grant.expiresAt === undefined) return true;
+  if (!now) return false;
+  const at = typeof grant.expiresAt === 'string' ? Date.parse(grant.expiresAt) : Number.NaN;
+  return Number.isFinite(at) && at > now.getTime();
+}
+
+/** The grant naming `email` that is still in force at `now`. An expired grant is the same as no grant. */
+export function activeGrant(settings: AccessSettings, email: string, now: Date | undefined): AccessGrant | undefined {
+  return settings.grants.find((g) => g.email === email && isGrantActive(g, now));
+}
 export function normaliseAccess(value: unknown): AccessSettings {
   if (!value || typeof value !== 'object') throw invalid('Access settings are required');
   const v = value as Record<string, unknown>;
@@ -30,7 +68,8 @@ export function normaliseAccess(value: unknown): AccessSettings {
     if (!g || typeof g !== 'object') throw invalid('Invalid email grant');
     const grant = g as Record<string, unknown>;
     if (typeof grant.email !== 'string' || grant.email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(grant.email) || !role(grant.role)) throw invalid('Invalid email or role');
-    return { email: grant.email.toLowerCase(), role: grant.role };
+    const email = grant.email.toLowerCase();
+    return grant.expiresAt === undefined ? { email, role: grant.role } : { email, role: grant.role, expiresAt: normaliseExpiry(grant.expiresAt) };
   });
   if (new Set(grants.map(g => g.email)).size !== grants.length) throw invalid('Each email may have only one grant');
   return { linkRole: v.linkRole as AccessRole | null, verifiedEmailComments: v.verifiedEmailComments as boolean, requireVerifiedEmail: v.requireVerifiedEmail as boolean, captureLeads: v.captureLeads as boolean, grants };
@@ -44,13 +83,15 @@ export function withEmailGrant(input: {
   settings: AccessSettings | null;
   email: string;
   role: AccessRole;
+  /** Optional lapse time for the new grant. Replacing a grant without one makes it permanent. */
+  expiresAt?: string;
 }): AccessSettings {
   // A role describes a valid link. Only sharing can mint one, so a grant
   // must not freeze today's absence of a link into a permanent restriction.
   const settings = input.settings ? readAccess(input.settings) : DEFAULT_ACCESS;
   const email = input.email.trim().toLowerCase();
   const grants = settings.grants.filter((grant) => grant.email !== email);
-  return normaliseAccess({ ...settings, grants: [...grants, { email, role: input.role }] });
+  return normaliseAccess({ ...settings, grants: [...grants, input.expiresAt === undefined ? { email, role: input.role } : { email, role: input.role, expiresAt: input.expiresAt }] });
 }
 
 /** The level a role holds. `commenter` and `viewer` both hold `view`; commenting is a permission, not a level. */
@@ -71,11 +112,15 @@ export function readAccess(settings: AccessSettings): AccessSettings {
   return {
     ...settings,
     linkRole: settings.linkRole === null ? null : known(settings.linkRole),
-    grants: settings.grants.map((g) => ({ email: g.email, role: known(g.role) })),
+    grants: settings.grants.map((g) => (g.expiresAt === undefined ? { email: g.email, role: known(g.role) } : { email: g.email, role: known(g.role), expiresAt: g.expiresAt })),
   };
 }
 
-export interface AccessLevelInput { owner: string; validLink: boolean; identity: AccessIdentity; settings: AccessSettings }
+/**
+ * `now` is the caller's clock reading. Without it a grant that has an `expiresAt` is treated as expired
+ * (fail closed); grants without one are unaffected, so callers that predate expiry behave as before.
+ */
+export interface AccessLevelInput { owner: string; validLink: boolean; identity: AccessIdentity; settings: AccessSettings; now?: Date }
 /** `level` is null when the visitor may not view at all. `comment` is the orthogonal permission. */
 export interface AccessDecision { level: Level | null; comment: boolean }
 
@@ -89,6 +134,7 @@ export interface AccessDecision { level: Level | null; comment: boolean }
  *  - the link role is a cap and identity lowers it: an anonymous or unverified visitor holds at most `view`
  *    and never comments, whatever the link is set to;
  *  - a verified visitor holds the highest of the link role and the grant naming their email, never a sum;
+ *  - a grant past its `expiresAt` is no grant: the visitor falls back to the link role alone, exactly as if it were removed;
  *  - commenter, contributor and editor carry `comment`; a plain viewer only when `verifiedEmailComments`.
  */
 export function levelFor(input: AccessLevelInput): AccessDecision {
@@ -97,7 +143,7 @@ export function levelFor(input: AccessLevelInput): AccessDecision {
   if (!input.validLink) return denied;
   const email = input.identity.verifiedEmail?.toLowerCase();
   if (input.settings.requireVerifiedEmail && !email) return denied;
-  const grant = email ? input.settings.grants.find((g) => g.email === email)?.role : undefined;
+  const grant = email ? activeGrant(input.settings, email, input.now)?.role : undefined;
   const link = input.settings.linkRole;
   const rank = Math.max(link ? rankOf(link) : 0, grant ? rankOf(grant) : 0);
   if (rank === 0) return denied;
