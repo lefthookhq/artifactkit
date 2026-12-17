@@ -34,7 +34,7 @@ export function renderHomePage(input: HomePageInput): string {
   const support = input.supportEmail?.trim() || undefined;
 
   // The two-word lockup (docs/brand.md) is `brand` + the kind. A deployment that already names the
-  // kind — "Left Hook artifacts" — must not render it twice.
+  // kind — "Acme artifacts" — must not render it twice.
   const named = brand ?? '';
   const lockup = brand
     ? `${name}${/artifacts$/i.test(named.trim()) ? '' : ' <span class="kind">artifacts</span>'}`

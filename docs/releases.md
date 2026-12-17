@@ -26,6 +26,12 @@ There are no dependencies on any maintainer-operated hosted service in the relea
    attestations. A separate job creates the Git tag/GitHub release and attaches the receipt/tarball.
    `next` releases must leave `latest` unchanged. Releases across both branches are serialized.
 
+The identifier guard (`npm run check:identifiers`) scans every file `npm pack` would publish, and in the
+publish workflow the packed tarball itself, for company, customer or person identifiers, non-example email
+addresses, private hostnames and credential-shaped strings. The patterns and the per-file exceptions, each with a
+one-line reason, live in `scripts/identifier-policy.json`; to excuse a finding add a narrow `allow` entry there
+rather than loosening a pattern. CI and the publish workflow both run it, so a finding blocks the release.
+
 The version job needs GitHub contents/PR write permissions. The publish job has contents/actions
 read plus `id-token: write`; only the record job has contents write. There are no npm secret tokens.
 Actions are pinned to full commits and Dependabot proposes updates. Release installs use locked

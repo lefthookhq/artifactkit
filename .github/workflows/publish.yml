@@ -73,12 +73,15 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run test:package
+      - name: Guard the published package against identifiers and credentials
+        run: npm run check:identifiers
       - name: Prepare the exact Changesets tarball for approval
         id: plan
         run: |
           npm run release:plan -- --output release-plan.json
           npm run release:check -- --plan release-plan.json
           npm run release:pack -- --from-publish-plan release-plan.json --out-dir release-pack
+          node scripts/check-identifiers.mjs --tarball release-pack/packages/*.tgz
           node scripts/snapshot-tags.mjs
           npm run release:check -- --packed --summary
           tar -tzf release-pack/packages/*.tgz > release-pack/CONTENTS.txt
