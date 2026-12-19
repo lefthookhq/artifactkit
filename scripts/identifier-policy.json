@@ -156,9 +156,9 @@
       "files": [
         "LICENSE"
       ],
-      "pattern": "person-name",
-      "match": "Copyright \\(c\\) 2026 Sean Matthews",
-      "reason": "MIT copyright line names the licence holder; changing the holder is a legal decision, not a scrub"
+      "pattern": "company-name",
+      "match": "(?<![^\\n])Copyright \\(c\\) 2026 Left Hook(?![^\\n])",
+      "reason": "MIT copyright line names the licence holder (the publisher); this exact whole line only"
     },
     {
       "files": [
