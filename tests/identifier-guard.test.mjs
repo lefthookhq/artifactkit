@@ -51,8 +51,11 @@ test('exceptions are per file and per pattern', () => {
   assert.deepEqual(ids('README.md', 'Ask Left Hook for the staging box'), ['company-name']);
   assert.deepEqual(ids('src/http/home-page.ts', "'https://github.com/lefthookhq/artifactkit'"), []);
   assert.deepEqual(ids('src/http/home-page.ts', "'https://github.com/lefthookhq/private-repo'"), ['company-org']);
-  assert.deepEqual(ids('LICENSE', 'Copyright (c) 2026 Sean Matthews'), []);
-  assert.deepEqual(ids('docs/notes.md', 'Copyright (c) 2026 Sean Matthews'), ['person-name']);
+  assert.deepEqual(ids('LICENSE', 'MIT License\n\nCopyright (c) 2026 Left Hook\n\nPermission is hereby granted'), []);
+  assert.deepEqual(ids('docs/notes.md', 'Copyright (c) 2026 Left Hook'), ['company-name']);
+  assert.deepEqual(ids('LICENSE', 'Copyright (c) 2026 Left Hook Labs'), ['company-name']);
+  assert.deepEqual(ids('LICENSE', 'Copyright (c) 2026 Sean Matthews'), ['person-name']);
+  assert.deepEqual(ids('LICENSE', 'Copyright (c) 2026 Left Hook\nLeft Hook internal'), ['company-name']);
 });
 
 test('an exception never covers a nearby denied occurrence', () => {
