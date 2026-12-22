@@ -22,6 +22,9 @@ async function cli() {
     lines.length = 0;
     await runCli(argv, {
       fetch: (async (url: string, init: RequestInit) => {
+        if (new Headers(init.headers).has('authorization') && new URL(url).pathname.startsWith('/api/artifacts')) {
+          assert.equal(new Headers(init.headers).get('user-agent'), 'ArtifactKit-CLI');
+        }
         calls.push(`${init.method} ${new URL(url).pathname}`);
         return api(new Request(url, init));
       }) as unknown as typeof fetch,
@@ -214,7 +217,7 @@ test('automatic version lookup remains compare-and-set: a race is refused with n
       assert.equal(JSON.parse(String(init.body)).expectedVersion, 3);
       return reply({ url: 'https://kit.test/api/artifacts/art_fixture/upload/credential', maxBytes: 524288 });
     }
-    assert.equal(init.method, 'PUT'); assert.equal(new Headers(init.headers).has('authorization'), false);
+    assert.equal(init.method, 'PUT'); assert.equal(new Headers(init.headers).has('user-agent'), false); assert.equal(new Headers(init.headers).has('authorization'), false);
     return reply({ message: 'The artifact changed' }, 409);
   }) as unknown as typeof fetch, ['publish', 'page.html', '--id', 'art_fixture']), /409.*changed[\s\S]*Re-read/);
   assert.deepEqual(calls, ['GET /api/artifacts/art_fixture', 'GET /api/contract', 'POST /api/uploads', 'PUT /api/artifacts/art_fixture/upload/credential']);
