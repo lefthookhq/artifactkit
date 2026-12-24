@@ -19,6 +19,7 @@ Only the parts you wire up store anything.
 | Comments ([comments](comments.md)) | author id and display name, text, any declared agent | `CommentStore` |
 | Artifact state ([state](state.md)) | whatever a page saves for its visitors | `StateStore` |
 | Ownership | the owner's principal id, which is an address if your host uses addresses as ids | `ArtifactStore` |
+| Activity and webhooks ([activity](activity.md), [webhooks](webhooks.md)) | who did what and when, by principal id or comment author name | `EventLog`, webhook deliveries |
 
 Also count what sits outside the kit: your mail sender, hosting logs, backups, the telemetry service you connect, and any
 AI client a visitor connects. Page HTML can contain personal data too, because authors write it.
@@ -34,8 +35,9 @@ The notice below promises deletion on request. Before you publish it, make sure 
    id keeps the thread readable. Say in the notice which one you do.
 5. Know how long your backups last, and say so.
 
-[Deleting an artifact](hosting.md#deleting-an-artifact) removes everything stored about that artifact. It does not
-remove a person from other artifacts.
+[Deleting an artifact](hosting.md#deleting-an-artifact) removes the page and the data the kit sweeps with it. It does not
+clear the event log or webhook records, which can still name the person who acted, and it does not remove a person from
+other artifacts. Arrange cleanup of those yourself.
 
 If you would rather promise fixed periods, schedule the deletion first. `LeadStore.prune` does this for leads; nothing in
 the kit runs it for you.
