@@ -29,7 +29,9 @@ AI client a visitor connects. Page HTML can contain personal data too, because a
 The notice below promises deletion on request. Before you publish it, make sure you can do it:
 
 1. Confirm the request comes from the address concerned.
-2. Remove the address from every store in the table, on every artifact, and from your own tables.
+2. Call [`erasePerson`](hosting.md#erasing-one-person) from your own code. It removes the address from the stores that key
+   data by it, on every artifact. Read the whole result: act on `partial` and `skipped`, and check `retained`, such as
+   activity records, by hand. Cover your own tables with a `personRemovalHooks` entry.
 3. Delete the contact at your mail sender and telemetry service.
 4. Decide what happens to their comments. Deleting them can leave replies without context; replacing the author's name and
    id keeps the thread readable. Say in the notice which one you do.
@@ -37,7 +39,7 @@ The notice below promises deletion on request. Before you publish it, make sure 
 
 [Deleting an artifact](hosting.md#deleting-an-artifact) removes the page and the data the kit sweeps with it. It does not
 clear the event log or webhook records, which can still name the person who acted, and it does not remove a person from
-other artifacts. Arrange cleanup of those yourself.
+other artifacts. `erasePerson` does the second; neither clears those records, so arrange that yourself.
 
 If you would rather promise fixed periods, schedule the deletion first. `LeadStore.prune` does this for leads; nothing in
 the kit runs it for you.
