@@ -8,10 +8,11 @@ import { decodeBase64Url, encodeBase64Url } from '../domain/base64url.ts';
 import { DomainError, conflict, forbidden, notFound, invalid, type DomainErrorCode } from '../domain/errors.ts';
 import { DEFAULT_LIMITS, type Limits } from '../domain/policy/contract.ts';
 import { accessFor, DEFAULT_ACCESS } from '../domain/access.ts';
+import { normalizeEmail } from '../domain/invite.ts';
 import { artifactCsp } from '../domain/policy/csp.ts';
 import { normalizePage, pageValidator, type PageNote, type PagePolicy } from './page-policy.ts';
 import { unsupported } from '../domain/errors.ts';
-import type { AccessRequestStore, AccessStore, AnalyticsStore, ArtifactRemovalHook, ArtifactStore, AssetStore, BodyStore, CommentStore, DocStore, EmbedGrantStore, FileSourceRegistry, GrantStore, InviteStore, LeadStore, MessageSender, PrincipalDirectory, RoomHub, Runtime, Sampler, SearchIndex, StateStore, ToolGateway, UploadTicketLedger, VerificationCodeStore } from '../ports/index.ts';
+import type { AccessRequestStore, AccessStore, AnalyticsStore, ArtifactRemovalHook, ArtifactStore, AssetStore, BodyStore, CommentStore, DocStore, EmbedGrantStore, FileSourceRegistry, GrantStore, InviteStore, LeadStore, MessageSender, PersonRemovalHook, PrincipalDirectory, RoomHub, Runtime, Sampler, SearchIndex, StateStore, ToolGateway, UploadTicketLedger, VerificationCodeStore } from '../ports/index.ts';
 import { commitMutation, type ActivityReader } from './events.ts';
 import { assertDeclarationServable } from './capabilities/declaration.ts';
 import { checkSharePassword, hashSharePassword, type SharePasswordHasher, type SharePasswordStale } from './share-password.ts';
@@ -85,6 +86,8 @@ export interface Deps {
    * See `ArtifactRemovalHook`.
    */
   readonly removalHooks?: readonly ArtifactRemovalHook[];
+  /** Host sweeps for one person's data the kit cannot see, run by `erasePerson`. */
+  readonly personRemovalHooks?: readonly PersonRemovalHook[];
   /**
    * Optional: a switch that pauses every mutation while reads keep working (ADR 0011 section 6). Consulted by
    * each mutating MCP tool, the stock REST handler's mutating routes and upload redemption, after the caller is
@@ -497,6 +500,85 @@ export async function purgeArtifactRemnants(deps: Deps, input: { id: string }): 
   await settle('state', async () => (await deps.state?.removeArtifact?.(id)) ?? 0, partial);
   const bodiesDeleted = await sweepAll(deps, id, partial);
   return partial.length ? { bodiesDeleted, partial } : { bodiesDeleted };
+}
+
+/* ── erasing one person ─────────────────────────────────────────────────── */
+
+export interface RetainedData {
+  readonly store: string;
+  readonly reason: string;
+}
+
+export interface ErasePersonResult {
+  /** Rows removed per store and per host hook. A sweep that failed has no entry here; it is in `partial`. */
+  readonly removed: Readonly<Record<string, number>>;
+  /** Present only when at least one sweep failed. Fix the cause and call `erasePerson` again. */
+  readonly partial?: readonly RemovalFailure[];
+  /** Wired stores that hold addresses but have no `removePerson`: nothing was erased from them. */
+  readonly skipped: readonly string[];
+  /**
+   * Wired data this function never erases, by design, and why. It may or may not name the person: the kit cannot
+   * tell, so the operator has to decide. Never empty.
+   */
+  readonly retained: readonly RetainedData[];
+}
+
+/** The stores that key personal data by address, in sweep order: what grants access goes first. */
+function personStores(deps: Deps): [string, { removePerson?: (email: string) => Promise<number> } | undefined][] {
+  return [
+    ['access', deps.access],
+    ['grants', deps.caps?.grants],
+    ['codes', deps.codes],
+    ['requests', deps.requests],
+    ['invites', deps.invites],
+    ['leads', deps.leads],
+  ];
+}
+
+function retainedData(deps: Deps): RetainedData[] {
+  const retained: RetainedData[] = [];
+  const keep = (wired: unknown, store: string, reason: string) => { if (wired) retained.push({ store, reason }); };
+  keep(true, 'comments', 'Comment text, author names, author ids and agent origin are kept. Any of them can hold an address.');
+  keep(true, 'artifacts', 'Artifacts, pages and ownership are unchanged. Owner and version author ids are the host\'s principal ids, which can be addresses.');
+  keep(true, 'events', 'Activity records and webhook deliveries name the actor by principal id or comment author name.');
+  keep(deps.state, 'state', 'State written by pages is kept, including scopes keyed by principal id.');
+  keep(deps.caps?.docs, 'docs', 'Documents written by pages are kept, with the principal ids that wrote them.');
+  keep(deps.caps?.assets, 'assets', 'Uploaded files are kept, with the principal ids that uploaded them.');
+  keep(deps.analytics, 'analytics', 'Viewer keys are opaque and cannot be matched to an address.');
+  keep(deps.sender, 'sender', 'The message provider keeps its own records of what it was asked to send.');
+  return retained;
+}
+
+/**
+ * Remove one person's address-keyed data across every artifact: the answer to a "delete my data" request.
+ * Host-side only, deliberately not exposed over HTTP, MCP or the CLI: nothing in the kit can tell that a caller is
+ * the person, or may act for them. The host authenticates the request first.
+ *
+ * Artifacts, ownership and comments are never touched. Every sweep runs even when one fails, and it is safe to
+ * repeat. The address appears in neither the result nor its failure messages.
+ */
+export async function erasePerson(deps: Deps, input: { email: string }): Promise<ErasePersonResult> {
+  const email = normalizeEmail(input.email);
+  // A driver or a host hook may quote its arguments back in an error.
+  const quoted = new RegExp([email, encodeURIComponent(email)].map((form) => form.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'gi');
+  const removed: Record<string, number> = {};
+  const failures: RemovalFailure[] = [];
+  const skipped: string[] = [];
+  const sweep = async (name: string, run: () => Promise<number | void>) => {
+    const failed: RemovalFailure[] = [];
+    const count = await settle(name, run, failed);
+    if (failed.length === 0) removed[name] = (removed[name] ?? 0) + count;
+    else failures.push(...failed.map((f) => ({ sweep: f.sweep, message: f.message.replace(quoted, '[address]') })));
+  };
+
+  for (const [name, port] of personStores(deps)) {
+    if (!port) continue;
+    if (port.removePerson) await sweep(name, () => port.removePerson!(email));
+    else skipped.push(name);
+  }
+  for (const hook of deps.personRemovalHooks ?? []) await sweep(hook.name, () => hook.removePerson(email));
+
+  return { removed, ...(failures.length ? { partial: failures } : {}), skipped, retained: retainedData(deps) };
 }
 
 /* ── read side ──────────────────────────────────────────────────────────── */

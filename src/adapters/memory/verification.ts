@@ -33,6 +33,13 @@ export function createMemoryVerificationCodeStore(options: { now?: () => number 
       return n;
     },
 
+    async removePerson(email) {
+      let n = 0;
+      // The address is everything after the first `|`: artifact ids have none, a local part may.
+      for (const k of rows.keys()) if (k.slice(k.indexOf('|') + 1) === email.toLowerCase()) { rows.delete(k); n++; }
+      return n;
+    },
+
     async issue({ artifactId, email, ttlSeconds }): Promise<IssuedVerificationCode> {
       const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
       const expiresAtMs = now() + ttlSeconds * 1000;

@@ -427,6 +427,7 @@ export const SUPABASE_RPC_NAMES = [
   'artifactkit_analytics',
   'artifactkit_state',
   'artifactkit_access',
+  'artifactkit_access_remove_person',
   'artifactkit_leads',
   'artifactkit_upload_ticket',
   ...SUPABASE_CORE_RPC_NAMES,

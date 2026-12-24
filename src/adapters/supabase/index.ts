@@ -371,6 +371,7 @@ export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStore
   const access: AccessStore = {
     get: (id) => rpc('artifactkit_access', { p_id: id }),
     put: (id, settings, rev) => rpc('artifactkit_access', { p_id: id, p_settings: settings, p_expect_rev: rev }),
+    removePerson: async (email) => Number(await rpc('artifactkit_access_remove_person', { p_email: email })) || 0,
   };
   const leads: LeadStore = {
     capabilities: { dedupesEmail: true, consistentListings: true },
@@ -378,6 +379,7 @@ export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStore
     list: (id) => rpc('artifactkit_leads', { p_op: 'list', p_id: id }),
     count: (id) => rpc('artifactkit_leads', { p_op: 'count', p_id: id }),
     prune: (before) => rpc('artifactkit_leads', { p_op: 'prune', p_before: before }),
+    removePerson: async (email) => Number(await rpc('artifactkit_leads', { p_op: 'removePerson', p_lead: { email } })) || 0,
   };
   const analytics: AnalyticsStore = {
     async recordView(input) { await rpc('artifactkit_record_view', { p_view: input }); },

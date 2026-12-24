@@ -41,6 +41,15 @@ export function createMemoryLeadStore(): MemoryLeadStore {
       return count;
     },
 
+    async removePerson(email: string) {
+      let removed = 0;
+      for (const [artifactId, list] of byArtifact) {
+        if (list.delete(key(email))) removed++;
+        if (list.size === 0) byArtifact.delete(artifactId);
+      }
+      return removed;
+    },
+
     async count(artifactId: ArtifactId) {
       return byArtifact.get(artifactId)?.size ?? 0;
     },

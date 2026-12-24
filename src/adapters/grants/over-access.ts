@@ -29,7 +29,13 @@ export function grantStoreOverAccess(access: AccessStore, inner?: GrantStore, cl
   const principalGrants = async (artifactId: string): Promise<Grant[]> =>
     inner ? (await inner.list(artifactId)).filter((g) => g.subject.kind === 'principal') : [];
 
+  // Email grants live in the access settings, which `erasePerson` sweeps through the access store. Only rows an
+  // inner store holds are this one's to remove, and if it cannot, this store must not claim it did.
+  const removePerson = inner?.removePerson;
+  const person = !inner ? { removePerson: async () => 0 } : removePerson ? { removePerson: (email: string) => removePerson.call(inner, email) } : {};
+
   return {
+    ...person,
     capabilities: { consistentListings: inner ? inner.capabilities.consistentListings : true },
 
     async list(artifactId) {

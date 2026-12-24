@@ -37,7 +37,7 @@ artifactkit installed at the previous version changes no existing row and drops 
    - Postgres: `adapter.schema` (also `SCHEMA_SQL`, `STATE_SCHEMA_SQL`, `EVENTS_SCHEMA_SQL` and
      `RUNTIME_SCHEMA_SQL` individually) through `psql -f`, your migration tool, or `await pool.query(adapter.schema)`
      at boot. The runtime part adds two tables (`artifact_grant`, `artifact_document`), four helper functions and
-     twelve entry points named `artifactkit_*`, in the connection's default schema (or in a schema of your own, with
+     thirteen entry points named `artifactkit_*`, in the connection's default schema (or in a schema of your own, with
      the `schema` option: see "Running next to tables you already have" below).
    - Supabase: apply `SUPABASE_SCHEMA_SQL` via the SQL editor, `supabase db push`, a direct Postgres connection, or the Management API. This creates the private grant, document and activity tables, and the service-role RPCs for reading and writing them. The aggregate `adapter.schema` also includes the optional collaboration and analytics migrations.
 3. **Verify the installed version.** On Postgres, `select artifactkit_schema_version();` returns `2`. On Supabase, `select public.artifactkit_schema_version();` returns `3`. A v2 Supabase host can keep serving its existing documents during rollout. Its viewer reports `db.live === false` until the v3 cursor is available.
@@ -97,7 +97,7 @@ concatenates:
    `artifact_document`, the replaced `artifactkit_get` and `artifactkit_put`, `artifactkit_schema_version`),
    then the PostgREST reload.
 2. `SUPABASE_COLLABORATION_SCHEMA_SQL`: `artifact_state`, `artifact_access`, `artifact_lead` and the RPCs
-   `artifactkit_state`, `artifactkit_access` and `artifactkit_leads`. It needs `artifact_meta` from step 1
+   `artifactkit_state`, `artifactkit_access`, `artifactkit_access_remove_person` and `artifactkit_leads`. It needs `artifact_meta` from step 1
    (foreign key, cascade on delete).
 3. `SUPABASE_ANALYTICS_SCHEMA_SQL`: `artifact_view` and the RPCs
    `artifactkit_record_view` and `artifactkit_analytics`. It reads `comment_thread` and `comment` from step 1.
@@ -139,7 +139,7 @@ earlier step, as often as you like:
   `SUPABASE_COLLABORATION_SCHEMA_SQL`, `SUPABASE_ANALYTICS_SCHEMA_SQL`, `SUPABASE_UPLOAD_TICKETS_SCHEMA_SQL`.
 - `artifactkit_schema_version()` does not change (still `2`): the ledger is not part of the runtime declaration.
   Verify with `select to_regclass('artifactkit.artifact_upload_ticket');` (Supabase) or
-  `select to_regclass('public.artifact_upload_ticket');` (Postgres). `SUPABASE_RPC_NAMES` now lists 30 functions and
+  `select to_regclass('public.artifact_upload_ticket');` (Postgres). `SUPABASE_RPC_NAMES` lists every function and
   the Supabase conformance suite expects twelve tables with RLS.
 
 Deploying code that wires `tickets` before the migration runs is safe: the mint fails with a message naming
@@ -190,6 +190,7 @@ drop function if exists artifactkit_doc_remove_artifact(text);
 drop function if exists artifactkit_doc_count(text, text);
 drop function if exists artifactkit_doc_list(text, text);
 drop function if exists artifactkit_doc_get(text, text);
+drop function if exists artifactkit_grant_remove_person(text);
 drop function if exists artifactkit_grant_remove_artifact(text);
 drop function if exists artifactkit_grant_list(text);
 drop function if exists artifactkit_grant_remove(text, text);
@@ -221,6 +222,7 @@ drop function if exists public.artifactkit_doc_remove_artifact(text);
 drop function if exists public.artifactkit_doc_count(text, text);
 drop function if exists public.artifactkit_doc_list(text, text);
 drop function if exists public.artifactkit_doc_get(text, text);
+drop function if exists public.artifactkit_grant_remove_person(text);
 drop function if exists public.artifactkit_grant_remove_artifact(text);
 drop function if exists public.artifactkit_grant_list(text);
 drop function if exists public.artifactkit_grant_remove(text, text);

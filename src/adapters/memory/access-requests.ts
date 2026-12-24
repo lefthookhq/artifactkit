@@ -32,6 +32,15 @@ export function createMemoryAccessRequestStore(): AccessRequestStore {
       }
       return n;
     },
+    async removePerson(email) {
+      let n = 0;
+      for (const [k, row] of rows) {
+        if (row.email.toLowerCase() !== email.toLowerCase()) continue;
+        rows.delete(k);
+        n += 1;
+      }
+      return n;
+    },
   };
 }
 
