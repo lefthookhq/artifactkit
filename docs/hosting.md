@@ -191,6 +191,63 @@ version bodies only and now throws `unsupported` for any other key, where it use
 The upload-ticket ledger is not swept: tickets expire on their own and one for a deleted artifact redeems to
 `not_found`.
 
+### Erasing one person
+
+Deleting an artifact removes everything about one page. A "delete my data" request is the other way round: one
+address, across every artifact. That is `erasePerson(deps, { email })`, exported beside `purgeArtifactRemnants`.
+It is host-side only, with no HTTP, MCP or CLI route: **check that the request really comes from that person before
+you call it**.
+
+```ts
+const result = await erasePerson(deps, { email });
+// { removed: { access: 1, leads: 2, crm: 1 }, skipped: [], retained: [{ store: 'comments', reason: '…' }, …] }
+```
+
+The address is trimmed and lower-cased, and an invalid one is refused before anything is touched. Stored addresses
+match in any case but only exactly: erasing `a@example.com` leaves `aa@example.com` alone. No artifact is deleted
+and no owner changes.
+
+Read the whole result before you answer the person:
+
+- `removed`: rows removed per store and hook. A second run returns zeros.
+- `partial: [{ sweep, message }]`: sweeps that failed. The others still ran. Fix the cause and run it again.
+- `skipped`: stores you wired that hold addresses but have no `removePerson`, such as your own adapter.
+  **Nothing was erased from them.**
+- `retained`: data this function never touches, listed below. It is never empty.
+
+The kit calls the optional `removePerson(email)` on `access` (the person's named grants; other settings stay, and
+the settings `rev` moves so a save based on an older read is refused), `caps.grants` (`email` grants), `codes`,
+`requests`, `invites` (with the views attributed to them) and `leads`. For data it cannot see, register
+`deps.personRemovalHooks`: `{ name, removePerson(email) }`, idempotent, returning a count or nothing. That is where
+a CRM, your mail provider, an analytics profile keyed by address (the email gate sends the address as the
+`distinct_id` of `artifact.lead.captured`) and your own tables belong.
+
+| | memory | filesystem | Cloudflare KV | Postgres | Supabase |
+|---|---|---|---|---|---|
+| access settings grants | yes | no store | no store | no store | yes |
+| `email` capability grants | yes | yes | no store | yes | yes |
+| verification codes | yes | no store | no store | no store | no store |
+| access requests | yes | no store | no store | no store | no store |
+| invites and their views | yes | no store | no store | yes | no store |
+| email gate leads | yes | yes | no store | no store | yes |
+
+"No store" means that adapter ships none. If you wire your own or another adapter's, it needs `removePerson` or it
+shows up in `skipped`. Postgres and Supabase need the current schema (`adapter.schema`, idempotent); against an
+older one the access, grant or lead sweep lands in `partial`.
+
+**Not erased, in any adapter.** The kit has no safe way to decide whether these name a person, so it does not guess:
+
+- **Comments.** The text, `authorName`, `authorId` and the free text in `origin` are all kept. Under the built-in
+  HTTP and capability routes both author fields are your principal id, so if your ids are addresses, the address is
+  there. Search and edit comments in your own store if the request covers them.
+- **Principal ids.** Artifact owners and version authors, `principal` grants, state scopes, documents, uploaded
+  files, and the actor on activity records and webhook deliveries. Opaque ids are not addresses; ids that are
+  addresses stay.
+- **Content.** Page bodies, state values, documents and files can contain anything.
+- **Analytics.** A viewer key is a keyed digest of a random browser cookie. It cannot be matched to an address.
+- **Elsewhere.** The message provider's own records, your logs and backups, and the in-memory rate limiter, which
+  forgets on its own.
+
 ## 5. What each adapter gives you
 
 | | memory | filesystem | Cloudflare KV | Postgres |

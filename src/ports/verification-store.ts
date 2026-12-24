@@ -31,6 +31,11 @@ export interface VerificationCodeStore {
   /** Optional removal sweep: drop every outstanding code of one artifact and return how many went. Idempotent. */
   removeArtifact?(artifactId: string): Promise<number>;
   /**
+   * Optional person sweep (`erasePerson`): drop every outstanding code of this address (trimmed, lower-cased;
+   * matched exactly, ignoring case) on every artifact. Returns how many went. Idempotent.
+   */
+  removePerson?(email: string): Promise<number>;
+  /**
    * Mint a code for `(artifactId, email)`, replacing any live one. Implementations pick the alphabet
    * and length; six digits is the floor this port expects.
    */

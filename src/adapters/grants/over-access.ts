@@ -29,7 +29,15 @@ export function grantStoreOverAccess(access: AccessStore, inner?: GrantStore, cl
   const principalGrants = async (artifactId: string): Promise<Grant[]> =>
     inner ? (await inner.list(artifactId)).filter((g) => g.subject.kind === 'principal') : [];
 
+  // The email grants this store lists live in the access settings, so removing a person sweeps those too: a host may
+  // wire this store without `deps.access`. If either half cannot be swept, the store must not claim it was. When
+  // `erasePerson` has already swept the same access store, the second sweep finds nothing and counts nothing.
+  const person: Pick<GrantStore, 'removePerson'> = access.removePerson && (!inner || inner.removePerson)
+    ? { removePerson: async (email) => (await access.removePerson!(email)) + (inner ? await inner.removePerson!(email) : 0) }
+    : {};
+
   return {
+    ...person,
     capabilities: { consistentListings: inner ? inner.capabilities.consistentListings : true },
 
     async list(artifactId) {

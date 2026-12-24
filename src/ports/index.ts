@@ -239,6 +239,12 @@ export interface LeadStore {
   readonly capabilities: LeadStoreCapabilities;
   /** Optional removal sweep: delete every lead of one artifact and return how many went. Idempotent. */
   removeArtifact?(artifactId: ArtifactId): Promise<number>;
+  /**
+   * Optional person sweep (`erasePerson`): delete every lead with this address, on every artifact, and return how
+   * many went. The address arrives trimmed and lower-cased; match stored ones case-insensitively and exactly.
+   * Idempotent. Absent means `erasePerson` reports this store as `skipped`.
+   */
+  removePerson?(email: string): Promise<number>;
   /** True when the lead was stored, false when this address was already on this artifact's list. */
   record(lead: Lead): Promise<boolean>;
   list(artifactId: ArtifactId): Promise<Lead[]>;
@@ -357,12 +363,31 @@ export interface ArtifactRemovalHook {
   removeArtifact(artifactId: ArtifactId): Promise<number | void>;
 }
 
+/**
+ * The person sweep's counterpart to `ArtifactRemovalHook` (docs/hosting.md, "Erasing one person"), for data keyed
+ * by an address that the kit cannot see: a CRM, a mail provider, the host's own tables. The address arrives
+ * trimmed and lower-cased; match it exactly, never as a substring. A hook must be idempotent, because
+ * `erasePerson` is re-run after a partial result. It returns how many rows or objects it removed, or nothing.
+ */
+export interface PersonRemovalHook {
+  /** Shown in the result's counts and, when the hook fails, in `partial`. */
+  readonly name: string;
+  removePerson(email: string): Promise<number | void>;
+}
+
 export const NO_EVENTS: EventSink = { publish: async () => {} };
 
 /** Deployment policy is separate from HTML and inaccessible to an artifact's state bridge. */
 export interface AccessStore {
   /** Optional removal sweep: delete the artifact's access settings. Returns 1 when a row went, else 0. Idempotent. */
   removeArtifact?(id: ArtifactId): Promise<number>;
+  /**
+   * Optional person sweep (`erasePerson`): remove the grants naming this address (trimmed, lower-cased; match
+   * case-insensitively and exactly) from every artifact's settings and return how many went. Every other setting
+   * stays. Each changed document must get a new `rev` in the same atomic step, so a concurrent `put` is neither
+   * overwritten nor able to restore the grant from a stale read. Idempotent.
+   */
+  removePerson?(email: string): Promise<number>;
   get(id: ArtifactId): Promise<{ settings: import('../domain/access.ts').AccessSettings; rev: number } | null>;
   put(id: ArtifactId, settings: import('../domain/access.ts').AccessSettings, expectRev: number | null): Promise<boolean>;
 }
