@@ -203,6 +203,26 @@ test('grants over access settings only claims what it can erase', async () => {
   assert.equal(await grantStoreOverAccess(a.access, a.grants).removePerson!(GONE), 1);
 });
 
+test('grants projected from access settings are erased when only the wrapper is wired', async () => {
+  const a = createMemoryAdapter();
+  const id = 'A'.repeat(22) as never;
+  const grants = grantStoreOverAccess(a.access);
+  const base = { store: a.store, bodies: a.bodies, comments: a.comments, runtime: runtime() };
+  const share = async (rev: number | null) => a.access.put(id, { ...DEFAULT_ACCESS, grants: [{ email: GONE, role: 'viewer' }, { email: STAY[0]!, role: 'viewer' }] }, rev);
+  await share(null);
+  const alone = await erasePerson({ ...base, caps: { grants } }, { email: GONE });
+  assert.deepEqual(alone.removed, { grants: 1 });
+  assert.deepEqual((await grants.list(id)).map((g) => g.subject), [{ kind: 'link' }, { kind: 'email', email: STAY[0] }]);
+
+  await share((await a.access.get(id))!.rev);
+  const both = await erasePerson({ ...base, access: a.access, caps: { grants } }, { email: GONE });
+  assert.deepEqual(both.removed, { access: 1, grants: 0 }, 'one grant is counted once');
+
+  const { removePerson: _drop, ...bareAccess } = a.access;
+  const unable = await erasePerson({ ...base, caps: { grants: grantStoreOverAccess(bareAccess) } }, { email: GONE });
+  assert.deepEqual(unable.skipped, ['grants']);
+});
+
 test('a concurrent settings save is either applied on top or refused, never silently lost', async () => {
   const run = async (saveFirst: boolean) => {
     const a = createMemoryAdapter();
