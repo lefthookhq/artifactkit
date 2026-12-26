@@ -132,6 +132,17 @@ export async function runCli(argv: string[], io: CliIo): Promise<void> {
 
   const out = (payload: unknown, human: string) => io.log(args.switches.has('json') ? JSON.stringify(payload, null, 2) : human);
 
+  /**
+   * The two links a publish leaves behind, told apart in words. `url` is the staff view: it opens only
+   * with a token the host mints (`mintViewToken`) and answers 403 without one, so printing it bare
+   * hands a stranger a dead page as the result of their first publish. `shareUrl` is the link a reader
+   * can open. When no share link exists yet, name the command that mints one.
+   */
+  const links = (payload: { id: string; url: string; shareUrl?: string | null }) =>
+    payload.shareUrl
+      ? `${payload.url}  (staff view; needs a view token)\nshare:  ${payload.shareUrl}`
+      : `${payload.url}  (staff view; needs a view token, 403 without one)\nshare:  artifactkit share ${payload.id}  (prints a link a reader can open)`;
+
   /** `--capabilities` / `--capabilities-file`, parsed once and refused in words if it is not an object. */
   const declaration = async (): Promise<{ capabilities?: unknown; contract?: string }> => {
     const inline = args.flags.get('capabilities');
@@ -222,7 +233,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<void> {
         ...(args.flags.has('description') ? { description: args.flags.get('description') } : {}),
         ...(await declaration()),
       }, id);
-      return out(payload, `${payload.id}  v${payload.version}\n${payload.url}${payload.shareUrl ? `\nshare: ${payload.shareUrl}` : ''}`);
+      return out(payload, `${payload.id}  v${payload.version}\n${links(payload)}`);
     }
 
     case 'update': {
@@ -242,7 +253,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<void> {
         },
         id,
       );
-      return out(payload, `${payload.id}  v${payload.version}\n${payload.url}`);
+      return out(payload, `${payload.id}  v${payload.version}\n${links(payload)}`);
     }
 
     case 'list': {

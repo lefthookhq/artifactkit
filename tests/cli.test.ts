@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApiHandler } from '../src/http/api.ts';
+import { createApp } from '../src/http/app.ts';
 import { bearerAuth } from '../src/mcp/auth.ts';
 import { createMemoryTicketLedger } from '../src/adapters/memory/tickets.ts';
 import { getArtifact } from '../src/application/artifacts.ts';
@@ -45,6 +46,26 @@ test('publish: a complete page, title defaulted from the file name', async () =>
   const id = /^(art_\w+)\s+v1/.exec(out)?.[1];
   assert.ok(id, out);
   assert.equal((await getArtifact(deps, id)).meta.title, 'page');
+});
+
+test('publish names the staff view for what it is, and points at the link a reader can open', async () => {
+  const { run, deps, files } = await cli();
+  const out = await run('publish', 'page.html', '--title', 'T');
+  const id = /^(art_\w+)\s+v1/.exec(out)?.[1];
+  assert.ok(id, out);
+  // The bare /v/ URL is not a link a stranger can open: it needs a host-minted view token. Say so,
+  // rather than printing it as the result of the first publish.
+  assert.match(out, /\/v\/art_\w+\s+\(staff view; needs a view token, 403 without one\)/);
+  assert.match(out, new RegExp(`share:  artifactkit share ${id}  \\(prints a link a reader can open\\)`));
+
+  // And prove the difference against the real app, not just in the words.
+  const app = createApp({ deps, auth: bearerAuth({ tok: 'alex' }), artifactsHost: '', frameAncestors: [], baseUrl: 'https://kit.test' });
+  const staffUrl = /^(https:\/\/kit\.test\/v\/\S+)/m.exec(out)![1]!;
+  assert.equal((await app(new Request(staffUrl))).status, 403);
+  const shareUrl = /^(https:\/\/kit\.test\/s\/\S+)/m.exec(await run('share', id))![1]!;
+  const served = await app(new Request(shareUrl));
+  assert.equal(served.status, 200);
+  assert.equal(await served.text(), files.get('page.html'));
 });
 
 test('publish --normalize wraps a fragment, even when the flag sits before the file name', async () => {
