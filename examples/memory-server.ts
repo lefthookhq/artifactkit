@@ -99,6 +99,10 @@ const app = createApp({
   frameAncestors: [],
   baseUrl: BASE,
   interest: createInterest(memoryInterest()),
+  // README and the quickstart both say "open http://localhost:8788", so the demo turns on the root
+  // page the kit already ships. Without it `GET /` is a blank 404 and a stranger's first click looks
+  // broken. `home: {}` is the whole opt-in; docsUrl points at this host's own API reference.
+  home: { brand: 'ArtifactKit demo', docsUrl: `${BASE}/docs` },
 });
 
 const server = createServer(async (req, res) => {
