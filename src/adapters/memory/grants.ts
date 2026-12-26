@@ -20,6 +20,12 @@ export function createMemoryGrantStore(): GrantStore {
     async list(artifactId) {
       return [...(rows.get(artifactId)?.values() ?? [])].sort((a, b) => subjectKey(a.subject).localeCompare(subjectKey(b.subject)));
     },
+    async removePerson(email) {
+      const subject = subjectKey({ kind: 'email', email });
+      let n = 0;
+      for (const forArtifact of rows.values()) if (forArtifact.delete(subject)) n++;
+      return n;
+    },
     async removeArtifact(artifactId) {
       const n = rows.get(artifactId)?.size ?? 0;
       rows.delete(artifactId);

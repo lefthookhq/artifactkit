@@ -23,4 +23,10 @@ export interface GrantStore {
   list(artifactId: string): Promise<Grant[]>;
   /** Drop every grant of an artifact (it was deleted). Returns how many went. */
   removeArtifact(artifactId: string): Promise<number>;
+  /**
+   * Optional person sweep (`erasePerson`): remove every `email` grant for this address (trimmed, lower-cased;
+   * matched exactly, ignoring case) on every artifact. Returns how many went. `principal` grants are keyed by the
+   * host's own ids and stay. Idempotent.
+   */
+  removePerson?(email: string): Promise<number>;
 }

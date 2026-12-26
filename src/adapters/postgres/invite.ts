@@ -125,6 +125,22 @@ export function createPostgresInviteStore(pool: PgLike, options?: PgSchemaOption
       return result.rowCount ?? 0;
     },
 
+    async removePerson(email) {
+      // One statement, so no view can be left behind between deleting the log rows and the invites.
+      const result = await pool.query(
+        `with seen as (
+           delete from ${view}
+            where lower(email) = lower($1) or invite_id in (select invite_id from ${invite} where lower(email) = lower($1))
+            returning 1
+         ), gone as (
+           delete from ${invite} where lower(email) = lower($1) returning 1
+         )
+         select (select count(*) from seen) + (select count(*) from gone) as removed`,
+        [email],
+      );
+      return Number((result.rows[0] as { removed: number | string }).removed);
+    },
+
     async byTokenHash(tokenHash) {
       const result = await pool.query(`select * from ${invite} where token_hash = $1`, [tokenHash]);
       const row = result.rows[0] as Row | undefined;

@@ -33,4 +33,9 @@ export interface AccessRequestStore {
   list(artifactId: string, options?: { status?: AccessRequestStatus; limit?: number }): Promise<readonly AccessRequest[]>;
   /** Remove every request of an artifact (it was deleted). Returns how many went. */
   removeArtifact(artifactId: string): Promise<number>;
+  /**
+   * Optional person sweep (`erasePerson`): remove every request from this address (trimmed, lower-cased; matched
+   * exactly, ignoring case) on every artifact. Returns how many went. Idempotent.
+   */
+  removePerson?(email: string): Promise<number>;
 }

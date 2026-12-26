@@ -88,6 +88,10 @@ export function createRpcGrantStore(call: RpcCall): GrantStore {
       return grants.sort((a, b) => subjectKey(a.subject).localeCompare(subjectKey(b.subject)));
     },
 
+    async removePerson(email) {
+      return Number(await call<number | null>('artifactkit_grant_remove_person', { p_email: email })) || 0;
+    },
+
     async removeArtifact(artifactId) {
       return Number(await call<number | null>('artifactkit_grant_remove_artifact', { p_artifact_id: artifactId })) || 0;
     },

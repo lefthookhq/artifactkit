@@ -431,6 +431,7 @@ role is capped at `view` for visitors without a verified email; [ADR 0006](docs/
 the capability service uses it whenever an artifact has settings. A link role above viewer is refused where the
 deployment cannot identify visitors (wire a `PrincipalDirectory` or set `Deps.verifiesVisitors`). Hosts own identity verification, the viewer and every route
 check; the built-in REST state and comment routes stay owner-only. See [`docs/collaboration.md`](docs/collaboration.md).
+Sharing with people outside your team? [`docs/privacy.md`](docs/privacy.md) lists the personal data a host stores and has a notice to adapt.
 
 ### Optional audience analytics (`adapters/posthog`, `Deps.analytics`)
 

@@ -10,7 +10,13 @@
 import { createServer } from 'node:http';
 import { createMemoryAdapter } from '../src/adapters/memory/index.ts';
 import { nodeRuntime } from '../src/adapters/runtime/node.ts';
-import { publishArtifact, shareArtifact, updateArtifact, type Deps } from '../src/application/artifacts.ts';
+import {
+  mintViewToken,
+  publishArtifact,
+  shareArtifact,
+  updateArtifact,
+  type Deps,
+} from '../src/application/artifacts.ts';
 import { searchVersions } from '../src/application/search.ts';
 import { openThread } from '../src/application/comments.ts';
 import { createApp } from '../src/http/app.ts';
@@ -146,10 +152,13 @@ const history = await searchVersions(deps, { owner: 'demo', query: 'March' });
 console.log(`[search]     "March" is in ${history.matches.map((m) => `v${m.version}`).join(', ') || 'no version'} (scanned ${history.scanned.versions} versions, ${history.scanned.artifacts} artifacts)`);
 console.log(`             ${BASE}/api/artifacts/search?q=March`);
 
-server.listen(PORT, () => {
+server.listen(PORT, async () => {
+  // `/v/` only serves a signed view token (a bare id is refused), so the demo mints one for a
+  // reader who is standing at the terminal with no account: one hour is enough to click it.
+  const viewToken = await mintViewToken(deps, { id, exp: Math.floor(Date.now() / 1000) + 3600 });
   console.log(`api          ${BASE}/api/artifacts`);
   console.log(`docs         ${BASE}/docs`);
   console.log(`openapi      ${BASE}/openapi.json`);
-  console.log(`artifact     ${BASE}/v/${id}`);
+  console.log(`artifact     ${BASE}/v/${id}?t=${viewToken}`);
   console.log(`share link   ${BASE}/s/${shareToken}`);
 });
