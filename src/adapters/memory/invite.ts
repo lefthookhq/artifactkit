@@ -64,6 +64,21 @@ export function createMemoryInviteStore(now: () => Date = () => new Date()): Mem
       return order.length;
     },
 
+    async removePerson(email) {
+      const address = email.toLowerCase();
+      const hashes = new Set([...byHash.values()].filter((row) => row.email.toLowerCase() === address).map((row) => row.tokenHash));
+      let removed = hashes.size;
+      for (const hash of hashes) byHash.delete(hash);
+      for (const [artifactId, order] of byArtifact) byArtifact.set(artifactId, order.filter((hash) => !hashes.has(hash)));
+      for (let i = views.length - 1; i >= 0; i--) {
+        const view = views[i]!;
+        if (view.email?.toLowerCase() !== address && !(view.tokenHash && hashes.has(view.tokenHash))) continue;
+        views.splice(i, 1);
+        removed++;
+      }
+      return removed;
+    },
+
     async byTokenHash(tokenHash) {
       return byHash.get(tokenHash) ?? null;
     },

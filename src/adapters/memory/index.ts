@@ -55,6 +55,17 @@ export function createMemoryAdapter(options: StoreMetadataOptions = {}): MemoryA
   const access: AccessStore = {
     async get(id) { return structuredClone(accessRows.get(id) ?? null); },
     async removeArtifact(id) { return accessRows.delete(id) ? 1 : 0; },
+    async removePerson(email) {
+      let removed = 0;
+      // No await inside the loop, so the change and its new rev cannot be split by another write.
+      for (const [id, row] of accessRows) {
+        const grants = row.settings.grants.filter((g) => g.email.toLowerCase() !== email);
+        if (grants.length === row.settings.grants.length) continue;
+        removed += row.settings.grants.length - grants.length;
+        accessRows.set(id, { settings: { ...row.settings, grants }, rev: row.rev + 1 });
+      }
+      return removed;
+    },
     async put(id, settings, expectRev) {
       const current = accessRows.get(id);
       if ((current?.rev ?? null) !== expectRev) return false;

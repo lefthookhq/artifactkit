@@ -67,6 +67,18 @@ begin
  get diagnostics v_rows = row_count; return to_jsonb(v_rows>0);
 end $fn$;
 
+create or replace function public.artifactkit_access_remove_person(p_email text)
+returns integer language plpgsql security invoker set search_path = '' as $fn$
+declare v_rows integer;
+begin
+ -- One update: a row changed concurrently is re-read before it is rewritten, and rev moves so a stale save fails.
+ update artifactkit.artifact_access a set
+  settings = jsonb_set(a.settings, '{grants}', coalesce((select jsonb_agg(g.value order by g.ordinality) from jsonb_array_elements(a.settings->'grants') with ordinality as g where lower(g.value->>'email') is distinct from lower(p_email)), '[]'::jsonb)),
+  rev = a.rev+1
+ where exists (select 1 from jsonb_array_elements(a.settings->'grants') as g where lower(g.value->>'email') = lower(p_email));
+ get diagnostics v_rows = row_count; return v_rows;
+end $fn$;
+
 create or replace function public.artifactkit_leads(p_op text, p_id text default '', p_lead jsonb default null, p_before timestamptz default null)
 returns jsonb language plpgsql security invoker set search_path = '' as $fn$
 declare v_rows integer;
@@ -76,6 +88,9 @@ begin
   get diagnostics v_rows = row_count; return to_jsonb(v_rows>0);
  elsif p_op='list' then
   return (select coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('artifactId',artifact_id,'email',email,'version',version,'capturedAt',captured_at,'verifiedAt',verified_at,'consent',consent)) order by captured_at),'[]'::jsonb) from artifactkit.artifact_lead where artifact_id=p_id);
+ elsif p_op='removePerson' and p_lead->>'email' is not null then
+  delete from artifactkit.artifact_lead where lower(email)=lower(p_lead->>'email');
+  get diagnostics v_rows = row_count; return to_jsonb(v_rows);
  elsif p_op='count' then return (select to_jsonb(count(*)) from artifactkit.artifact_lead where artifact_id=p_id);
  elsif p_op='prune' and p_before is not null then
   delete from artifactkit.artifact_lead where captured_at<p_before;
@@ -86,6 +101,8 @@ end $fn$;
 revoke all on function public.artifactkit_state(text,text,text,text,jsonb,integer,boolean) from public,anon,authenticated;
 revoke all on function public.artifactkit_access(text,jsonb,integer) from public,anon,authenticated;
 revoke all on function public.artifactkit_leads(text,text,jsonb,timestamptz) from public,anon,authenticated;
+revoke all on function public.artifactkit_access_remove_person(text) from public,anon,authenticated;
+grant execute on function public.artifactkit_access_remove_person(text) to service_role;
 grant execute on function public.artifactkit_state(text,text,text,text,jsonb,integer,boolean) to service_role;
 grant execute on function public.artifactkit_access(text,jsonb,integer) to service_role;
 grant execute on function public.artifactkit_leads(text,text,jsonb,timestamptz) to service_role;
