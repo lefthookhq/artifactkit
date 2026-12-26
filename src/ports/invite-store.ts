@@ -58,6 +58,12 @@ export interface InviteStore {
    * invites went. Idempotent. Absent means invites outlive the artifact they were for.
    */
   removeArtifact?(artifactId: string): Promise<number>;
+  /**
+   * Optional person sweep (`erasePerson`): delete every invite to this address (trimmed, lower-cased; matched
+   * exactly, ignoring case) and every view attributed to one, on every artifact. Returns how many invites and
+   * views went. Views that name nobody stay. Idempotent.
+   */
+  removePerson?(email: string): Promise<number>;
   /** Record an invite. Null means this credential is already recorded — the same link, sent again. */
   record(input: RecordInviteInput): Promise<InviteRecord | null>;
   /** The invite a credential belongs to, or null when the digest is unknown. */

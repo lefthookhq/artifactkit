@@ -58,6 +58,26 @@ export function createFsLeadStore(root: string): LeadStore {
       return count;
     },
 
+    async removePerson(email: string) {
+      // Only a missing directory means "no leads": any other failure must not read as "erased".
+      const names = await readdir(dir).catch((error) => {
+        if ((error as { code?: string }).code === 'ENOENT') return [] as string[];
+        throw error;
+      });
+      let removed = 0;
+      for (const name of names) {
+        if (!name.endsWith('.json')) continue;
+        const path = join(dir, name);
+        const leads = await readLeads(path);
+        const kept = leads.filter((lead) => key(lead.email) !== key(email));
+        if (kept.length === leads.length) continue;
+        removed += leads.length - kept.length;
+        if (kept.length === 0) await rm(path, { force: true });
+        else await writeAtomic(path, JSON.stringify(kept));
+      }
+      return removed;
+    },
+
     async count(artifactId: ArtifactId) {
       return (await readLeads(pathFor(artifactId))).length;
     },

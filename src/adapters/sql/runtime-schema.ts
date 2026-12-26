@@ -295,6 +295,17 @@ const entries = (d: SqlDialect): Entry[] => {
       body: () => `  with gone as (delete from ${T('artifact_grant')} where artifact_id = p_artifact_id returning 1)
   select count(*)::integer from gone`,
     },
+    {
+      name: 'artifactkit_grant_remove_person',
+      params: 'p_email text',
+      types: 'text',
+      returns: 'integer',
+      language: 'sql',
+      volatility: '',
+      // Equality on the whole subject key, never a pattern: one address must not match another that contains it.
+      body: () => `  with gone as (delete from ${T('artifact_grant')} where kind = 'email' and lower(subject) = 'email:' || lower(p_email) returning 1)
+  select count(*)::integer from gone`,
+    },
 
     /* documents */
     {
