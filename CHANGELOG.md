@@ -1,5 +1,13 @@
 # @artifactkitdev/core
 
+## 0.16.1
+
+### Patch Changes
+
+- f0f5e62: `npm run demo` now serves a root page at `http://localhost:8788`. The README and the public quickstart both tell a stranger to open that URL, and the demo answered `GET /` with an empty `404 Not Found`, so the first click of the first run looked broken. The demo opts into the lost-and-found page the kit already ships (`home: {}`), branded `ArtifactKit demo`, with its Documentation link pointing at the host's own `/docs` reference. No API change: omitting `home` still leaves `GET /` as it was.
+- dd4ec18: The CLI now labels the link `publish` and `update` print. `GET /v/<id>` opens only with a view token the host mints (`mintViewToken`) and answers `403` without one, so printing it bare handed a stranger a dead page as the result of their first publish. The output now says `(staff view; needs a view token, 403 without one)` and names the command that mints a link a reader can open — `artifactkit share <id>` — or prints the existing share link when the artifact already has one. The API response shape is unchanged: `--json` still returns the same `url` and `shareUrl`.
+- c5d558c: `npm run demo` now prints a working review link: the demo mints a staff view token and prints `/v/<id>?t=<token>`. Before this, the printed `artifact` URL had no token, so a reader who pasted it got `403 This view link is not valid or has expired; reload the artifact page` — the demo's own headline link was dead on arrival, while the share link worked.
+
 ## 0.16.0
 
 ### Minor Changes
