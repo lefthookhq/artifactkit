@@ -81,6 +81,11 @@ version conflicts, rollback on a failed body write, comments, share/delete, and 
 PGlite serialises statements, so these show the guard is correct, not behaviour under a real
 multi-connection load.
 
+## Suggested edits
+
+Re-run `SUPABASE_SCHEMA_SQL`, then create the adapter with `{ keepsSuggestions: true }`. See
+[The suggestion column](native-stores.md#the-suggestion-column-adr-0016).
+
 ## Optional collaboration and analytics migrations
 
 For persistent artifact state, link access settings, the `LeadStore` port and view analytics, apply

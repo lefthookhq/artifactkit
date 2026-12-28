@@ -126,7 +126,7 @@ test('SECURITY: accepting against a version that has moved applies nothing, and 
   const { suggestion } = await propose(w);
   await updateArtifact(w.deps, { id: w.id, by: owner.id, expectedVersion: 1, edits: [{ oldStr: 'Launch plan', newStr: 'The plan' }] });
   const before = await html(w);
-  await assert.rejects(accept(w, suggestion.id, owner, 1), (error: unknown) => refuses('conflict', /changed since/)(error) && (error as DomainError).detail.currentVersion === 2);
+  await assert.rejects(accept(w, suggestion.id, owner, 1), (error: unknown) => refuses('conflict', /look at it again/)(error) && (error as DomainError).detail.currentVersion === 2);
   await assert.rejects(acceptSuggestion(w.deps, { artifactId: w.id, suggestionId: suggestion.id, principal: owner } as never), refuses('invalid', /expectedVersion/));
   assert.equal(await html(w), before);
   const preview = await previewSuggestion(w.deps, { artifactId: w.id, suggestionId: suggestion.id, principal: owner });

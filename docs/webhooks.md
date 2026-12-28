@@ -23,6 +23,7 @@ POST /api/webhooks   { "url": "https://example.com/hooks", "kinds": ["artifact.v
 | `artifact.state.changed` | a state key was written — `{ scope, key, bytes }`, never the value |
 | `artifact.data.changed` | a `db` document was written or deleted — `{ path, version, deleted? }`, never the value (`version` is 0 on delete) |
 | `comment.thread.created` / `comment.thread.resolved` / `comment.created` | threads and replies; `via: "agent"` when the comment declares an agent origin (ADR 0010) |
+| `comment.suggestion.accepted` / `.rejected` / `.stale` | a [suggested edit](comments.md#suggested-edits) was decided, or stopped matching the page: `{ threadId, suggestionId, version?, by }`, **never the edits or the reason**. Only when suggestions are on |
 
 `kinds` empty means every kind; `artifactIds` empty means every artifact the subscriber owns. **A
 body never travels in an event** — the payload says what changed and gives the id, and the consumer

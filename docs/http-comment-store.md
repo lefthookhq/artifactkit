@@ -88,6 +88,8 @@ never edited.
 - **Ids come from the owning app.** A thread created here gets the app's thread id (not the id the
   caller minted); the adapter remembers the mapping for the lifetime of the instance so a later
   `getThread` on the caller's id resolves. A restart loses that alias.
+- **Suggestions are refused.** The comment routes this adapter writes through have no field for a [suggested
+  edit](comments.md#suggested-edits), so saving one throws `unsupported` instead of storing the comment without its patch.
 - **Origin is optional, and the owning app must accept it.** `origin` (ADR 0010, the declared provenance of an
   agent-authored comment) is sent only when the comment has one, so an app that predates it sees the bodies it
   always saw. An app that ignores the field stores the comment without it, and the list route then reads back

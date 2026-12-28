@@ -86,6 +86,25 @@ ignores the extra key, which would leave a `team` artifact private rather than f
 visibility refuses `team` (`unsupported`) instead of publishing a private artifact. See
 [Visibility and read policy](visibility.md).
 
+### The suggestion column (ADR 0016)
+
+The core schema also adds a nullable `suggestion jsonb` column to `comment`. Nothing reads or writes it unless the adapter
+is created with `{ keepsSuggestions: true }`; without the flag the SQL the adapter sends is unchanged and a suggestion is
+refused (`unsupported`).
+
+1. **Run the schema** (`adapter.schema` / `SUPABASE_SCHEMA_SQL`). It is idempotent, and safe before or after the code. A
+   host that owns its Postgres tables can run just this:
+   ```sql
+   alter table comment add column if not exists suggestion jsonb;
+   ```
+   Supabase needs the whole script: it also replaces `artifactkit_get_thread` and `artifactkit_put_thread` and adds
+   `artifactkit_keeps_suggestions()`.
+2. **Create the adapter with `{ keepsSuggestions: true }`** and set `Deps.suggestions`
+   ([Suggested edits](comments.md#suggested-edits)).
+
+In the wrong order nothing is lost: Postgres fails loudly on the missing column, and Supabase checks for the function
+before its first suggestion and refuses. To go back, drop the flag and leave the column.
+
 ### Applying it next to the collaboration schema
 
 A deployment that also adopts the collaboration features (persistent state, access settings, leads, analytics)

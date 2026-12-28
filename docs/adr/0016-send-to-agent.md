@@ -1,6 +1,12 @@
 # ADR 0016 — Send to agent: handing a comment thread to a listening agent
 
-**Status:** proposed · **Date:** 2026-12-15
+**Status:** proposed; section 4 (suggestions) and its part of section 7 implemented, opt-in · **Date:** 2026-12-15
+
+> **As implemented (suggestions, 2026-12-27).** Off unless `Deps.suggestions` is set. Differences from the text below:
+> the stored shape also keeps the reviewer's `reason`; ids are derived from the comment's id; there is no
+> `comment.suggestion.created` event, the comment event carries `kind: "suggestion"` instead, so a subscriber hears once;
+> an owner cannot accept their own suggestion either; `handoffId` is always null and `autoAccepted` always false until
+> hand-offs exist. Hand-offs, listening and auto-accept are not implemented. See [Suggested edits](../comments.md#suggested-edits).
 
 ## Context
 

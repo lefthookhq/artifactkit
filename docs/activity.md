@@ -30,6 +30,11 @@ single artifact's numbers is normal.
 | `artifact.state.changed` | a state key was written — `{ scope, key, bytes }`, **never the value** |
 | `artifact.data.changed` | a `db` document was written or deleted — `{ path, version, deleted? }`, never the value (`version` is 0 on delete) |
 | `comment.thread.created` / `comment.thread.resolved` / `comment.created` | threads and replies; `via: "agent"` when the comment declares an agent origin (ADR 0010) |
+| `comment.suggestion.accepted` / `.rejected` / `.stale` | a [suggested edit](comments.md#suggested-edits) was decided, or stopped matching the page: `{ threadId, suggestionId, version?, by }`, **never the edits or the reason**. Only when suggestions are on |
+
+A proposed suggestion is an ordinary `comment.thread.created` or `comment.created` with `kind: "suggestion"` and its
+`suggestionId`. Accepting one also records `artifact.updated` with `via: "suggestion"`, `suggestionId` and `acceptedBy`,
+and resolves the thread with `via: "suggestion"`. Withdrawal and expiry record nothing.
 
 The payload is the domain event plus `seq`, `artifactId` and `at`. Nothing that could be large or
 sensitive (an HTML body, a state value) is ever in it: the event says what changed, and a consumer
