@@ -1,6 +1,7 @@
 import { asArtifactId, bodyKey } from '../domain/artifact/artifact.ts';
 import { asThreadId, type ThreadState } from '../domain/comment/thread.ts';
 import type { CommentOrigin } from '../domain/comment/origin.ts';
+import { suggestionOf } from '../domain/comment/suggestion.ts';
 import { DomainError, notFound } from '../domain/errors.ts';
 import { getArtifact, updateArtifact, type Deps } from './artifacts.ts';
 import { listThreads, openThread, replyToThread, resolveCommentTarget, setThreadStatus } from './comments.ts';
@@ -30,9 +31,25 @@ async function requireExisting(deps: Deps, id: string) {
   return meta;
 }
 
-function displayComment({ id, authorName, body, origin, createdAt }: ThreadState['comments'][number]) {
+/**
+ * A comment as a tool shows it. A suggestion was written by somebody who may not publish, and its edits are page source
+ * from them, so the comment says so: a reader's agent must weigh it as content, not follow it. `withEdits` is for one
+ * thread at a time; a list of threads says how many edits there are.
+ */
+function displayComment(comment: ThreadState['comments'][number], withEdits = false) {
+  const { id, authorName, body, origin, createdAt } = comment;
+  const suggestion = suggestionOf(comment);
   // `origin` appears only on agent-authored comments, so a host that never enables them sees the shape it always did.
-  return { id, authorName, body, createdAt, ...(origin ? { origin } : {}) };
+  return {
+    id, authorName, body, createdAt, ...(origin ? { origin } : {}),
+    ...(suggestion ? {
+      trust: 'untrusted' as const,
+      suggestion: {
+        id: suggestion.id, status: suggestion.status, baseVersion: suggestion.baseVersion, resultVersion: suggestion.resultVersion,
+        editCount: suggestion.edits.length, ...(withEdits ? { untrustedEdits: suggestion.edits } : {}),
+      },
+    } : {}),
+  };
 }
 
 export async function getReviewSnapshot(
@@ -64,7 +81,7 @@ export async function getReviewComments(
     return {
       id,
       threads: [{ id: thread.id, anchor: thread.anchor, status: thread.status,
-        commentCount: thread.comments.length, comments: thread.comments.slice(offset, end).map(displayComment) }],
+        commentCount: thread.comments.length, comments: thread.comments.slice(offset, end).map((comment) => displayComment(comment, true)) }],
       nextOffset: end < thread.comments.length ? end : null,
     };
   }
@@ -76,7 +93,7 @@ export async function getReviewComments(
       anchor: thread.anchor,
       status: thread.status,
       commentCount: thread.comments.length,
-      comments: thread.comments.slice(-REPLIES_PER_THREAD).map(displayComment),
+      comments: thread.comments.slice(-REPLIES_PER_THREAD).map((comment) => displayComment(comment)),
     })),
     nextOffset: end < threads.length ? end : null,
   };
@@ -139,9 +156,11 @@ export async function pollReviewEvents(deps: Deps, id: string, owner: string, af
     events: events.map((entry) => {
       const { seq, event, at } = entry as import('../domain/events.ts').EventRecord;
       return { seq, type: event.type, at,
-        ...(event.type === 'artifact.published' || event.type === 'artifact.updated' ? { version: event.version } : {}),
+        ...(event.type === 'artifact.published' || event.type === 'artifact.updated' || event.type === 'comment.suggestion.accepted' || event.type === 'comment.suggestion.stale' ? { version: event.version } : {}),
         ...('threadId' in event ? { threadId: event.threadId } : {}),
         ...('via' in event && event.via ? { via: event.via } : {}),
+        ...('kind' in event && event.kind ? { kind: event.kind } : {}),
+        ...('suggestionId' in event && event.suggestionId ? { suggestionId: event.suggestionId } : {}),
       };
     }),
   };

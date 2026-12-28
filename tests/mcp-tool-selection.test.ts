@@ -11,7 +11,7 @@ const ALL_ON = { auth, restore: true, resolveComments: true, agentComments: true
 
 async function wired(): Promise<Deps> {
   const { deps } = await memoryHarness();
-  return { ...deps, caps: { ...deps.caps, tickets: createMemoryTicketLedger() } };
+  return { ...deps, suggestions: {}, caps: { ...deps.caps, tickets: createMemoryTicketLedger() } };
 }
 async function unwired(): Promise<Deps> {
   const { deps } = await memoryHarness();
@@ -43,7 +43,7 @@ test('TOOL_GROUPS name only real tools, never overlap, and cover every tool but 
   assert.equal(new Set(grouped).size, grouped.length, 'a tool is in two groups');
   for (const n of grouped) assert.ok(all.includes(n), `${n} is not a tool`);
   assert.deepEqual([...all.filter((n) => !grouped.includes(n))].sort(), ['artifact_upgrade', 'artifact_usage']);
-  assert.deepEqual(Object.keys(TOOL_GROUPS).sort(), ['comment', 'read', 'share', 'state', 'visibility', 'webhook', 'write']);
+  assert.deepEqual(Object.keys(TOOL_GROUPS).sort(), ['comment', 'read', 'share', 'state', 'suggestion', 'visibility', 'webhook', 'write']);
 });
 
 for (const [group, members] of Object.entries(TOOL_GROUPS)) {
