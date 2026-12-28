@@ -60,6 +60,25 @@ textarea{width:100%;resize:vertical;min-height:54px;max-height:160px;padding:7px
 .pop .submit{background:var(--ak-comment-ink);color:var(--ak-comment-paper);border-color:transparent;padding:4px 14px}
 .pop .submit:hover{background:var(--ak-comment-accent)}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}
+/* Suggested edits (ADR 0016). Removed and added text differ by label and line as well as colour. */
+.suggestion{margin:2px 0 10px;padding:8px 9px;border:1px solid var(--ak-comment-line);border-left:3px solid var(--ak-comment-accent);border-radius:7px}
+.suggestion:not([data-status=pending]){border-left-color:var(--ak-comment-line)}
+.sg-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.sg-status{font-size:11px;color:var(--ak-comment-muted)}
+.sg-diff{max-height:180px;overflow:auto;overscroll-behavior:contain;margin:4px 0 8px;border-radius:5px;scrollbar-color:var(--ak-comment-line) transparent}
+.sg-diff:focus-visible{outline:2px solid var(--ak-comment-accent);outline-offset:2px}
+.sg-hunk{display:grid;grid-template-columns:auto 1fr;gap:3px 8px;margin:0;font-size:12.5px;line-height:1.45}
+.sg-hunk+.sg-hunk{margin-top:7px;padding-top:7px;border-top:1px dashed var(--ak-comment-line)}
+.sg-hunk dt{font-size:11px;line-height:1.65;color:var(--ak-comment-muted)}
+.sg-hunk dd{margin:0;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:isolate}
+.sg-context{color:var(--ak-comment-muted)}
+.sg-hunk del{background:#fbe3e3;color:#7d1a1a;text-decoration:line-through}
+.sg-hunk ins{background:#dff3e4;color:#12502a;text-decoration:underline;text-underline-offset:2px}
+.thread .sg-problem,.wthread .sg-problem{color:#9a2525;font-size:12px;margin:0 0 6px}
+.thread .sg-reason,.wthread .sg-reason{font-size:12px;margin:0 0 6px}
+.suggestion .submit{margin-top:0}
+.pop .sg-why{min-height:32px;border-top:1px solid var(--ak-comment-line);border-radius:0;padding-top:7px;font-size:12.5px}
+.marker[data-suggestions]::after{content:"";position:absolute;top:-3px;right:-3px;width:9px;height:9px;border-radius:50%;background:var(--ak-comment-accent);border:1.5px solid var(--ak-comment-paper)}
 /* Margin widgets (opt-in): a marker beside each commented block, expanding to a thread card. */
 .widget-layer{position:fixed;inset:0;z-index:999;pointer-events:none}
 .wg{display:contents}

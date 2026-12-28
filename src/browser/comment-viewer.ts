@@ -4,6 +4,8 @@ import type { ThreadView } from '../application/comments.ts';
 import { createCommentHost } from './comment-host.ts';
 import type { AnchorRect, CommentAnchor } from './comment-protocol.ts';
 import { CommentRequestError, type CommentClient } from './comment-client.ts';
+import { suggestionCard, type CommentSuggestionOptions, type PreviewState } from './comment-suggestions.ts';
+import { suggestionOf } from '../domain/comment/suggestion.ts';
 import { COMMENT_VIEWER_CSS } from './comment-styles.ts';
 import { placeCard as placeCardBox, type Box } from './comment-placement.ts';
 import { mountViewerControls, type ViewerControlActions } from './viewer-controls.ts';
@@ -44,6 +46,11 @@ export interface CommentViewerOptions {
    * Off unless set. Under 700px wide the panel is the only surface (a bottom sheet).
    */
   widgets?: boolean | CommentWidgetOptions;
+  /**
+   * Suggested edits (ADR 0016). A suggestion in a thread is always shown, as text; this adds the actions, and only when
+   * the client has `suggestions` too. Off unless set.
+   */
+  suggestions?: CommentSuggestionOptions;
   /** Called when `shown` or the open-thread count changes, so a host can drive its own header button. */
   onChange?: (state: CommentViewerState) => void;
 }
@@ -76,6 +83,10 @@ export function mountCommentViewer(options: CommentViewerOptions) {
   let canComment = options.canComment, anchors: readonly CommentAnchor[] = [], threads: readonly ThreadView[] = [];
   let target: CommentAnchor | null = null, targetRect: AnchorRect | null = null, replyId: string | null = null, generation = 0, anchorSignature = '';
   const drafts = new Map<string, string>();
+  const suggesting = options.suggestions && options.client.suggestions ? { ...options.suggestions, client: options.client.suggestions } : null;
+  /** What accepting each suggestion would do now. Dropped on every refresh, because the page may have moved. */
+  const previews = new Map<string, Exclude<PreviewState, undefined>>();
+  let rejecting: string | null = null;
   let rects: ReadonlyMap<string, AnchorRect> = new Map();
   let anchorsReady = false, resetting = false;
   const wasInert = options.frame.inert;
@@ -135,12 +146,25 @@ export function mountCommentViewer(options: CommentViewerOptions) {
   const inlineRow = element('div', '', 'pop-row');
   const inlinePost = element('button', 'Post', 'submit'); inlinePost.type = 'submit';
   const inlineCancel = button('Cancel', () => closeInline());
-  inlineRow.append(inlineCancel, inlinePost);
+  const inlineSuggest = button('Suggest edit', () => { if (target) void openSuggest(target, targetRect); });
+  inlineRow.append(inlineCancel, ...(suggesting?.propose ? [inlineSuggest] : []), inlinePost);
   const inlineError = element('p', '', 'error'); inlineError.hidden = true;
   inline.append(inlineTarget, inlineInput, inlineError, inlineRow);
+  // "This block should say …": the block's own words, ready to rewrite, and why.
+  const suggest = element('form', '', 'pop'); suggest.hidden = true; suggest.setAttribute('part', 'suggest-composer');
+  suggest.setAttribute('aria-label', 'Suggest an edit');
+  const suggestTarget = element('p', '', 'pop-target');
+  const suggestText = element('textarea', '', 'sg-text'); suggestText.rows = 4; suggestText.setAttribute('aria-label', 'New text for this element');
+  const suggestWhy = element('textarea', '', 'sg-why'); suggestWhy.rows = 1; suggestWhy.maxLength = 4000;
+  suggestWhy.setAttribute('aria-label', 'Why? Optional'); suggestWhy.placeholder = 'Why? (optional)';
+  const suggestError = element('p', '', 'error'); suggestError.hidden = true; suggestError.setAttribute('role', 'alert');
+  const suggestSend = element('button', 'Suggest', 'submit'); suggestSend.type = 'submit';
+  const suggestRow = element('div', '', 'pop-row'); suggestRow.append(button('Cancel', () => closeSuggest()), suggestSend);
+  suggest.append(suggestTarget, suggestText, suggestWhy, suggestError, suggestRow);
+  let suggestFor: { anchor: CommentAnchor; original: string } | null = null;
   panel.append(header, tools, filterLabel, errorBox, stream, form, shortcuts, readOnly);
   const layer = element('div', '', 'widget-layer'); layer.setAttribute('part', 'widget-layer'); layer.hidden = true;
-  shadow.append(...(widgetsOn ? [layer] : []), panel, inline, live);
+  shadow.append(...(widgetsOn ? [layer] : []), panel, inline, ...(suggesting?.propose ? [suggest] : []), live);
   if (usePill) {
     controls = mountViewerControls({
       container: shadow, label: 'View',
@@ -177,7 +201,8 @@ export function mountCommentViewer(options: CommentViewerOptions) {
     if (target || replyId) {
       const text = element('span', replyId ? 'Replying to thread' : `On ${target!.kind}: ${target!.text}`);
       const clear = button('Clear', () => { saveDraft(); target = null; replyId = null; renderComposer(); });
-      targetBox.append(text, clear);
+      const chosen = target;
+      targetBox.append(text, ...(suggesting?.propose && chosen ? [button('Suggest edit', () => { void openSuggest(chosen, targetRect); })] : []), clear);
     }
     label.textContent = replyId ? 'Reply to thread' : 'Add a comment';
     const nextDraft = drafts.get(key()) ?? '';
@@ -192,7 +217,7 @@ export function mountCommentViewer(options: CommentViewerOptions) {
     if (controls) controls.setVisible(!value);
     else { trigger.hidden = value; trigger.setAttribute('aria-expanded', String(value)); }
     syncModal();
-    if (value) { close.focus(); if (loading) void refresh(); }
+    if (value) { close.focus(); if (loading) void refresh(); else if (suggesting) renderThreads(); }
     else if (controls) controls.focus();
     else trigger.focus();
     emitChange();
@@ -212,7 +237,7 @@ export function mountCommentViewer(options: CommentViewerOptions) {
     host.setMode(true);
     live.textContent = 'Select an element inside the artifact. Escape cancels.';
   }
-  function placeInline(rect: AnchorRect) {
+  function placeInline(rect: AnchorRect, inline: HTMLElement) {
     const box = options.frame.getBoundingClientRect();
     const width = Math.min(340, win.innerWidth - 24);
     inline.style.width = `${width}px`;
@@ -230,13 +255,118 @@ export function mountCommentViewer(options: CommentViewerOptions) {
     inlineTarget.textContent = `On ${anchor.kind}: ${anchor.text}`;
     inlinePost.disabled = !draft.trim();
     setOpen(false);
-    placeInline(rect);
+    placeInline(rect, inline);
     inlineInput.focus();
   }
   function closeInline() {
     if (inline.hidden) return;
     drafts.set(`inline:${target?.id ?? 'document'}`, inlineInput.value);
     inline.hidden = true;
+  }
+  async function openSuggest(anchor: CommentAnchor, rect: AnchorRect | null) {
+    if (!suggesting?.propose || !canComment || busy) return;
+    closeInline(); setOpen(false);
+    suggestFor = null; suggestText.value = ''; suggestText.disabled = true; suggestSend.disabled = true; suggestError.hidden = true;
+    suggestTarget.textContent = `Suggest an edit to ${anchor.kind}: ${anchor.text}`;
+    placeInline(rect ?? { x: 12, y: 12, width: 0, height: 0 }, suggest);
+    suggestWhy.value = drafts.get(`suggest-why:${anchor.id}`) ?? '';
+    const mine = suggestFor = { anchor, original: '' };
+    try {
+      const block = await suggesting.client.block({ version: options.version, anchorId: anchor.id });
+      if (!alive || suggestFor !== mine) return;
+      if (!block.editable) throw new Error(block.reason ?? 'This element cannot be edited as text.');
+      mine.original = block.text;
+      suggestText.value = drafts.get(`suggest:${anchor.id}`) ?? block.text;
+      suggestText.disabled = false; syncSuggest(); suggestText.focus();
+    } catch (e) {
+      if (!alive || suggestFor !== mine) return;
+      suggestError.textContent = e instanceof Error ? e.message : 'Could not read this element.'; suggestError.hidden = false;
+      suggest.querySelector('button')?.focus();
+    }
+  }
+  function syncSuggest() {
+    const text = suggestText.value.trim();
+    suggestSend.disabled = busy || suggestText.disabled || !text || text === suggestFor?.original;
+  }
+  function closeSuggest() {
+    if (suggest.hidden) return;
+    suggestFor = null; suggest.hidden = true;
+    if (controls) controls.focus(); else trigger.focus();
+  }
+  suggest.addEventListener('input', () => {
+    if (!suggestFor) return;
+    // Unchanged text is not a draft, so opening and closing the form does not make the host warn about unsaved work.
+    const { anchor, original } = suggestFor;
+    if (suggestText.value === original) drafts.delete(`suggest:${anchor.id}`); else drafts.set(`suggest:${anchor.id}`, suggestText.value);
+    drafts.set(`suggest-why:${anchor.id}`, suggestWhy.value);
+    syncSuggest();
+  });
+  suggest.addEventListener('keydown', event => {
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeSuggest(); }
+    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') { event.preventDefault(); suggest.requestSubmit(); }
+  });
+  suggest.addEventListener('submit', event => {
+    event.preventDefault(); syncSuggest();
+    if (!suggesting || !suggestFor || suggestSend.disabled || !canComment) return;
+    const { anchor } = suggestFor;
+    busy = true; syncSuggest(); suggestError.hidden = true;
+    void suggesting.client.propose({ version: options.version, anchorId: anchor.id, text: suggestText.value.trim(), body: suggestWhy.value.trim() || 'Suggested edit' })
+      .then(async () => {
+        drafts.delete(`suggest:${anchor.id}`); drafts.delete(`suggest-why:${anchor.id}`); suggest.hidden = true; suggestFor = null; target = null;
+        busy = false; await refresh(); if (!alive) return;
+        renderComposer(); setOpen(true); live.textContent = 'Suggestion sent. The page changes only if somebody accepts it.';
+      })
+      .catch((e: unknown) => { suggestError.textContent = e instanceof Error ? e.message : 'Could not send. Your draft is kept.'; suggestError.hidden = false; })
+      .finally(() => { if (alive) { busy = false; syncSuggest(); } });
+  });
+  /** Work out the diff against the current page, once per refresh and only while somebody can see it. */
+  function previewOf(id: string): PreviewState {
+    if (!suggesting) return undefined;
+    const known = previews.get(id);
+    if (known || !(opened || (widgetsOn && shown))) return known;
+    previews.set(id, 'loading');
+    const asked = generation;
+    const settle = (value: Exclude<PreviewState, undefined>) => { if (alive && asked === generation) { previews.set(id, value); renderThreads(); } };
+    suggesting.client.preview(id).then(settle, () => settle('failed'));
+    return 'loading';
+  }
+  function cardFor(comment: ThreadView['thread']['comments'][number]): HTMLElement | null {
+    const suggestion = suggestionOf(comment);
+    if (!suggestion) return null;
+    const own = suggesting?.isOwn?.(comment) === true;
+    return suggestionCard({ element, button }, comment, {
+      preview: suggestion.status === 'pending' || suggestion.status === 'stale' ? previewOf(suggestion.id) : undefined, busy,
+      may: { decide: suggesting?.decide === true && !own, withdraw: suggesting !== null && own },
+      rejecting: rejecting === suggestion.id ? drafts.get(`reject:${suggestion.id}`) ?? '' : null,
+    }, {
+      accept: ({ id }, version) => { void decide(() => suggesting!.client.accept(id, version), 'Suggestion accepted. The page has a new version.', suggesting?.onAccepted); },
+      startReject: ({ id }) => {
+        rejecting = id; renderThreads();
+        const fields = Array.from(shadow.querySelectorAll('textarea')).filter(el => el.dataset.thread === `reject:${id}`);
+        (fields.find(el => !el.closest('[hidden]')) ?? fields[0])?.focus();
+      },
+      draftReason: ({ id }, reason) => { drafts.set(`reject:${id}`, reason); },
+      cancelReject: () => { if (rejecting) drafts.delete(`reject:${rejecting}`); rejecting = null; renderThreads(); },
+      reject: ({ id }) => {
+        const reason = drafts.get(`reject:${id}`)?.trim() || null;
+        void decide(() => suggesting!.client.reject(id, reason), 'Suggestion rejected.', () => { drafts.delete(`reject:${id}`); rejecting = null; });
+      },
+      withdraw: ({ id }) => { void decide(() => suggesting!.client.withdraw(id), 'Suggestion withdrawn.'); },
+    });
+  }
+  /** Like `mutate`, but it looks again after a refusal too: "the page changed" is only useful with the new diff beside it. */
+  async function decide(task: () => Promise<unknown>, done: string, after?: () => void) {
+    if (busy || !alive) return;
+    busy = true; error = ''; renderComposer(); renderThreads();
+    let problem = '';
+    try { await task(); if (alive) after?.(); }
+    catch (e) { problem = e instanceof Error ? e.message : 'Could not save the decision. Try again.'; }
+    if (!alive) return;
+    await refresh();
+    if (!alive) return;
+    busy = false; if (problem) error = problem; else live.textContent = done;
+    renderComposer(); renderThreads();
+    if (opened && !shadow.activeElement) close.focus(); // the button that was pressed is gone
   }
   // Agent badge (ADR 0010). The origin is declared by the agent, not verified; the card says so. Every field is set
   // as text content, never as markup, and a card closes on Escape, blur, an outside press, or leaving with the pointer.
@@ -294,13 +424,17 @@ export function mountCommentViewer(options: CommentViewerOptions) {
       const byline = element('div', '', 'byline'); byline.append(element('strong', comment.authorName));
       const origin = readOrigin(comment.origin);
       if (origin) byline.append(originBadge(origin));
-      nodes.push(byline, element('p', comment.body));
+      const card = cardFor(comment);
+      nodes.push(byline, element('p', comment.body), ...(card ? [card] : []));
     }
     return nodes;
   }
   function renderThreads() {
     if (!alive) return;
     dismissOrigin();
+    // The only text field inside the stream is a reject reason; a live refresh must not take it from under the typist.
+    const held = shadow.activeElement;
+    const typing = held instanceof win.HTMLTextAreaElement && stream.contains(held) ? { thread: held.dataset.thread, start: held.selectionStart, end: held.selectionEnd } : null;
     stream.replaceChildren(); errorBox.textContent = error; errorBox.hidden = !error;
     badge.textContent = threads.filter(t => t.thread.status === 'open').length.toString();
     if (controls) controls.setActionLabel('comments', `Comments${badge.textContent ? ` (${badge.textContent})` : ''}`);
@@ -328,6 +462,10 @@ export function mountCommentViewer(options: CommentViewerOptions) {
       }));
       for (const control of Array.from(actions.querySelectorAll('button'))) control.disabled = busy;
       article.append(actions); stream.append(article);
+    }
+    if (typing) {
+      const field = Array.from(stream.querySelectorAll('textarea')).find(el => el.dataset.thread === typing.thread);
+      if (field && !field.disabled) { field.focus({ preventScroll: true }); field.setSelectionRange(typing.start, typing.end); }
     }
     renderWidgets(); emitChange();
   }
@@ -390,8 +528,11 @@ export function mountCommentViewer(options: CommentViewerOptions) {
     const cardId = `ak-widget-${crypto.randomUUID()}`;
     const marker = element('button', '', 'marker'); marker.type = 'button'; marker.setAttribute('part', 'marker');
     marker.append(element('span', String(count)));
+    const waiting = rows.reduce((sum, { thread }) => sum + thread.comments.filter(c => suggestionOf(c)?.status === 'pending').length, 0);
+    if (waiting) marker.dataset.suggestions = String(waiting);
     marker.setAttribute('aria-expanded', 'false'); marker.setAttribute('aria-controls', cardId);
     marker.setAttribute('aria-label', kind === 'block' ? `${count} comment ${noun} on ${title}` : `${count} ${kind === 'page' ? 'page comment' : 'comment'} ${noun}${kind === 'orphan' ? ', not on this version' : ''}`);
+    if (waiting) marker.setAttribute('aria-label', `${marker.getAttribute('aria-label')}, ${waiting} suggested ${waiting === 1 ? 'edit' : 'edits'} waiting`);
     const card = element('section', '', 'wcard'); card.id = cardId; card.hidden = true; card.tabIndex = -1; card.setAttribute('part', 'widget');
     card.setAttribute('aria-label', kind === 'block' ? `Comments on ${title}` : title);
     const head = element('div', '', 'wcard-head'); const heading = element('h3', title); heading.title = title; head.append(heading);
@@ -572,7 +713,7 @@ export function mountCommentViewer(options: CommentViewerOptions) {
       if (e instanceof CommentRequestError && [401, 403, 404].includes(e.status)) threads = [];
       error = e instanceof Error ? e.message : 'Could not load comments. Try Refresh.';
     }
-    finally { if (alive && request === generation) { loading = false; renderThreads(); } }
+    finally { if (alive && request === generation) { loading = false; previews.clear(); renderThreads(); } }
   }
   async function mutate(task: () => Promise<unknown>, after?: () => void) {
     if (busy || !canComment || !alive) return;

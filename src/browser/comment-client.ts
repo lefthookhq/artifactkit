@@ -1,4 +1,6 @@
 import type { ThreadView } from '../application/comments.ts';
+import type { SuggestionPreview } from '../application/suggestions.ts';
+import type { SuggestionClient } from './comment-suggestions.ts';
 import { ActivityPollError, createActivityWatcher, type ActivityRecord } from './providers/activity.ts';
 
 export class CommentRequestError extends Error {
@@ -16,6 +18,8 @@ export interface CommentClient {
   create(input: NewComment): Promise<unknown>;
   reply(threadId: string, body: string): Promise<unknown>;
   setStatus(threadId: string, status: 'open' | 'resolved'): Promise<unknown>;
+  /** Optional: suggested edits (ADR 0016). The viewer offers them only when its own `suggestions` option also says so. */
+  suggestions?: SuggestionClient;
   /** Optional invalidation subscription; persistence and authorization stay on the host. */
   subscribe?: (refresh: () => void) => () => void;
 }
@@ -24,6 +28,7 @@ export function createCommentClient(options: { artifactId: string; baseUrl?: str
   const request = options.fetch ?? globalThis.fetch;
   const base = (options.baseUrl ?? '').replace(/\/$/, '');
   const artifact = `${base}/api/artifacts/${encodeURIComponent(options.artifactId)}/comments`;
+  const suggestions = `${base}/api/artifacts/${encodeURIComponent(options.artifactId)}/suggestions`;
   const call = async (url: string, method = 'GET', data?: unknown) => {
     const response = await request(url, {
       method, credentials: 'same-origin', cache: 'no-store',
@@ -63,5 +68,13 @@ export function createCommentClient(options: { artifactId: string; baseUrl?: str
     create: input => call(artifact, 'POST', input),
     reply: (id, body) => call(`${base}/api/comments/${encodeURIComponent(id)}/replies`, 'POST', { body }),
     setStatus: (id, status) => call(`${base}/api/comments/${encodeURIComponent(id)}`, 'PATCH', { status }),
+    suggestions: {
+      block: ({ version, anchorId }) => call(`${suggestions}/block?version=${version}&anchorId=${encodeURIComponent(anchorId)}`) as Promise<unknown> as ReturnType<SuggestionClient['block']>,
+      propose: ({ version, anchorId, text, body }) => call(suggestions, 'POST', { baseVersion: version, body, replace: { anchorId, text } }),
+      preview: id => call(`${suggestions}/${encodeURIComponent(id)}?against=current`) as Promise<unknown> as Promise<SuggestionPreview>,
+      accept: (id, expectedVersion) => call(`${suggestions}/${encodeURIComponent(id)}/accept`, 'POST', { expectedVersion }),
+      reject: (id, reason) => call(`${suggestions}/${encodeURIComponent(id)}/reject`, 'POST', reason === null ? {} : { reason }),
+      withdraw: id => call(`${suggestions}/${encodeURIComponent(id)}/withdraw`, 'POST', {}),
+    },
   };
 }
