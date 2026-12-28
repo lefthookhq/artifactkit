@@ -17,6 +17,11 @@
  *   DELETE /api/artifacts/:id/embeds/:grantId revoke an embed grant
  *   GET    /api/artifacts/:id/comments        threads, bound against supplied anchors
  *   POST   /api/artifacts/:id/comments        open a thread
+ *   POST   /api/artifacts/:id/suggestions     propose an edit (only with Deps.suggestions, as are the next four)
+ *   GET    /api/artifacts/:id/suggestions/block        the words of one block
+ *   GET    /api/artifacts/:id/suggestions/:sid         status, or the diff with ?against=current
+ *   POST   /api/artifacts/:id/suggestions/:sid/accept  make it a version (expectedVersion required)
+ *   POST   /api/artifacts/:id/suggestions/:sid/reject|withdraw
  *   POST   /api/comments/:threadId/replies    reply
  *   PATCH  /api/comments/:threadId            resolve / reopen
  */
@@ -39,6 +44,9 @@ import { applyEngagement, listInvites, sendInvite } from '../application/invites
 import { approveAccessRequest, denyAccessRequest } from '../application/access-requests.ts';
 import { listThreads, openThread, replyToThread, setThreadStatus } from '../application/comments.ts';
 import { createEmbedGrant, listEmbedGrants, revokeEmbedGrant } from '../application/embeds.ts';
+import {
+  acceptSuggestion, getSuggestion, previewSuggestion, proposeSuggestion, readSuggestionBlock, rejectSuggestion, withdrawSuggestion,
+} from '../application/suggestions.ts';
 import { createStateService } from '../application/state.ts';
 import { searchVersions, REGEX_UNSUPPORTED } from '../application/search.ts';
 import { asArtifactId } from '../domain/artifact/artifact.ts';
@@ -130,12 +138,22 @@ const EMBED_ROUTES = [
   { method: 'DELETE', path: '/api/artifacts/{id}/embeds/{grantId}', summary: 'Revoke an embed grant' },
 ] as const;
 
+/** Present only on a deployment with `Deps.suggestions` (ADR 0016 section 4). */
+const SUGGESTION_ROUTES = [
+  { method: 'POST', path: '/api/artifacts/{id}/suggestions', summary: 'Propose an edit for somebody else to accept' },
+  { method: 'GET', path: '/api/artifacts/{id}/suggestions/block', summary: 'Read the words of one block, to rewrite them' },
+  { method: 'GET', path: '/api/artifacts/{id}/suggestions/{suggestionId}', summary: 'Read a suggestion\'s status, or its diff against the current version' },
+  { method: 'POST', path: '/api/artifacts/{id}/suggestions/{suggestionId}/accept', summary: 'Accept a suggestion as a new version' },
+  { method: 'POST', path: '/api/artifacts/{id}/suggestions/{suggestionId}/reject', summary: 'Reject a suggestion' },
+  { method: 'POST', path: '/api/artifacts/{id}/suggestions/{suggestionId}/withdraw', summary: 'Withdraw your own suggestion' },
+] as const;
+
 /**
  * Which gate operation a mutating request is, or `undefined` for a read or a route this handler does not have
  * (an unknown path stays a 404 and is never reported as "paused"). Capability and data routes are gated where
  * they resolve the caller (`http/cap.ts`), and the upload redemption route inside `redeemUpload`.
  */
-export function writeOpFor(method: string, path: string, embeds = true): WriteOp | undefined {
+export function writeOpFor(method: string, path: string, embeds = true, suggestions = true): WriteOp | undefined {
   const is = (verb: string, pattern: RegExp) => method === verb && pattern.test(path);
   if (is('POST', /^\/api\/artifacts$/)) return 'publish';
   if (is('POST', /^\/api\/uploads$/)) return 'upload_mint';
@@ -153,6 +171,11 @@ export function writeOpFor(method: string, path: string, embeds = true): WriteOp
   if (is('POST', /^\/api\/artifacts\/[^/]+\/invites$/)) return 'invite';
   if (embeds && (is('POST', /^\/api\/artifacts\/[^/]+\/embeds$/) || is('DELETE', /^\/api\/artifacts\/[^/]+\/embeds\/[^/]+$/))) return 'embed_write';
   if (is('POST', /^\/api\/artifacts\/[^/]+\/comments$/) || is('POST', /^\/api\/comments\/[^/]+\/replies$/) || is('PATCH', /^\/api\/comments\/[^/]+$/)) return 'comment_write';
+  if (suggestions) {
+    // Accepting makes a version, so it is an update. The rest only write comments.
+    if (is('POST', /^\/api\/artifacts\/[^/]+\/suggestions\/[^/]+\/accept$/)) return 'update';
+    if (is('POST', /^\/api\/artifacts\/[^/]+\/suggestions(?:\/[^/]+\/(?:reject|withdraw))?$/)) return 'comment_write';
+  }
   return undefined;
 }
 
@@ -161,7 +184,8 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
   const { auth } = options;
   const base = (options.baseUrl ?? '').replace(/\/$/, '');
   const embeds = Boolean(deps.embedGrants) && options.embeds !== false;
-  const routes = embeds ? [...ROUTES, ...EMBED_ROUTES] : ROUTES;
+  const suggestions = deps.suggestions !== undefined;
+  const routes = [...ROUTES, ...(embeds ? EMBED_ROUTES : []), ...(suggestions ? SUGGESTION_ROUTES : [])];
   const capabilityRoutes = createCapabilityRoutes({ deps, auth, service: createCapabilityService(deps, options.capabilities) });
 
   const handler = async (request: Request): Promise<Response> => {
@@ -169,7 +193,7 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
     const path = unversioned(url.pathname.replace(/\/$/, '') || '/');
     const method = request.method.toUpperCase();
 
-    if (path === '/openapi.json') return json(buildDocument(base || url.origin, { embeds }));
+    if (path === '/openapi.json') return json(buildDocument(base || url.origin, { embeds, suggestions }));
     if (path === '/docs' && (method === 'GET' || method === 'HEAD')) return scalarDocs();
 
     // Capability and data routes identify their own caller: a share-link visitor has no token at all.
@@ -216,7 +240,7 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
 
     try {
       // After authentication (an unauthenticated caller never learns the pause state), before anything is read or written.
-      const writeOp = writeOpFor(method, path, embeds);
+      const writeOp = writeOpFor(method, path, embeds, suggestions);
       if (writeOp !== undefined && (writeOp !== 'comment_write' || deps.gateComments === true)) {
         await assertWritesOpen(deps, writeOp, principal.id);
       }
@@ -240,6 +264,45 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
           ...(typeof body.ttlSeconds === 'number' ? { ttlSeconds: body.ttlSeconds } : {}),
         });
         return json({ ...ticket, url: `${base || new URL(request.url).origin}${ticket.path}`, method: 'PUT' }, 201);
+      }
+
+      // Not owner-only like the routes below: the use cases decide who may, from the live grants and the host's policy.
+      const suggestion = suggestions ? /^\/api\/artifacts\/([^/]+)\/suggestions(?:\/([^/]+)(?:\/(accept|reject|withdraw))?)?$/.exec(path) : null;
+      if (suggestion?.[1]) {
+        const [, artifactId, suggestionId, action] = suggestion;
+        if (!suggestionId) {
+          if (method !== 'POST') return fail(405, 'method_not_allowed', 'POST only');
+          const body = await readJson(request);
+          const replace = body.replace as { anchorId?: unknown; text?: unknown } | null | undefined;
+          if (replace !== undefined && (typeof replace !== 'object' || replace === null || typeof replace.anchorId !== 'string' || typeof replace.text !== 'string')) {
+            return fail(400, 'invalid', '`replace` is { anchorId, text }');
+          }
+          if (body.threadId !== undefined && typeof body.threadId !== 'string') return fail(400, 'invalid', 'threadId must be a string');
+          const proposed = await proposeSuggestion(deps, {
+            artifactId, principal, body: text(body, 'body'), baseVersion: body.baseVersion as number,
+            ...('edits' in body ? { edits: body.edits } : {}),
+            ...(replace ? { replace: { anchorId: replace.anchorId as string, text: replace.text as string } } : {}),
+            ...(typeof body.threadId === 'string' ? { threadId: body.threadId } : {}),
+          });
+          // The summary only: the thread may hold other people's comments, which a guest was not given.
+          return json(proposed.suggestion, 201);
+        }
+        if (!action) {
+          if (method !== 'GET') return fail(405, 'method_not_allowed', 'GET only');
+          if (suggestionId === 'block') {
+            return json(await readSuggestionBlock(deps, { artifactId, principal, version: Number(url.searchParams.get('version')), anchorId: url.searchParams.get('anchorId') ?? '' }));
+          }
+          const against = url.searchParams.get('against');
+          if (against !== null && against !== 'current') return fail(400, 'invalid', 'against can only be "current"');
+          return json(await (against ? previewSuggestion : getSuggestion)(deps, { artifactId, suggestionId, principal }));
+        }
+        if (method !== 'POST') return fail(405, 'method_not_allowed', 'POST only');
+        const target = { artifactId, suggestionId, principal };
+        if (action === 'withdraw') return json(await withdrawSuggestion(deps, target));
+        const body = await readJson(request);
+        if (action === 'reject') return json(await rejectSuggestion(deps, { ...target, reason: body.reason }));
+        const accepted = await acceptSuggestion(deps, { ...target, expectedVersion: body.expectedVersion as number });
+        return json({ ...accepted.suggestion, version: accepted.meta.version });
       }
 
       const published = /^\/api\/artifacts$/.exec(path);

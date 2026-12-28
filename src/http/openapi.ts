@@ -5,7 +5,7 @@
 
 import { MAX_EMBED_TTL_SECONDS } from '../domain/artifact/embed.ts';
 
-export function buildDocument(base: string, { embeds = true }: { embeds?: boolean } = {}): Record<string, unknown> {
+export function buildDocument(base: string, { embeds = true, suggestions = true }: { embeds?: boolean; suggestions?: boolean } = {}): Record<string, unknown> {
   const artifact = {
     type: 'object',
     properties: {
@@ -72,6 +72,24 @@ export function buildDocument(base: string, { embeds = true }: { embeds?: boolea
   const embedPathParameter = (name: string) => ({ name, in: 'path', required: true, schema: { type: 'string' } });
   const embedNotFound = { description: 'No such artifact or active embed grant' };
   // A read cannot conflict: a GET search inherits 400/401/403 but not the write-only 409.
+  const suggestionPath = [embedPathParameter('id'), embedPathParameter('suggestionId')];
+  const suggestionAnswer = (description: string) => ({ description, content: { 'application/json': { schema: { $ref: '#/components/schemas/Suggestion' } } } });
+  const suggestionSchema = {
+    type: 'object',
+    properties: {
+      id: { type: 'string', example: 'sug_1kqp2bqzrq3kcpqu_1' },
+      artifactId: { type: 'string' },
+      threadId: { type: 'string' },
+      status: { type: 'string', enum: ['pending', 'accepted', 'rejected', 'stale', 'withdrawn', 'expired'] },
+      baseVersion: { type: 'integer' },
+      resultVersion: { type: 'integer', nullable: true },
+      createdAt: { type: 'string', format: 'date-time' },
+      expiresAt: { type: 'string', format: 'date-time' },
+      decidedAt: { type: 'string', format: 'date-time', nullable: true },
+      reason: { type: 'string', nullable: true, description: 'Plain text written by the person who rejected it' },
+    },
+  };
+
   const readReplies = () => {
     const { '409': _conflict, ...rest } = replies();
     return rest;
@@ -639,6 +657,82 @@ export function buildDocument(base: string, { embeds = true }: { embeds?: boolea
           responses: { '201': { description: 'Thread opened' }, ...replies() },
         },
       },
+      ...(suggestions ? {
+        '/api/artifacts/{id}/suggestions': {
+          parameters: [embedPathParameter('id')],
+          post: {
+            tags: ['comments'],
+            summary: 'Propose an edit for somebody else to accept',
+            description:
+              'Only on a deployment that takes suggestions. For the owner, whoever holds an editor email grant, and whoever the host\'s ' +
+              'policy admits. The page does not change. Send `edits`, or `replace` with one block and the text it should have.',
+            requestBody: { required: true, content: { 'application/json': { schema: {
+              type: 'object',
+              required: ['body', 'baseVersion'],
+              properties: {
+                body: { type: 'string', maxLength: 4000, description: 'Why, in plain text' },
+                baseVersion: { type: 'integer', description: 'The version the edits were written against' },
+                edits: {
+                  type: 'array', minItems: 1, maxItems: 10, description: 'Applied in order; each oldStr must be in the page exactly once',
+                  items: { type: 'object', required: ['oldStr', 'newStr'], additionalProperties: false, properties: { oldStr: { type: 'string', maxLength: 4000 }, newStr: { type: 'string' } } },
+                },
+                replace: { type: 'object', required: ['anchorId', 'text'], properties: { anchorId: { type: 'string' }, text: { type: 'string' } } },
+                threadId: { type: 'string', description: 'Attach to an open thread; absent opens one' },
+              },
+            } } } },
+            responses: { '201': suggestionAnswer('Waiting for a decision'), ...replies() },
+          },
+        },
+        '/api/artifacts/{id}/suggestions/block': {
+          parameters: [embedPathParameter('id')],
+          get: {
+            tags: ['comments'],
+            summary: 'Read the words of one block, to rewrite them',
+            parameters: [
+              { name: 'anchorId', in: 'query', required: true, schema: { type: 'string' } },
+              { name: 'version', in: 'query', required: true, schema: { type: 'integer' } },
+            ],
+            responses: { '200': { description: '{ kind, text, editable, reason, version, anchorId }' }, ...replies() },
+          },
+        },
+        '/api/artifacts/{id}/suggestions/{suggestionId}': {
+          parameters: suggestionPath,
+          get: {
+            tags: ['comments'],
+            summary: 'Read a suggestion\'s status, or its diff against the current version',
+            description:
+              'Without `against`: what became of it, for its author and whoever may decide. With `against=current`: ' +
+              '`{ status, currentVersion, applies, rebasedFrom?, problem?, failingEdit?, hunks }`. Hunks are plain text to escape, never markup.',
+            parameters: [{ name: 'against', in: 'query', schema: { type: 'string', enum: ['current'] } }],
+            responses: { '200': suggestionAnswer('The suggestion, or its preview'), ...replies() },
+          },
+        },
+        '/api/artifacts/{id}/suggestions/{suggestionId}/accept': {
+          parameters: suggestionPath,
+          post: {
+            tags: ['comments'],
+            summary: 'Accept a suggestion as a new version',
+            description:
+              '`expectedVersion` is the `currentVersion` of the preview you looked at. If the artifact has moved on, nothing is applied and the answer is 409. ' +
+              'Never for a guest, and never for the person who made the suggestion.',
+            requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['expectedVersion'], properties: { expectedVersion: { type: 'integer' } } } } } },
+            responses: { '200': suggestionAnswer('Accepted; `version` is the new version'), ...replies() },
+          },
+        },
+        '/api/artifacts/{id}/suggestions/{suggestionId}/reject': {
+          parameters: suggestionPath,
+          post: {
+            tags: ['comments'],
+            summary: 'Reject a suggestion',
+            requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', properties: { reason: { type: 'string', maxLength: 500 } } } } } },
+            responses: { '200': suggestionAnswer('Rejected; the thread stays open'), ...replies() },
+          },
+        },
+        '/api/artifacts/{id}/suggestions/{suggestionId}/withdraw': {
+          parameters: suggestionPath,
+          post: { tags: ['comments'], summary: 'Withdraw your own suggestion', responses: { '200': suggestionAnswer('Withdrawn'), ...replies() } },
+        },
+      } : {}),
       '/api/webhooks': {
         get: {
           tags: ['webhooks'],
@@ -894,7 +988,7 @@ export function buildDocument(base: string, { embeds = true }: { embeds?: boolea
           description: 'The token the deployment issued you. Ownership is the token, not an argument you pass.',
         },
       },
-      schemas: { Artifact: artifact, Error: error, ...(embeds ? { EmbedGrant: embedGrant } : {}) },
+      schemas: { Artifact: artifact, Error: error, ...(embeds ? { EmbedGrant: embedGrant } : {}), ...(suggestions ? { Suggestion: suggestionSchema } : {}) },
     },
   };
 }
