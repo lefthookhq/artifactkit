@@ -95,6 +95,10 @@ create index if not exists comment_thread_id on artifactkit.comment (thread_id, 
 -- ADR 0010: declared origin of an agent-authored comment. Nullable jsonb; null for every earlier comment.
 alter table artifactkit.comment add column if not exists origin jsonb;
 
+-- ADR 0016: the edit a comment proposes, and what became of it. Nullable; null for every ordinary comment. Written
+-- only by a put that carries the key, and read back only by an adapter created with { keepsSuggestions: true }.
+alter table artifactkit.comment add column if not exists suggestion jsonb;
+
 alter table artifactkit.artifact_meta   enable row level security;
 alter table artifactkit.artifact_version enable row level security;
 alter table artifactkit.artifact_share  enable row level security;
@@ -309,7 +313,7 @@ as $fn$
     'anchor_text', t.anchor_text, 'status', t.status, 'created_at', t.created_at, 'resolved_at', t.resolved_at,
     'comments', coalesce((
       select jsonb_agg(jsonb_build_object(
-        'id', c.id, 'author_id', c.author_id, 'author_name', c.author_name, 'body', c.body, 'origin', c.origin, 'created_at', c.created_at
+        'id', c.id, 'author_id', c.author_id, 'author_name', c.author_name, 'body', c.body, 'origin', c.origin, 'suggestion', c.suggestion, 'created_at', c.created_at
       ) order by c.created_at, c.id)
       from artifactkit.comment c where c.thread_id = t.id
     ), '[]'::jsonb)
@@ -328,7 +332,19 @@ as $fn$
   from artifactkit.comment_thread t where t.artifact_id = p_artifact_id
 $fn$;
 
--- Upsert a thread's status and add any new comments, atomically.
+-- Answers only where the suggestion column and the functions that carry it are installed, so the adapter can tell.
+create or replace function public.artifactkit_keeps_suggestions()
+returns boolean
+language sql
+immutable
+security invoker
+set search_path = ''
+as $fn$
+  select true
+$fn$;
+
+-- Upsert a thread's status and add any new comments, atomically. A stored comment never changes, with one exception:
+-- a pending suggestion takes its outcome, once.
 create or replace function public.artifactkit_put_thread(p_thread jsonb)
 returns void
 language plpgsql
@@ -345,10 +361,12 @@ begin
   on conflict (id) do update set status = excluded.status, resolved_at = excluded.resolved_at;
 
   for v_comment in select * from jsonb_array_elements(coalesce(p_thread->'comments', '[]'::jsonb)) loop
-    insert into artifactkit.comment (id, thread_id, author_id, author_name, body, origin, created_at)
+    insert into artifactkit.comment (id, thread_id, author_id, author_name, body, origin, suggestion, created_at)
     values (v_comment->>'id', p_thread->>'id', v_comment->>'author_id', v_comment->>'author_name',
-            v_comment->>'body', nullif(v_comment->'origin', 'null'::jsonb), (v_comment->>'created_at')::timestamptz)
-    on conflict (id) do nothing;
+            v_comment->>'body', nullif(v_comment->'origin', 'null'::jsonb), nullif(v_comment->'suggestion', 'null'::jsonb),
+            (v_comment->>'created_at')::timestamptz)
+    on conflict (id) do update set suggestion = excluded.suggestion
+      where artifactkit.comment.suggestion->>'status' = 'pending' and excluded.suggestion is not null;
   end loop;
 end
 $fn$;
@@ -366,6 +384,7 @@ revoke all on function public.artifactkit_resolve_share(text)                 fr
 revoke all on function public.artifactkit_remove_share(text)                  from public, anon, authenticated;
 revoke all on function public.artifactkit_get_thread(text)                    from public, anon, authenticated;
 revoke all on function public.artifactkit_list_threads(text)                  from public, anon, authenticated;
+revoke all on function public.artifactkit_keeps_suggestions()                 from public, anon, authenticated;
 revoke all on function public.artifactkit_put_thread(jsonb)                   from public, anon, authenticated;
 
 grant execute on function public.artifactkit_get(text)                        to service_role;
@@ -380,6 +399,7 @@ grant execute on function public.artifactkit_resolve_share(text)              to
 grant execute on function public.artifactkit_remove_share(text)               to service_role;
 grant execute on function public.artifactkit_get_thread(text)                 to service_role;
 grant execute on function public.artifactkit_list_threads(text)               to service_role;
+grant execute on function public.artifactkit_keeps_suggestions()              to service_role;
 grant execute on function public.artifactkit_put_thread(jsonb)                to service_role;
 `;
 
@@ -414,6 +434,7 @@ export const SUPABASE_CORE_RPC_NAMES = [
   'artifactkit_get_thread',
   'artifactkit_list_threads',
   'artifactkit_put_thread',
+  'artifactkit_keeps_suggestions',
   ...RUNTIME_ENTRY_NAMES,
   ...SUPABASE_EVENT_RPC_NAMES,
 ] as const;
