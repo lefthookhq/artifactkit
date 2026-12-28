@@ -289,12 +289,12 @@ cannot, and refuses with `unsupported` instead of losing the patch.
 directly and propose instead. Give anyone who should keep publishing `editMode: 'direct'` first:
 
 ```ts
-withEmailGrant(settings, { email, role: 'editor', editMode: 'direct' });
+withEmailGrant({ settings, email, role: 'editor', editMode: 'direct' });
 ```
 
 With suggestions off, a grant without `editMode` publishes as it always has. A grant that says `'suggest'` never
 publishes, on or off. The same default goes to a grant store you build yourself:
-`grantStoreOverAccess(access, clock, { defaultEditMode: 'suggest' })`.
+`grantStoreOverAccess(access, inner, clock, { defaultEditMode: 'suggest' })`.
 
 ### Who may do what
 
