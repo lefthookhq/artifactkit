@@ -4,6 +4,8 @@ export * from './anchor/binding.ts';
 export * from './anchor/keys.ts';
 export * from './comment/origin.ts';
 export * from './comment/thread.ts';
+export * from './comment/suggestion.ts';
+export * from './comment/block-edit.ts';
 export * from './errors.ts';
 export * from './events.ts';
 export * from './policy/contract.ts';

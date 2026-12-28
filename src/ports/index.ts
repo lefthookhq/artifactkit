@@ -52,6 +52,12 @@ export interface VisibilityOption {
   readonly keepsVisibility?: boolean;
 }
 
+/** The Postgres and Supabase option that turns `CommentStore.keepsSuggestions` on. The other stores keep suggestions as they are. */
+export interface SuggestionStoreOption {
+  /** Keep suggestions on comments (ADR 0016). Needs the `comment.suggestion` column; see docs/native-stores.md. */
+  readonly keepsSuggestions?: boolean;
+}
+
 /** Both opt-in metadata flags an adapter accepts. */
 export interface StoreMetadataOptions extends OwnerOrgOption, VisibilityOption {}
 
@@ -152,6 +158,12 @@ export interface StateStore extends MutationStore {
 }
 
 export interface CommentStore extends MutationStore {
+  /**
+   * The store keeps `CommentEntry.suggestion` and saves its later status (ADR 0016). Absent means proposing is refused
+   * as `unsupported`, because a store that quietly dropped the patch would leave a comment that asks for nothing.
+   * A stored suggestion that is no longer pending must not be overwritten by a different status.
+   */
+  readonly keepsSuggestions?: boolean;
   listThreads(artifactId: string): Promise<ThreadState[]>;
   getThread(id: ThreadId): Promise<ThreadState | null>;
   putThread(state: ThreadState, options?: MutationOptions): Promise<void>;

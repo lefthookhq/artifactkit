@@ -3,7 +3,7 @@
  * port, publish events. No storage technology, no HTTP, no framework is knowable from here.
  */
 
-import { Artifact, asArtifactId, bodyKey, isVisibility, notFoundVersion, type ArtifactEvent, type ArtifactId, type ArtifactMeta, type Visibility } from '../domain/artifact/artifact.ts';
+import { Artifact, asArtifactId, bodyKey, isVisibility, notFoundVersion, type AcceptedSuggestion, type ArtifactEvent, type ArtifactId, type ArtifactMeta, type Visibility } from '../domain/artifact/artifact.ts';
 import { decodeBase64Url, encodeBase64Url } from '../domain/base64url.ts';
 import { DomainError, conflict, forbidden, notFound, invalid, type DomainErrorCode } from '../domain/errors.ts';
 import { DEFAULT_LIMITS, type Limits } from '../domain/policy/contract.ts';
@@ -18,6 +18,7 @@ import { assertDeclarationServable } from './capabilities/declaration.ts';
 import { checkSharePassword, hashSharePassword, type SharePasswordHasher, type SharePasswordStale } from './share-password.ts';
 import type { WriteGate } from './write-gate.ts';
 import type { ArtifactPolicy } from './policy.ts';
+import type { SuggestionOptions } from './suggestions.ts';
 
 export interface Deps {
   readonly store: ArtifactStore;
@@ -69,6 +70,12 @@ export interface Deps {
    * and nobody else, byte for byte today's behaviour. See `application/policy.ts`.
    */
   readonly policy?: ArtifactPolicy;
+  /**
+   * Turns suggestions on (ADR 0016 section 4): people who may not publish can propose a small edit, and somebody with
+   * edit rights accepts or rejects it. Absent means there are none, and nothing about this deployment changes. See
+   * `application/suggestions.ts` for what turning it on changes, `editMode` above all.
+   */
+  readonly suggestions?: SuggestionOptions;
   /**
    * The capability runtime's ports (ADR 0007). All optional: a deployment that wires none of them is
    * the single-owner deployment it always was. `docs` defaults to a state-backed store when `state`
@@ -213,6 +220,11 @@ export interface UpdateArtifactInput {
   readonly normalize?: boolean;
   /** The caller's level already authorises writing (an `admin` grant); see `Artifact.update`. */
   readonly authorised?: boolean;
+  /**
+   * Set only by `acceptSuggestion`. `assertPending` runs again inside the write, next to the version guard, so a
+   * suggestion withdrawn while a reviewer was reading does not become a version.
+   */
+  readonly suggestion?: AcceptedSuggestion & { readonly assertPending: () => Promise<void> };
 }
 
 /** `updateArtifact`, plus what the page policy said about the page. */
@@ -237,10 +249,11 @@ export async function updateArtifactDetailed(deps: Deps, input: UpdateArtifactIn
       const { identity, token } = input.editor;
       if (identity.id !== input.by) throw forbidden('Editor identity does not match the caller');
       const settings = (await deps.access.get(artifact.id))?.settings ?? DEFAULT_ACCESS;
-      editorAuthorized = accessFor({ owner: artifact.owner, validLink: artifact.meta.shareToken === token && await deps.store.resolveShare(token) === artifact.id, identity, settings, now: deps.runtime.now() }).edit;
+      editorAuthorized = accessFor({ owner: artifact.owner, validLink: artifact.meta.shareToken === token && await deps.store.resolveShare(token) === artifact.id, identity, settings, now: deps.runtime.now(), ...(deps.suggestions ? { defaultEditMode: 'suggest' as const } : {}) }).edit;
     }
     const authorised = input.authorised === true || editorAuthorized;
     if (!authorised) artifact.assertOwner(input.by);
+    if (input.suggestion) await input.suggestion.assertPending();
     // After the owner check, so a caller who may not write never learns what the host's policy thinks of a page.
     const prepared = input.html === undefined ? null : normalizePage(deps.pages, { html: input.html, ...(input.title === undefined ? {} : { title: input.title }), requested: input.normalize === true });
     outcome.notes = prepared?.notes ?? [];
@@ -249,6 +262,7 @@ export async function updateArtifactDetailed(deps: Deps, input: UpdateArtifactIn
     artifact.change({
       editorAuthorized,
       ...(input.authorised === true ? { authorised: true } : {}),
+      ...(input.suggestion ? { suggestion: { id: input.suggestion.id, acceptedBy: input.suggestion.acceptedBy, autoAccepted: input.suggestion.autoAccepted } } : {}),
       ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
       ...(input.contract === undefined ? {} : { contract: input.contract }),
       expectedVersion: input.expectedVersion,
@@ -538,7 +552,7 @@ function personStores(deps: Deps): [string, { removePerson?: (email: string) => 
 function retainedData(deps: Deps): RetainedData[] {
   const retained: RetainedData[] = [];
   const keep = (wired: unknown, store: string, reason: string) => { if (wired) retained.push({ store, reason }); };
-  keep(true, 'comments', 'Comment text, author names, author ids and agent origin are kept. Any of them can hold an address.');
+  keep(true, 'comments', 'Comment text, suggested edits, author names, author ids and agent origin are kept. Any of them can hold an address.');
   keep(true, 'artifacts', 'Artifacts, pages and ownership are unchanged. Owner and version author ids are the host\'s principal ids, which can be addresses.');
   keep(true, 'events', 'Activity records and webhook deliveries name the actor by principal id or comment author name.');
   keep(deps.state, 'state', 'State written by pages is kept, including scopes keyed by principal id.');

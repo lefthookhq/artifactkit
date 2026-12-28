@@ -10,6 +10,7 @@ import { anchorNotFound, invalid, notFound } from '../domain/errors.ts';
 import { extractAnchorKeys, findQuoteAnchor, resolveKeyAnchor, MAX_KEYS_IN_ERROR, MAX_QUOTE_CHARS } from '../domain/anchor/keys.ts';
 import { asArtifactId, bodyKey } from '../domain/artifact/artifact.ts';
 import { commitMutation } from './events.ts';
+import { withCurrentSuggestions } from './suggestions.ts';
 import type { Deps } from './artifacts.ts';
 
 export interface ThreadView {
@@ -108,7 +109,7 @@ export async function listThreads(
   deps: Deps,
   input: { artifactId: string; anchors?: readonly AnchorRef[] | null },
 ): Promise<ThreadView[]> {
-  const threads = (await deps.comments.listThreads(input.artifactId)).map(normalizeThread);
+  const threads = await withCurrentSuggestions(deps, input.artifactId, (await deps.comments.listThreads(input.artifactId)).map(normalizeThread));
   const anchors = input.anchors ?? null;
   return threads.map((thread) => ({
     thread,

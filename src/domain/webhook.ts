@@ -33,6 +33,9 @@ export const EVENT_KINDS = [
   'artifact.lead.captured',
   'artifact.share.protected',
   'artifact.visibility_changed',
+  'comment.suggestion.accepted',
+  'comment.suggestion.rejected',
+  'comment.suggestion.stale',
 ] as const;
 
 export type EventKind = (typeof EVENT_KINDS)[number];
@@ -72,6 +75,10 @@ export function kindOf(event: ArtifactEvent): EventKind {
       return 'comment.thread.resolved';
     case 'comment.created':
       return 'comment.created';
+    case 'comment.suggestion.accepted':
+    case 'comment.suggestion.rejected':
+    case 'comment.suggestion.stale':
+      return event.type;
     default:
       return 'artifact.updated';
   }

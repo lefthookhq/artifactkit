@@ -4,9 +4,10 @@
  * (Postgres, memory, whatever comes next) inherits the same invariants.
  */
 
-import { conflict, invalid } from '../errors.ts';
+import { conflict, invalid, notFound } from '../errors.ts';
 import type { ThreadAnchor } from '../anchor/binding.ts';
 import { readOrigin, validateOrigin, type CommentOrigin } from './origin.ts';
+import { suggestionIdFor, suggestionOf, type Suggestion, type SuggestionEdit } from './suggestion.ts';
 
 export type ThreadId = string & { readonly __brand: 'ThreadId' };
 export const THREAD_ID_PATTERN = /^thr_[a-z0-9]{16}$/;
@@ -23,8 +24,26 @@ export interface CommentEntry {
   readonly body: string;
   /** Declared provenance (ADR 0010). `null` for a human comment, and for every comment stored before origins existed. */
   readonly origin: CommentOrigin | null;
+  /**
+   * The edit this comment proposes (ADR 0016). Present only on a suggestion; absent reads as `null`, so an ordinary
+   * comment is stored and served exactly as it always was. Read it with `suggestionOf`.
+   */
+  readonly suggestion?: Suggestion | null;
   readonly createdAt: string;
 }
+
+/** A patch as a caller proposes it. The aggregate adds the id and the bookkeeping. */
+export interface ProposedSuggestion {
+  readonly baseVersion: number;
+  readonly edits: readonly SuggestionEdit[];
+}
+
+/** What became of a suggestion. Every one is final: only a pending suggestion takes a decision. */
+export type SuggestionDecision =
+  | { readonly status: 'accepted'; readonly by: string; readonly resultVersion: number }
+  | { readonly status: 'rejected'; readonly by: string; readonly reason: string | null }
+  | { readonly status: 'withdrawn'; readonly by: string }
+  | { readonly status: 'stale' | 'expired' };
 
 export interface ThreadState {
   readonly id: ThreadId;
@@ -51,7 +70,7 @@ export class CommentThread {
     id: ThreadId;
     artifactId: string;
     anchor: ThreadAnchor;
-    comment: { authorId: string | null; authorName: string; body: string; origin?: CommentOrigin | null };
+    comment: { authorId: string | null; authorName: string; body: string; origin?: CommentOrigin | null; suggestion?: ProposedSuggestion };
     now: Date;
   }): CommentThread {
     const createdAt = input.now.toISOString();
@@ -60,7 +79,7 @@ export class CommentThread {
       artifactId: input.artifactId,
       anchor: input.anchor,
       status: 'open',
-      comments: [{ id: `${input.id}_c1`, ...validComment(input.comment), createdAt }],
+      comments: [entryOf(`${input.id}_c1`, input.comment, createdAt)],
       createdAt,
       resolvedAt: null,
     });
@@ -84,19 +103,37 @@ export class CommentThread {
     authorName: string;
     body: string;
     origin?: CommentOrigin | null;
+    suggestion?: ProposedSuggestion;
     now: Date;
   }): CommentEntry {
     // Resolved threads are a closed conversation: reopening is explicit, and shows up as an action.
     if (this.#state.status === 'resolved') {
       throw conflict('This thread is resolved; reopen it before replying', { id: this.#state.id });
     }
-    const entry: CommentEntry = {
-      id: `${this.#state.id}_c${this.#state.comments.length + 1}`,
-      ...validComment(input),
-      createdAt: input.now.toISOString(),
-    };
+    const entry = entryOf(`${this.#state.id}_c${this.#state.comments.length + 1}`, input, input.now.toISOString());
     this.#state = { ...this.#state, comments: [...this.#state.comments, entry] };
     return entry;
+  }
+
+  /** Settle a pending suggestion. A second decision is a `conflict` naming the first, whoever gets there later. */
+  decide(input: { suggestionId: string; decision: SuggestionDecision; now: Date }): Suggestion {
+    const comment = this.#state.comments.find((c) => suggestionOf(c)?.id === input.suggestionId);
+    const current = comment && suggestionOf(comment);
+    if (!comment || !current) throw notFound('No such suggestion', { id: input.suggestionId });
+    if (current.status !== 'pending') {
+      throw conflict(`This suggestion is already ${current.status}`, { id: current.id, status: current.status });
+    }
+    const { decision } = input;
+    const next: Suggestion = {
+      ...current,
+      status: decision.status,
+      resultVersion: decision.status === 'accepted' ? decision.resultVersion : null,
+      decidedBy: 'by' in decision ? decision.by : null,
+      decidedAt: input.now.toISOString(),
+      reason: decision.status === 'rejected' ? decision.reason : null,
+    };
+    this.#state = { ...this.#state, comments: this.#state.comments.map((c) => (c === comment ? { ...c, suggestion: next } : c)) };
+    return next;
   }
 
   resolve(input: { now: Date }): void {
@@ -117,6 +154,27 @@ export class CommentThread {
 export function normalizeThread(state: ThreadState): ThreadState {
   if (state.comments.every((c) => c.origin !== undefined)) return state;
   return { ...state, comments: state.comments.map((c) => ({ ...c, origin: readOrigin(c.origin) })) };
+}
+
+function entryOf(
+  id: string,
+  input: { authorId: string | null; authorName: string; body: string; origin?: CommentOrigin | null; suggestion?: ProposedSuggestion },
+  createdAt: string,
+): CommentEntry {
+  const comment = validComment(input);
+  if (!input.suggestion) return { id, ...comment, createdAt };
+  // Accepting credits the version to this person and refuses them as the reviewer, so there has to be one.
+  if (comment.authorId === null) throw invalid('A suggestion needs an identified author');
+  const { baseVersion, edits } = input.suggestion;
+  return {
+    id,
+    ...comment,
+    suggestion: {
+      id: suggestionIdFor(id), baseVersion, edits, status: 'pending', handoffId: null,
+      resultVersion: null, decidedBy: null, decidedAt: null, reason: null, autoAccepted: false,
+    },
+    createdAt,
+  };
 }
 
 function validComment(input: { authorId: string | null; authorName: string; body: string; origin?: CommentOrigin | null }): {

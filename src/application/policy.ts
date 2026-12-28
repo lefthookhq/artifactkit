@@ -9,7 +9,8 @@
  * policy cannot lock an owner out), and it does not ask `write` or `manage` at all yet: writing, restoring,
  * sharing, unsharing, deleting and changing visibility stay owner-only in the aggregate. Those two actions are in
  * the vocabulary so `ToolSuccessContext.allowed` and a later release can speak about them; today a policy that
- * answers `true` for them changes nothing.
+ * answers `true` for them changes nothing, with one exception: where `Deps.suggestions` is set, `write` is asked to
+ * decide who beyond the owner may accept or reject a suggestion.
  */
 
 import { asArtifactId, type ArtifactMeta, type Visibility } from '../domain/artifact/artifact.ts';
@@ -17,9 +18,14 @@ import { orgAdmits } from '../domain/visibility.ts';
 import { unsupported } from '../domain/errors.ts';
 import type { ArtifactStore } from '../ports/index.ts';
 
-export type ArtifactAction = 'read' | 'comment' | 'write' | 'manage';
+/**
+ * `suggest` (propose an edit for somebody else to accept) is asked only on a deployment with `Deps.suggestions`. It is
+ * its own question rather than part of `comment`, so a policy written before suggestions existed does not start
+ * answering it by accident: a policy that names the actions it allows refuses this one until it is told otherwise.
+ */
+export type ArtifactAction = 'read' | 'comment' | 'suggest' | 'write' | 'manage';
 
-/** Every action, for a caller that owns the artifact. */
+/** Every action, for a caller that owns the artifact. An owner edits rather than suggests, so `suggest` is not listed. */
 export const ALL_ACTIONS: readonly ArtifactAction[] = Object.freeze(['read', 'comment', 'write', 'manage']);
 
 /** The caller as a policy sees them. The MCP layer's `Principal` is this shape. */
@@ -63,7 +69,7 @@ export const ownerOnlyPolicy: ArtifactPolicy = Object.freeze<ArtifactPolicy>({
 
 /**
  * A policy that reads each artifact's `visibility` (ADR 0011). `private`: the owner alone, for every action.
- * `team`: `read` and `comment` for whoever `isTeamMember` admits, and only within the artifact's own
+ * `team`: `read`, `comment` and `suggest` for whoever `isTeamMember` admits, and only within the artifact's own
  * organisation when it records one (`ownerOrg`), while `write` and `manage` stay with the owner. Listing is the
  * caller's own artifacts plus every `team` artifact of the caller's organisation: never "everything".
  *
@@ -78,7 +84,7 @@ export function visibilityPolicy(options: {
     async authorize({ principal, action, meta }) {
       if (meta.owner === principal.id) return true;
       if (meta.visibility !== 'team') return false;
-      if (action !== 'read' && action !== 'comment') return false;
+      if (action !== 'read' && action !== 'comment' && action !== 'suggest') return false;
       if (!orgAdmits(meta, principal.org)) return false;
       return (await options.isTeamMember(principal, meta)) === true;
     },

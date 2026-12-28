@@ -143,6 +143,7 @@ export function createKvAdapter(kv: KVNamespaceLike, options: StoreMetadataOptio
   };
 
   const comments: CommentStore = {
+    keepsSuggestions: true, // a thread is stored whole, so there is nothing to add or to migrate
     async listThreads(artifactId) {
       const keys = await allKeys(kv, 'thread/');
       const threads = await Promise.all(keys.map(async (key) => {
