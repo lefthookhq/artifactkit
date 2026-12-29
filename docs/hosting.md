@@ -129,17 +129,38 @@ post a test reply from the review panel.
 | `anonymous` (default) | laptop, VPN, single-user box | one configured owner name |
 | `bearer` | shared server, agents with tokens | token → owner map, constant-time compare |
 | `delegated` | mounted inside a server that already authenticates | the host's principal, passed in |
+| `oidc` | people sign in with Google Workspace, Entra, Okta, Auth0, Keycloak | a verified claim (`sub` by default) |
 
 ```bash
 ARTIFACTKIT_AUTH=bearer ARTIFACTKIT_TOKENS="tok_a=alice,tok_b=priya"
 ```
 
+`oidc` verifies the bearer token locally against the provider's JWKS: issuer, audience, signature,
+expiry (with a configurable skew), and an optional email-domain allowlist that reads both `email`
+and Google's `hd` claim. Key rotation costs one refetch, not a restart, and the key set is cached for
+five minutes by default. It never runs a redirect flow — whatever mints the token keeps that job —
+so the same adapter serves every provider at once.
+
+```bash
+ARTIFACTKIT_AUTH=oidc \
+ARTIFACTKIT_OIDC_ISSUER=https://accounts.google.com \
+ARTIFACTKIT_OIDC_AUDIENCE=$OIDC_CLIENT_ID \
+ARTIFACTKIT_OIDC_JWKS=https://www.googleapis.com/oauth2/v3/certs \
+ARTIFACTKIT_OIDC_DOMAINS=yourcompany.com,partner.example
+```
+
+Configure it in code with `oidcAuth({ issuer, audience, jwks, allowedDomains })` when you want
+`ownerClaim: 'email'`, a wider algorithm list or a cached key set you fetch yourself. A token with
+an unverified email (`email_verified: false`) cannot pass a domain check: that claim is one its
+holder wrote, not one the provider checked.
+
 Ownership is always the authenticated principal — never an argument the model supplies. `artifact_list`
 returns only that owner's artifacts, `artifact_get` refuses someone else's, and update/share/delete go
 through the aggregate's owner check.
 
-Not built yet, on purpose: an MCP OAuth server. If the host already speaks OAuth, use `delegated`;
-building a second OAuth server for a self-hosted tool is the wrong default.
+Not built yet, on purpose: an MCP OAuth server (the redirect and consent flow). If the host already
+speaks OAuth, use `delegated`; if your users have tokens from an identity provider, use `oidc`.
+Running a second login flow inside a self-hosted tool is the wrong default.
 
 ## 4. Operational notes
 

@@ -387,8 +387,27 @@ registerArtifactTools(server, deps, { auth: delegatedAuth(), baseUrl: 'https://a
 ```
 
 Auth is optional and is a policy: `anonymous` (local), `bearer` (token → owner), `delegated` (the
-host server already authenticated). Ownership is always the authenticated principal, never a
-model-supplied argument. Details in `docs/hosting.md`.
+host server already authenticated), `oidc` (the caller brings a signed OIDC token). Ownership is
+always the authenticated principal, never a model-supplied argument. Details in `docs/hosting.md`.
+
+If your team already signs in with Google Workspace, Entra, Okta, Auth0 or Keycloak, mount `oidcAuth`
+and set a domain allowlist; the kit verifies the token against the provider's JWKS and never runs a
+login flow of its own.
+
+```ts
+registerArtifactTools(server, deps, {
+  auth: oidcAuth({
+    issuer: 'https://accounts.google.com',
+    audience: process.env.OIDC_CLIENT_ID!,
+    jwks: 'https://www.googleapis.com/oauth2/v3/certs',
+    allowedDomains: ['yourcompany.com'],
+  }),
+});
+```
+
+`ARTIFACTKIT_AUTH=oidc` wires the same policy from `ARTIFACTKIT_OIDC_ISSUER`,
+`ARTIFACTKIT_OIDC_AUDIENCE`, optional `ARTIFACTKIT_OIDC_JWKS` and `ARTIFACTKIT_OIDC_DOMAINS`
+(comma separated).
 
 The Cursor plugin connects to ArtifactKit Cloud over Streamable HTTP and includes the
 [artifact review skill](assets/skills/artifactkit-review/SKILL.md). Sign in to ArtifactKit when

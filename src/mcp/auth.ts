@@ -8,10 +8,12 @@
  *   anonymous    every caller is one local owner (dev, personal, behind a VPN)
  *   bearer       a static token per owner, compared in constant time
  *   delegated    the host MCP server already resolved a principal; take its word for it
+ *   oidc         the caller brings a signed token; see `oidc.ts`
  */
 
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { forbidden } from '../domain/errors.ts';
+import { oidcAuth } from './oidc.ts';
 
 export interface Principal {
   /** Owner of everything this caller publishes. Scope the store by this and auth is done. */
@@ -25,7 +27,7 @@ export interface Principal {
 }
 
 export interface AuthPolicy {
-  readonly name: 'anonymous' | 'bearer' | 'delegated';
+  readonly name: 'anonymous' | 'bearer' | 'delegated' | 'oidc';
   /** Resolve the caller, or throw `forbidden`. `context` is whatever the host server passes along. */
   authenticate(context: AuthContext): Promise<Principal>;
 }
@@ -96,5 +98,20 @@ export function authFromEnv(env: Record<string, string | undefined>): AuthPolicy
     return bearerAuth(tokens);
   }
   if (mode === 'delegated') return delegatedAuth(env.ARTIFACTKIT_OWNER ?? 'anonymous');
-  throw new Error(`Unknown ARTIFACTKIT_AUTH: ${mode} (use none, bearer or delegated)`);
+  if (mode === 'oidc') {
+    const issuer = env.ARTIFACTKIT_OIDC_ISSUER;
+    const audience = env.ARTIFACTKIT_OIDC_AUDIENCE;
+    if (!issuer || !audience) throw new Error('ARTIFACTKIT_AUTH=oidc needs ARTIFACTKIT_OIDC_ISSUER and ARTIFACTKIT_OIDC_AUDIENCE');
+    return oidcAuth({
+      issuer,
+      audience,
+      // Providers put their key set somewhere else often enough that the URL stays overridable.
+      jwks: env.ARTIFACTKIT_OIDC_JWKS ?? `${issuer.replace(/\/+$/, '')}/.well-known/jwks.json`,
+      allowedDomains: (env.ARTIFACTKIT_OIDC_DOMAINS ?? '')
+        .split(',')
+        .map((d) => d.trim())
+        .filter(Boolean),
+    });
+  }
+  throw new Error(`Unknown ARTIFACTKIT_AUTH: ${mode} (use none, bearer, delegated or oidc)`);
 }
