@@ -1,4 +1,5 @@
 export * from './auth.ts';
+export * from './oidc.ts';
 export * from './tools.ts';
 export * from '../application/policy.ts';
 export * from './review-resource.ts';
