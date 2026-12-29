@@ -252,7 +252,7 @@
     "esbuild": "0.28.2",
     "jsdom": "31.0.1",
     "pg": "^8.23.1",
-    "postgres": "4.2.0",
+    "postgres": "4.3.0",
     "tsx": "^4.19.0",
     "typescript": "^7.0.2",
     "wrangler": "4.173.1"
