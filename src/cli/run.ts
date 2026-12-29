@@ -122,6 +122,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<void> {
       method,
       redirect: 'error',
       headers: {
+        ...(auth ? { 'user-agent': 'ArtifactKit-CLI' } : {}),
         ...(auth && token ? { authorization: `Bearer ${token}` } : {}),
         ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
       },
