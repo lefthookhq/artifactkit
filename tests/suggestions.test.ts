@@ -56,6 +56,19 @@ test('propose, preview, accept: the version is the proposer\'s, the event names 
   assert.equal(suggestionOf(stored!.comments[0]!)!.decidedBy, owner.id);
 });
 
+test('a suggestion the page has moved past does not use up a place in the queue, and a repeat of it is still a repeat', async () => {
+  const w = await suggestionWorld();
+  w.deps = { ...w.deps, suggestions: { ...w.deps.suggestions, limits: { maxPendingPerArtifact: 1, maxPendingPerThread: 1 } } };
+  const { thread } = await propose(w);
+  await assert.rejects(propose(w, guestEditor, { body: 'Another' }), refuses('conflict', /waiting for a decision/));
+
+  await updateArtifact(w.deps, { id: w.id, by: owner.id, edits: [{ oldStr: EDIT.oldStr, newStr: 'eleven' }], expectedVersion: 1 });
+  await assert.rejects(propose(w), refuses('conflict', /a moment ago/));
+  const next = { baseVersion: 2, edits: [{ oldStr: 'eleven', newStr: 'twelve' }] };
+  assert.equal((await propose(w, guestEditor, { ...next, body: 'Same thread', threadId: thread.id })).suggestion.status, 'pending');
+  await assert.rejects(propose(w, guestEditor, { ...next, body: 'One too many' }), refuses('conflict', /waiting for a decision/));
+});
+
 test('SECURITY: who may propose', async () => {
   const w = await suggestionWorld({ linkRole: 'editor' });
   for (const who of [commenter, viewer]) await assert.rejects(propose(w, who), refuses('forbidden'));

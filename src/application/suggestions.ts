@@ -262,7 +262,9 @@ export async function proposeSuggestion(deps: Deps, input: ProposeSuggestionInpu
   return exclusively(deps, meta.id, async () => {
     const threads = await deps.comments.listThreads(meta.id);
     const now = deps.runtime.now();
-    assertRoomForSuggestion({ threads, threadId: input.threadId ?? null, body, edits, now, limits });
+    // Counted as they are now: one whose text has gone from the page waits for nobody, and nobody could clear it.
+    const current = await withCurrentSuggestions(deps, meta.id, threads);
+    assertRoomForSuggestion({ threads: current, threadId: input.threadId ?? null, body, edits, now, limits });
     let thread: CommentThread;
     if (input.threadId === undefined) {
       const block = input.replace ? readBlock(html, input.replace.anchorId) : null;
