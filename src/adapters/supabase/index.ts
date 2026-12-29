@@ -25,10 +25,11 @@
 import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts';
 import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
 import { readOrigin } from '../../domain/comment/origin.ts';
+import { readSuggestion, suggestionOf } from '../../domain/comment/suggestion.ts';
 import type { DeclaredCapabilities } from '../../domain/capability/registry.ts';
 import { conflict, quotaExceeded, unsupported } from '../../domain/errors.ts';
 import type { StateEntry } from '../../domain/state/state.ts';
-import type { AccessStore, AnalyticsStore, ArtifactStore, ArtifactWriteOptions, BodyStore, CommentStore, DocStore, GrantStore, LeadStore, MutationOptions, StateStore, UploadTicketLedger, StoreMetadataOptions } from '../../ports/index.ts';
+import type { AccessStore, AnalyticsStore, ArtifactStore, ArtifactWriteOptions, BodyStore, CommentStore, DocStore, GrantStore, LeadStore, MutationOptions, StateStore, UploadTicketLedger, StoreMetadataOptions, SuggestionStoreOption } from '../../ports/index.ts';
 import { createSupabaseEventLog, type SupabaseActivity } from './events.ts';
 import { RUNTIME_SCHEMA_VERSION, SUPABASE_EVENT_SCHEMA_VERSION } from '../sql/runtime-schema.ts';
 import { createRpcDocStore, createRpcGrantStore, type RpcDocStoreOptions } from '../sql/rpc-stores.ts';
@@ -82,9 +83,10 @@ const projectLogs = new WeakMap<SupabaseLike, SupabaseActivity>();
 
 const iso = (value: unknown): string => new Date(value as string | Date).toISOString();
 
-export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStoreOptions & StoreMetadataOptions = {}): SupabaseAdapter {
+export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStoreOptions & StoreMetadataOptions & SuggestionStoreOption = {}): SupabaseAdapter {
   const keepsOwnerOrg = options.keepsOwnerOrg === true;
   const keepsVisibility = options.keepsVisibility === true;
+  const keepsSuggestions = options.keepsSuggestions === true;
   const rpc = async <T>(fn: string, args: Record<string, unknown>): Promise<T> => {
     const { data, error } = await client.rpc(fn, args);
     if (error) {
@@ -156,6 +158,24 @@ export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStore
       }
     })();
     return visibilitySchema;
+  }
+  /**
+   * An older schema's write function ignores the key it does not know and keeps the comment without its patch. The
+   * marker function ships in the same migration as the column, so its presence says both are current.
+   */
+  let suggestionSchema: Promise<void> | undefined;
+  function requireSuggestionSchema(): Promise<void> {
+    suggestionSchema ??= (async () => {
+      const { error } = await client.rpc('artifactkit_keeps_suggestions');
+      if (error) {
+        suggestionSchema = undefined;
+        if (error.code === '42883' || error.code === 'PGRST202') {
+          throw unsupported("This project's artifactkit schema has no suggestions yet and would drop the proposed edit. Run SUPABASE_SCHEMA_SQL, then retry.");
+        }
+        throw new Error(`Cannot check the artifactkit suggestion schema: ${error.message}`);
+      }
+    })();
+    return suggestionSchema;
   }
   const available = async () => (await installedVersion()) >= SUPABASE_EVENT_SCHEMA_VERSION;
   const events = projectLogs.get(client) ?? createSupabaseEventLog(rpc, available);
@@ -322,16 +342,21 @@ export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStore
   };
 
   const comments: CommentStore = {
+    ...(keepsSuggestions ? { keepsSuggestions: true } : {}),
     mutationLog,
     async listThreads(artifactId) {
       const rows = await rpc<ThreadRow[] | null>('artifactkit_list_threads', { p_artifact_id: artifactId });
-      return (rows ?? []).map(toThread);
+      return (rows ?? []).map((row) => toThread(row, keepsSuggestions));
     },
     async getThread(id: ThreadId) {
       const row = await rpc<ThreadRow | null>('artifactkit_get_thread', { p_id: id });
-      return row ? toThread(row) : null;
+      return row ? toThread(row, keepsSuggestions) : null;
     },
     async putThread(state, options) {
+      if (state.comments.some((c) => suggestionOf(c) !== null)) {
+        if (!keepsSuggestions) throw unsupported('This store does not keep suggestions: create it with keepsSuggestions and run its schema');
+        await requireSuggestionSchema();
+      }
       await mutate('artifactkit_put_thread', {
         p_thread: {
           id: state.id,
@@ -348,6 +373,7 @@ export function createSupabaseAdapter(client: SupabaseLike, options: RpcDocStore
             author_name: c.authorName,
             body: c.body,
             origin: c.origin,
+            ...(c.suggestion ? { suggestion: c.suggestion } : {}),
             created_at: c.createdAt,
           })),
         },
@@ -446,7 +472,7 @@ type ThreadRow = {
   status: string;
   created_at: string;
   resolved_at: string | null;
-  comments: { id: string; author_id: string | null; author_name: string; body: string; origin?: unknown; created_at: string }[];
+  comments: { id: string; author_id: string | null; author_name: string; body: string; origin?: unknown; suggestion?: unknown; created_at: string }[];
 };
 
 function toMeta(row: Row, keepsOwnerOrg = false, keepsVisibility = false): ArtifactMeta {
@@ -473,7 +499,7 @@ function toMeta(row: Row, keepsOwnerOrg = false, keepsVisibility = false): Artif
   };
 }
 
-function toThread(row: ThreadRow): ThreadState {
+function toThread(row: ThreadRow, keepsSuggestions: boolean): ThreadState {
   return {
     id: row.id as ThreadId,
     artifactId: row.artifact_id,
@@ -485,6 +511,7 @@ function toThread(row: ThreadRow): ThreadState {
       authorName: c.author_name,
       body: c.body,
       origin: readOrigin(c.origin),
+      ...(keepsSuggestions && c.suggestion != null ? { suggestion: readSuggestion(c.suggestion) } : {}),
       createdAt: iso(c.created_at),
     })),
     createdAt: iso(row.created_at),

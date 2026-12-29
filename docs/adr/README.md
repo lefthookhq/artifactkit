@@ -20,5 +20,5 @@ One file per decision, numbered in the order they were written. The status is co
 | [0013](0013-guest-collaboration-and-guest-agents.md) | Guest collaboration and guest agents | proposed (amended) |
 | [0014](0014-margin-widgets-for-anchored-comments.md) | Margin widgets for anchored comments | proposed |
 | [0015](0015-versions-as-deltas.md) | Versions as deltas | proposed |
-| [0016](0016-send-to-agent.md) | Send to agent: handing a comment thread to a listening agent | proposed |
-| [0017](0017-guest-identity-sessions-and-database-isolation.md) | Guest identity, sessions, edits as suggestions, and database isolation for the guest path | proposed |
+| [0016](0016-send-to-agent.md) | Send to agent: handing a comment thread to a listening agent | proposed; section 4 (suggestions) and its part of section 7 implemented, opt-in |
+| [0017](0017-guest-identity-sessions-and-database-isolation.md) | Guest identity, sessions, edits as suggestions, and database isolation for the guest path | proposed; section 3 (guest edits are suggestions) and `editMode` implemented, opt-in |

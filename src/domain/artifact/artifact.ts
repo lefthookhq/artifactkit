@@ -95,7 +95,18 @@ export interface ArtifactMeta {
 
 export type ArtifactEvent =
   | { readonly type: 'artifact.published'; readonly id: ArtifactId; readonly version: number; readonly by: string }
-  | { readonly type: 'artifact.updated'; readonly id: ArtifactId; readonly version: number; readonly by: string }
+  | {
+      readonly type: 'artifact.updated';
+      readonly id: ArtifactId;
+      readonly version: number;
+      /** The version's author. For an accepted suggestion that is whoever proposed it; `acceptedBy` is who let it in. */
+      readonly by: string;
+      /** The four below are present only when the version came from a suggestion (ADR 0016). */
+      readonly via?: 'suggestion';
+      readonly suggestionId?: string;
+      readonly acceptedBy?: string;
+      readonly autoAccepted?: boolean;
+    }
   | { readonly type: 'artifact.shared'; readonly id: ArtifactId; readonly by: string }
   | { readonly type: 'artifact.unshared'; readonly id: ArtifactId; readonly by: string }
   /** The owner changed who may see the artifact (ADR 0011). Names the new value only. */
@@ -158,6 +169,9 @@ export type ArtifactEvent =
       readonly by: string;
       /** `'agent'` when the comment carries a declared origin (ADR 0010). Absent for a human comment. */
       readonly via?: 'agent';
+      /** The comment proposes an edit (ADR 0016). Names the suggestion; the edits are never in an event. */
+      readonly kind?: 'suggestion';
+      readonly suggestionId?: string;
     }
   | {
       readonly type: 'comment.thread.resolved';
@@ -165,6 +179,8 @@ export type ArtifactEvent =
       readonly threadId: string;
       readonly by: string;
       readonly re?: boolean;
+      /** Accepting a suggestion resolved it. */
+      readonly via?: 'suggestion';
     }
   | {
       readonly type: 'comment.created';
@@ -172,6 +188,38 @@ export type ArtifactEvent =
       readonly threadId: string;
       readonly by: string;
       readonly via?: 'agent';
+      readonly kind?: 'suggestion';
+      readonly suggestionId?: string;
+    }
+  /**
+   * What became of a suggestion (ADR 0016). Ids, a version and a status, never the edits or the reason: a webhook
+   * endpoint may be read by people who cannot open the artifact.
+   */
+  | {
+      readonly type: 'comment.suggestion.accepted';
+      readonly id: ArtifactId;
+      readonly threadId: string;
+      readonly suggestionId: string;
+      /** The version it became. */
+      readonly version: number;
+      readonly by: string;
+    }
+  | {
+      readonly type: 'comment.suggestion.rejected';
+      readonly id: ArtifactId;
+      readonly threadId: string;
+      readonly suggestionId: string;
+      readonly by: string;
+    }
+  | {
+      readonly type: 'comment.suggestion.stale';
+      readonly id: ArtifactId;
+      readonly threadId: string;
+      readonly suggestionId: string;
+      /** The version it no longer applies to. */
+      readonly version: number;
+      /** Always `system`: nobody decided this, the page moved on. */
+      readonly by: string;
     };
 
 export interface CreateInput {
@@ -194,6 +242,13 @@ export interface CreateInput {
    * page policy, never read from a request; omitted means today's validator.
    */
   readonly validate?: (html: string, limits: Limits) => PageReport;
+}
+
+/** Where an accepted suggestion's version came from, for its event. */
+export interface AcceptedSuggestion {
+  readonly id: string;
+  readonly acceptedBy: string;
+  readonly autoAccepted: boolean;
 }
 
 export interface UpdateInput {
@@ -220,6 +275,8 @@ export interface UpdateInput {
    * owner rule applies.
    */
   readonly authorised?: boolean;
+  /** This version is an accepted suggestion: `by` is its proposer, and the event says who accepted it. */
+  readonly suggestion?: AcceptedSuggestion;
   /** As on `CreateInput`: the host's page validator, applied to the page AFTER any `edits` are applied. */
   readonly validate?: (html: string, limits: Limits) => PageReport;
 }
@@ -413,7 +470,10 @@ export class Artifact {
           : { capabilities: declared.capabilities, contract: declared.contract ?? CONTRACT }
         : {}),
     };
-    this.#events.push({ type: 'artifact.updated', id: this.#state.id, version: entry.version, by: input.by });
+    this.#events.push({ type: 'artifact.updated', id: this.#state.id, version: entry.version, by: input.by,
+      ...(input.suggestion
+        ? { via: 'suggestion' as const, suggestionId: input.suggestion.id, acceptedBy: input.suggestion.acceptedBy, autoAccepted: input.suggestion.autoAccepted }
+        : {}) });
     return entry;
   }
 

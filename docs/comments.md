@@ -253,6 +253,137 @@ Comments without an origin render exactly as before.
 The card uses the same `--ak-comment-*` properties as the rest of the chrome. Two more open-shadow-root parts are
 exposed for styling: `agent-badge` and `origin-card`.
 
+## Suggested edits
+
+A suggestion is a comment that carries a patch: somebody who may not publish proposes a small edit, and somebody who may
+publish accepts or rejects it (ADR 0016 section 4, ADR 0017 section 3). Off unless you turn it on.
+
+### Turn it on
+
+```ts
+const deps = {
+  /* … */
+  suggestions: {
+    // Optional. Ties your signed-in caller to an address you have verified, so an email grant counts.
+    identify: async ({ principal }) => {
+      const person = await people.find(principal.id);
+      return person ? { kind: person.staff ? 'staff' : 'guest', verifiedEmail: person.verifiedEmail } : null;
+    },
+    // Optional. Anything left out keeps DEFAULT_SUGGESTION_LIMITS.
+    limits: { maxPendingPerArtifact: 40 },
+  },
+};
+```
+
+Without `identify`, every caller is staff with no address, so only the owner and your `ArtifactPolicy` decide. Never take
+`verifiedEmail` from the request. Return `null` for a caller you do not know. Anything other than exactly
+`kind: 'staff'` is treated as a guest.
+
+The comment store must be able to keep a suggestion. Memory, filesystem and Workers KV do. Postgres and Supabase need
+[one column and an option](native-stores.md#the-suggestion-column-adr-0016). The [HTTP comment store](http-comment-store.md)
+cannot, and refuses with `unsupported` instead of losing the patch.
+
+### Before you turn it on: existing editors
+
+**With suggestions on, an email grant of `editor` that has no `editMode` means `suggest`.** Those people stop publishing
+directly and propose instead. Give anyone who should keep publishing `editMode: 'direct'` first:
+
+```ts
+withEmailGrant({ settings, email, role: 'editor', editMode: 'direct' });
+```
+
+With suggestions off, a grant without `editMode` publishes as it always has. A grant that says `'suggest'` never
+publishes, on or off. The same default goes to a grant store you build yourself:
+`grantStoreOverAccess(access, inner, clock, { defaultEditMode: 'suggest' })`.
+
+### Who may do what
+
+Worked out from live settings on every call.
+
+| | Propose | Accept or reject |
+|---|---|---|
+| Owner | yes | yes, except accepting their own |
+| Staff | the policy allows `suggest` or `write`, or they hold an `editor` grant | the policy allows `write`, or their `editor` grant is `direct`; never accepting their own |
+| Guest | they hold an `editor` grant in force | never |
+| Viewer, commenter, contributor, somebody who only has the link | no | no |
+
+A grant counts only while the artifact has a live link. `ArtifactPolicy.authorize` is asked about a new action,
+`'suggest'`, and about `'write'` for deciding; a policy that answers only for actions it knows refuses both.
+`visibilityPolicy` treats `suggest` like `comment`.
+
+### Rules for an edit
+
+Each edit is `{ oldStr, newStr }` and `oldStr` must match the page source exactly once. It is checked when proposed and
+again when accepted, with the same page policy as any update.
+
+| Limit | Default |
+|---|---|
+| Edits in one suggestion | 10 |
+| Characters in one `oldStr` | 4,000 |
+| Bytes added in all | 8 KiB |
+| Pending in one thread / on one artifact | 3 / 20 |
+| The same edits again from the same person | refused for 5 minutes |
+| Expires after | 14 days |
+
+A suggestion is `pending`, then `accepted`, `rejected`, `withdrawn`, `expired`, or `stale` when its text no longer matches
+the page. Expiry and staleness are worked out when somebody looks, so there is no job to run.
+
+Accepting needs the version the reviewer looked at. If the page moved since, nothing is applied and the answer is
+`conflict`. If it is the same, the suggestion becomes a new version by its author, `artifact.updated` records who accepted
+it, and the thread resolves with a note.
+
+### REST
+
+These routes, and their part of `/openapi.json`, exist only when suggestions are on.
+
+| Route | Body | Answer |
+|---|---|---|
+| `POST /api/artifacts/{id}/suggestions` | `{ body, baseVersion, edits, threadId? }`, or `replace: { anchorId, text }` in place of `edits` | 201 with the suggestion |
+| `GET /api/artifacts/{id}/suggestions/block?version=&anchorId=` | | `{ text, editable, reason, … }`: a block's own words |
+| `GET /api/artifacts/{id}/suggestions/{sid}` | | its status; the author and reviewers only |
+| `GET /api/artifacts/{id}/suggestions/{sid}?against=current` | | what accepting would change now, and `currentVersion` |
+| `POST …/{sid}/accept` | `{ expectedVersion }` (required) | the suggestion and the new `version` |
+| `POST …/{sid}/reject` | `{ reason? }` | the suggestion |
+| `POST …/{sid}/withdraw` | | the suggestion; its author only |
+
+`replace` rewrites the words of one block and keeps its markup. A change that runs across formatting, such as half of a
+bold phrase, is refused with a message, and the person can make a smaller change or leave a comment.
+
+### MCP
+
+`artifact_update` sent with `edits` by somebody who may suggest and does not own the artifact creates a suggestion. The
+answer has `published: false`, a `suggestionId` and a `threadId`. A whole document in `html` is refused with a message
+asking for `edits`. `artifact_suggestion_status` reports what happened. **There is no tool that accepts.** Suggested text,
+comments that carry it, and a reviewer's reason come back marked `trust: 'untrusted'`.
+
+### In the viewer
+
+```ts
+mountCommentViewer({
+  frame, version, canComment: true,
+  client: createCommentClient({ artifactId }),   // has the suggestion calls
+  suggestions: {
+    propose: true,                                // "Suggest edit" on a selected block
+    decide: mayPublish,                           // Accept and Reject
+    isOwn: (comment) => comment.authorId === me,  // Withdraw in place of Accept
+    onAccepted: () => location.reload(),          // the page has a new version
+  },
+});
+```
+
+These switches only choose which buttons to show; the server decides. A thread with a suggestion always shows its
+before and after, even with no options set. Everything in the card is set as text, and characters that hide or reorder
+text are spelled out (`[U+202E]`), because somebody is about to approve what they read. Accept stays disabled until the
+change has been checked against the current page, and says which version it will create.
+
+A client of your own supports this by adding an optional `suggestions` object (`SuggestionClient`). Parts for styling:
+`suggestion`, `suggestion-diff` and `suggest-composer`. `npm run demo:comments` has one waiting.
+
+### Rolling back
+
+Turn `Deps.suggestions` off. The routes, tools and buttons go away, editors without an `editMode` publish again, and
+stored suggestions stay on their comments.
+
 ## Optional viewer controls and version history
 
 Leave `viewerActions` unset on `mountCommentViewer` to keep the one-click comment button. Supply a map of authorized actions to group them with Comments in a floating pill that opens as a bottom bar on phones. The host owns all requests and permissions.

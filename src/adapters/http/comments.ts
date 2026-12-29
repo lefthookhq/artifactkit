@@ -18,6 +18,8 @@
 import type { AnchorRef } from '../../domain/anchor/binding.ts';
 import { THREAD_ID_PATTERN, normalizeThread, type ThreadId, type ThreadState } from '../../domain/comment/thread.ts';
 import type { CommentOrigin } from '../../domain/comment/origin.ts';
+import { suggestionOf } from '../../domain/comment/suggestion.ts';
+import { unsupported } from '../../domain/errors.ts';
 import type { CommentStore, IdSource } from '../../ports/index.ts';
 
 /** A non-2xx from the owning app. Carries the status and the body text, which is where the reason is. */
@@ -200,6 +202,12 @@ export function createHttpCommentStore(options: HttpCommentStoreOptions): HttpCo
       }
       const remoteId = remoteIdOf.get(localId) ?? localId;
       const existing = await find(state.artifactId, remoteId);
+      // The comment routes carry words, not patches or their outcome. Propose and decide on the app that owns the
+      // threads, through its suggestion routes; sending one from here would post its reason as an ordinary comment.
+      const known = new Map((existing?.comments ?? []).map((comment) => [comment.id, JSON.stringify(suggestionOf(comment))]));
+      if (state.comments.some((comment) => suggestionOf(comment) !== null && known.get(comment.id) !== JSON.stringify(suggestionOf(comment)))) {
+        throw unsupported('The HTTP comment store cannot write suggestions: use the owning app\'s suggestion routes');
+      }
 
       if (!existing) {
         const first = state.comments[0];

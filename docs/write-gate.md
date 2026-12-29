@@ -39,6 +39,10 @@ message). A gate may also throw `unavailable(message, { retryAfterSeconds })` it
 capability) are gated only when the host also passes `gateComments: true`. By default they stay open, because a
 comment never touches an artifact's bytes. Reading comments is never gated.
 
+**Suggestions** follow the same split. Accepting one creates a version, so it is always gated, as `update`. Proposing,
+rejecting and withdrawing are comment writes, gated only with `gateComments: true`. An MCP `artifact_update` stays gated
+even when it would only have made a suggestion.
+
 ## Order of checks
 
 1. **Authentication, then the gate.** The gate runs after the caller is known and before any argument is read, any

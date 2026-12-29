@@ -1,6 +1,10 @@
 # ADR 0017 — Guest identity, sessions, edits as suggestions, and database isolation for the guest path
 
-**Status:** proposed · **Date:** 2026-12-16
+**Status:** proposed; section 3 (guest edits are suggestions) and `editMode` implemented, opt-in · **Date:** 2026-12-16
+
+> **As implemented (2026-12-27).** The `suggest` default for an `editor` grant applies only when `Deps.suggestions` is set,
+> so a host that upgrades and changes nothing keeps today's behaviour. The host says who is a guest through
+> `suggestions.identify`. Guest sessions, the guest database role and row-level security are not implemented.
 
 Extends ADR 0013 (guest collaboration and guest agents) and ADR 0016 (send to agent). Builds on 0004 (email gate),
 0006 (roles), 0009 (invites), 0010 (agent-authored comments) and 0011 (policy ports, write gate). Amends 0013 (f) and

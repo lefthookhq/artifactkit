@@ -9,10 +9,17 @@ import type { Level } from './level/level.ts';
 export type AccessRole = 'viewer' | 'commenter' | 'contributor' | 'editor';
 export const ACCESS_ROLES: readonly AccessRole[] = ['viewer', 'commenter', 'contributor', 'editor'];
 /**
- * A named-email grant. `expiresAt` is optional: absent means the grant never expires, which is what every
- * grant written before the field existed means. When present it is an ISO 8601 instant normalised to UTC.
+ * Whether an editor changes the page or proposes changes (ADR 0017 section 1). `suggest`: every edit waits for
+ * somebody with edit rights. `direct`: the editor publishes versions, as editors always did.
  */
-export interface AccessGrant { readonly email: string; readonly role: AccessRole; readonly expiresAt?: string }
+export type EditMode = 'suggest' | 'direct';
+/**
+ * A named-email grant. `editMode` matters only for `editor`; absent means whatever the deployment's default is
+ * (`direct` until it turns suggestions on, `suggest` after, see `AccessLevelInput.defaultEditMode`).
+ * `expiresAt` is optional: absent means the grant never expires, which is what every grant written before the field
+ * existed means. When present it is an ISO 8601 instant normalised to UTC.
+ */
+export interface AccessGrant { readonly email: string; readonly role: AccessRole; readonly expiresAt?: string; readonly editMode?: EditMode }
 export interface AccessSettings {
   readonly linkRole: AccessRole | null;
   readonly verifiedEmailComments: boolean;
@@ -69,7 +76,12 @@ export function normaliseAccess(value: unknown): AccessSettings {
     const grant = g as Record<string, unknown>;
     if (typeof grant.email !== 'string' || grant.email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(grant.email) || !role(grant.role)) throw invalid('Invalid email or role');
     const email = grant.email.toLowerCase();
-    return grant.expiresAt === undefined ? { email, role: grant.role } : { email, role: grant.role, expiresAt: normaliseExpiry(grant.expiresAt) };
+    if (grant.editMode !== undefined && grant.editMode !== 'suggest' && grant.editMode !== 'direct') throw invalid('editMode is "suggest" or "direct"');
+    return {
+      email, role: grant.role,
+      ...(grant.expiresAt === undefined ? {} : { expiresAt: normaliseExpiry(grant.expiresAt) }),
+      ...(grant.editMode === undefined ? {} : { editMode: grant.editMode as EditMode }),
+    };
   });
   if (new Set(grants.map(g => g.email)).size !== grants.length) throw invalid('Each email may have only one grant');
   return { linkRole: v.linkRole as AccessRole | null, verifiedEmailComments: v.verifiedEmailComments as boolean, requireVerifiedEmail: v.requireVerifiedEmail as boolean, captureLeads: v.captureLeads as boolean, grants };
@@ -85,13 +97,19 @@ export function withEmailGrant(input: {
   role: AccessRole;
   /** Optional lapse time for the new grant. Replacing a grant without one makes it permanent. */
   expiresAt?: string;
+  /** Optional: may this editor publish, or only propose. Replacing a grant without one puts it back on the default. */
+  editMode?: EditMode;
 }): AccessSettings {
   // A role describes a valid link. Only sharing can mint one, so a grant
   // must not freeze today's absence of a link into a permanent restriction.
   const settings = input.settings ? readAccess(input.settings) : DEFAULT_ACCESS;
   const email = input.email.trim().toLowerCase();
   const grants = settings.grants.filter((grant) => grant.email !== email);
-  return normaliseAccess({ ...settings, grants: [...grants, input.expiresAt === undefined ? { email, role: input.role } : { email, role: input.role, expiresAt: input.expiresAt }] });
+  return normaliseAccess({ ...settings, grants: [...grants, {
+    email, role: input.role,
+    ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
+    ...(input.editMode === undefined ? {} : { editMode: input.editMode }),
+  }] });
 }
 
 /** The level a role holds. `commenter` and `viewer` both hold `view`; commenting is a permission, not a level. */
@@ -112,7 +130,12 @@ export function readAccess(settings: AccessSettings): AccessSettings {
   return {
     ...settings,
     linkRole: settings.linkRole === null ? null : known(settings.linkRole),
-    grants: settings.grants.map((g) => (g.expiresAt === undefined ? { email: g.email, role: known(g.role) } : { email: g.email, role: known(g.role), expiresAt: g.expiresAt })),
+    grants: settings.grants.map((g) => ({
+      email: g.email, role: known(g.role),
+      ...(g.expiresAt === undefined ? {} : { expiresAt: g.expiresAt }),
+      // Fail closed like an unknown role: a mode this build cannot read may propose and not publish.
+      ...(g.editMode === undefined ? {} : { editMode: g.editMode === 'direct' ? 'direct' as const : 'suggest' as const }),
+    })),
   };
 }
 
@@ -120,7 +143,30 @@ export function readAccess(settings: AccessSettings): AccessSettings {
  * `now` is the caller's clock reading. Without it a grant that has an `expiresAt` is treated as expired
  * (fail closed); grants without one are unaffected, so callers that predate expiry behave as before.
  */
-export interface AccessLevelInput { owner: string; validLink: boolean; identity: AccessIdentity; settings: AccessSettings; now?: Date }
+export interface AccessLevelInput {
+  owner: string; validLink: boolean; identity: AccessIdentity; settings: AccessSettings; now?: Date;
+  /**
+   * What an editor grant with no `editMode` means. Absent is `direct`, as before the field existed. The kit's own use
+   * cases pass `suggest` on a deployment with `Deps.suggestions`; a host that calls `accessFor` to draw its own chrome
+   * there should pass the same, or it will offer an Edit button the write path refuses.
+   */
+  defaultEditMode?: EditMode;
+}
+/**
+ * The role a grant gives today. An editor who may only suggest holds what a contributor holds: they can comment and
+ * use the page, and they cannot republish it. That they may also PROPOSE is `maySuggest`, not a level.
+ */
+export function effectiveRole(grant: Pick<AccessGrant, 'role' | 'editMode'>, defaultEditMode: EditMode = 'direct'): AccessRole {
+  return grant.role === 'editor' && (grant.editMode ?? defaultEditMode) !== 'direct' ? 'contributor' : grant.role;
+}
+
+/** Whether this visitor's own grant lets them propose an edit: an editor grant in force, on an artifact with a live link. */
+export function maySuggest(input: AccessLevelInput): boolean {
+  const email = input.identity.verifiedEmail?.toLowerCase();
+  // The link's role is not enough. Anyone the link was forwarded to holds it, and nobody chose them.
+  return Boolean(input.validLink && email && activeGrant(input.settings, email, input.now)?.role === 'editor');
+}
+
 /** `level` is null when the visitor may not view at all. `comment` is the orthogonal permission. */
 export interface AccessDecision { level: Level | null; comment: boolean }
 
@@ -143,14 +189,14 @@ export function levelFor(input: AccessLevelInput): AccessDecision {
   if (!input.validLink) return denied;
   const email = input.identity.verifiedEmail?.toLowerCase();
   if (input.settings.requireVerifiedEmail && !email) return denied;
-  const grant = email ? activeGrant(input.settings, email, input.now)?.role : undefined;
+  const held = email ? activeGrant(input.settings, email, input.now) : undefined;
+  const grant = held && effectiveRole(held, input.defaultEditMode);
   const link = input.settings.linkRole;
   const rank = Math.max(link ? rankOf(link) : 0, grant ? rankOf(grant) : 0);
   if (rank === 0) return denied;
   // Identity ceiling (section 3): without a verified email the most anyone holds is plain `view`.
   if (!email) return { level: 'view', comment: false };
-  const held = ACCESS_ROLES[rank - 1] as AccessRole;
-  return { level: levelOfRole(held), comment: rank >= 2 || input.settings.verifiedEmailComments };
+  return { level: levelOfRole(ACCESS_ROLES[rank - 1] as AccessRole), comment: rank >= 2 || input.settings.verifiedEmailComments };
 }
 
 /** The four booleans collaboration callers have always used, now derived from `levelFor` so the two cannot disagree. */

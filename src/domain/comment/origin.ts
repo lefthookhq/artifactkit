@@ -34,7 +34,7 @@ const ORIGIN_KEYS: ReadonlySet<string> = new Set(['kind', 'agent', 'client', 'se
  * overrides/isolates. The last group lets a string render differently from how it reads, which is a
  * spoofing tool in a label whose job is to say who is speaking.
  */
-const FORBIDDEN_CHARS = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/u;
+export const FORBIDDEN_CHARS = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/u;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);

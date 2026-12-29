@@ -162,6 +162,7 @@ export function createFsAdapter(root: string, options: StoreMetadataOptions = {}
   };
 
   const comments: CommentStore = {
+    keepsSuggestions: true, // a thread is stored whole, so there is nothing to add or to migrate
     async listThreads(artifactId) {
       const dir = join(root, 'threads');
       const files = await readdir(dir).catch(() => [] as string[]);

@@ -147,6 +147,8 @@ interface Node_ {
   readonly textBlocked: boolean;
   /** The element's own inline `display:none`: the picker skips text whose DIRECT parent computes to none (not inherited). */
   readonly displayNone: boolean;
+  /** Where each string in `content` came from in the source, in the same order. */
+  readonly runs: { readonly start: number; readonly end: number }[];
 }
 
 const HEAD_TAGS = new Set(['title', 'meta', 'link', 'style', 'script', 'base', 'noscript', 'template']);
@@ -160,17 +162,18 @@ const BLOCKS_CLOSING_P = new Set(['address', 'article', 'aside', 'blockquote', '
 function buildTree(html: string): Node_[] {
   const tags = scanTags(html);
   const all: Node_[] = [];
-  const root: Node_ = { name: '#root', attrs: new Map(), parent: null, content: [], hidden: false, textBlocked: false, displayNone: false };
+  const root: Node_ = { name: '#root', attrs: new Map(), parent: null, content: [], hidden: false, textBlocked: false, displayNone: false, runs: [] };
   let top = root;
   const stack: Node_[] = [root];
   let cursor = 0;
   let inHead = false;
   const addText = (to: number) => {
+    const start = cursor;
     const raw = html.slice(cursor, to);
     cursor = to;
     if (inHead || TEXT_BLOCKERS.has(top.name) || top.name === 'title') return;
     const text = decodeEntities(raw.replace(/<!--[\s\S]*?-->/g, '').replace(/<[!?][^>]*>/g, ''));
-    if (text !== '') top.content.push(text);
+    if (text !== '') { top.content.push(text); top.runs.push({ start, end: to }); }
   };
   const popTo = (name: string) => {
     for (let i = stack.length - 1; i > 0; i--) if ((stack[i] as Node_).name === name) { stack.length = i; top = stack[i - 1] as Node_; return true; }
@@ -203,7 +206,7 @@ function buildTree(html: string): Node_[] {
     implicitClose(tag.name);
     if (tag.name === 'tr' && top.name === 'table') {
       // The HTML parser puts rows in an implicit <tbody>; the picker sees that element, so it must be counted.
-      const body: Node_ = { name: 'tbody', attrs: new Map(), parent: top, content: [], hidden: top.hidden, textBlocked: top.textBlocked, displayNone: false };
+      const body: Node_ = { name: 'tbody', attrs: new Map(), parent: top, content: [], hidden: top.hidden, textBlocked: top.textBlocked, displayNone: false, runs: [] };
       top.content.push(body); all.push(body); stack.push(body); top = body;
     }
     const source = html.slice(tag.start, tag.end);
@@ -212,7 +215,7 @@ function buildTree(html: string): Node_[] {
     const own = attrs.has('hidden') || attrs.get('aria-hidden') === 'true' || /display\s*:\s*none/.test(style) || /visibility\s*:\s*hidden/.test(style) ||
       attrs.get('type') === 'hidden' || attrs.get('type') === 'password' || tag.name === 'template' || tag.name === 'noscript';
     const node: Node_ = {
-      name: tag.name, attrs, parent: top, content: [],
+      name: tag.name, attrs, parent: top, content: [], runs: [],
       hidden: top.hidden || own,
       displayNone: /display\s*:\s*none/.test(style),
       textBlocked: top.textBlocked || tag.name === 'template' || /visibility\s*:\s*hidden/.test(style) || TEXT_BLOCKERS.has(tag.name) || attrs.has('contenteditable') || attrs.has('hidden') || attrs.get('aria-hidden') === 'true',
@@ -316,4 +319,37 @@ export function findQuoteAnchor(html: string, quote: string): ResolvedAnchor | n
   const ancestors = (n: Node_) => { const set = new Set<Node_>(); for (let p = n.parent; p; p = p.parent) set.add(p); return set; };
   const inner = matches.find((m) => !matches.some((o) => o !== m && ancestors(o.node as Node_).has(m.node as Node_)));
   return inner ? { anchorId: inner.anchorId, kind: inner.kind, text: inner.text } : null;
+}
+
+/** Elements that sit inside a line of text. A block made only of these reads as one run of words. */
+const INLINE = new Set(['a', 'abbr', 'b', 'bdi', 'bdo', 'cite', 'code', 'data', 'dfn', 'del', 'em', 'i', 'ins', 'kbd', 'label', 'mark', 'q', 's', 'samp', 'small', 'span', 'strong', 'sub', 'sup', 'time', 'u', 'var', 'wbr', 'font', 'button']);
+
+export interface BlockRuns {
+  readonly kind: string;
+  /** Source ranges of the block's visible text, in document order. Tags are never inside a range. */
+  readonly runs: readonly { readonly start: number; readonly end: number }[];
+  /** False when the block holds other blocks, line breaks or controls, so its text is not one editable line. */
+  readonly inline: boolean;
+}
+
+/** The visible text of the block the picker calls `anchorId`, as ranges of the source. `null` when no such block. */
+export function blockRuns(html: string, anchorId: string): BlockRuns | null {
+  const found = pickerAnchors(html).find((a) => a.anchorId === anchorId);
+  if (!found) return null;
+  const runs: { start: number; end: number }[] = [];
+  let inline = !TEXT_BLOCKERS.has(found.kind) && found.kind !== 'pre';
+  const walk = (n: Node_) => {
+    let text = 0;
+    for (const part of n.content) {
+      if (typeof part === 'string') {
+        const run = n.runs[text++];
+        if (run && !n.textBlocked && !n.displayNone) runs.push(run);
+      } else {
+        if (!INLINE.has(part.name)) inline = false;
+        walk(part);
+      }
+    }
+  };
+  walk(found.node as Node_);
+  return { kind: found.kind, runs, inline };
 }

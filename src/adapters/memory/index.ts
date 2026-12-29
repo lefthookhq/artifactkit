@@ -165,6 +165,7 @@ export function createMemoryAdapter(options: StoreMetadataOptions = {}): MemoryA
   };
 
   const commentStore: CommentStore = {
+    keepsSuggestions: true, // a thread is stored whole, so there is nothing to add or to migrate
     async listThreads(artifactId) {
       return [...threads.values()]
         .filter((t) => t.artifactId === artifactId)

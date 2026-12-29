@@ -14,8 +14,9 @@ import type { ArtifactId, ArtifactMeta } from '../../domain/artifact/artifact.ts
 import type { DeclaredCapabilities } from '../../domain/capability/registry.ts';
 import type { ThreadId, ThreadState } from '../../domain/comment/thread.ts';
 import { readOrigin } from '../../domain/comment/origin.ts';
-import { conflict, invalid } from '../../domain/errors.ts';
-import type { ArtifactStore, BodyStore, CommentStore, DocStore, GrantStore, InviteStore, StateStore, UploadTicketLedger, StoreMetadataOptions } from '../../ports/index.ts';
+import { readSuggestion, suggestionOf } from '../../domain/comment/suggestion.ts';
+import { conflict, invalid, unsupported } from '../../domain/errors.ts';
+import type { ArtifactStore, BodyStore, CommentStore, DocStore, GrantStore, InviteStore, StateStore, UploadTicketLedger, StoreMetadataOptions, SuggestionStoreOption } from '../../ports/index.ts';
 import { POSTGRES_DIALECT, postgresDialect, runtimeSchemaSql } from '../sql/runtime-schema.ts';
 import { createRpcDocStore, createRpcGrantStore, type RpcCall, type RpcDocStoreOptions } from '../sql/rpc-stores.ts';
 import { createPostgresStateStore, stateSchemaSql } from './state.ts';
@@ -62,7 +63,7 @@ export interface PgAdapter {
   readonly schemaName: string | null;
 }
 
-export interface PostgresAdapterOptions extends RpcDocStoreOptions, PgSchemaOption, StoreMetadataOptions {}
+export interface PostgresAdapterOptions extends RpcDocStoreOptions, PgSchemaOption, StoreMetadataOptions, SuggestionStoreOption {}
 
 const coreSchemaSql = (names: PgNames): string => {
   const q = names.qualify;
@@ -132,6 +133,10 @@ create index if not exists comment_thread_id on ${q('comment')} (thread_id, crea
 -- written before it (and every human comment) reads as null. A host that owns its own tables adds this
 -- single statement before enabling agentComments; see docs/comments.md.
 alter table ${q('comment')} add column if not exists origin jsonb;
+
+-- ADR 0016: the edit a comment proposes, and what became of it. Nullable; null for every ordinary comment. Only read
+-- or written by an adapter created with { keepsSuggestions: true }; every other adapter never names the column.
+alter table ${q('comment')} add column if not exists suggestion jsonb;
 
 -- ADR 0007: the runtime declaration a page published. Nullable, so rows written before it are valid
 -- and an older adapter that never names these columns neither fails nor erases them.
@@ -260,6 +265,7 @@ export function createPostgresAdapter(rawPool: PgLike, options: PostgresAdapterO
   const events = createPostgresEventLog(pool, sub);
   const keepsOwnerOrg = options.keepsOwnerOrg === true;
   const keepsVisibility = options.keepsVisibility === true;
+  const keepsSuggestions = options.keepsSuggestions === true;
   // The column list is unchanged unless the host opted in, so the default SQL is what it always was.
   const metaColumns = `id, title, description, owner, version, share_token, created_at, updated_at, capabilities, contract, share_password_hash${keepsOwnerOrg ? ', owner_org' : ''}${keepsVisibility ? ', visibility' : ''}`;
   const withVersions = async (rows: Record<string, unknown>[]): Promise<ArtifactMeta[]> => {
@@ -454,13 +460,14 @@ export function createPostgresAdapter(rawPool: PgLike, options: PostgresAdapterO
   };
 
   const comments: CommentStore = {
+    ...(keepsSuggestions ? { keepsSuggestions: true } : {}),
     async listThreads(artifactId) {
       const threads = await pool.query(
         `select id, artifact_id, version, anchor_id, anchor_text, status, created_at, resolved_at
            from ${q('comment_thread')} where artifact_id = $1 order by created_at asc`,
         [artifactId],
       );
-      return Promise.all(threads.rows.map((row) => hydrateThread(pool, q, row)));
+      return Promise.all(threads.rows.map((row) => hydrateThread(pool, q, row, keepsSuggestions)));
     },
     async getThread(id: ThreadId) {
       const thread = await pool.query(
@@ -469,7 +476,7 @@ export function createPostgresAdapter(rawPool: PgLike, options: PostgresAdapterO
         [id],
       );
       const row = thread.rows[0];
-      return row ? hydrateThread(pool, q, row) : null;
+      return row ? hydrateThread(pool, q, row, keepsSuggestions) : null;
     },
     async putThread(state) {
       await pool.query(
@@ -489,8 +496,16 @@ export function createPostgresAdapter(rawPool: PgLike, options: PostgresAdapterO
         ],
       );
       for (const [index, comment] of state.comments.entries()) {
+        const suggestion = suggestionOf(comment);
+        // Dropping the patch would leave a comment that asks for nothing. Use cases refuse earlier; this is the backstop.
+        if (suggestion && !keepsSuggestions) throw unsupported('This store does not keep suggestions: create it with keepsSuggestions and run its schema');
         await pool.query(
-          `insert into ${q('comment')} (id, thread_id, author_id, author_name, body, created_at, origin)
+          suggestion
+            // The one part of a comment that changes after it is written, and only once: from pending to its outcome.
+            ? `insert into ${q('comment')} as c (id, thread_id, author_id, author_name, body, created_at, origin, suggestion)
+               values ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb)
+               on conflict (id) do update set suggestion = excluded.suggestion where c.suggestion->>'status' = 'pending'`
+            : `insert into ${q('comment')} (id, thread_id, author_id, author_name, body, created_at, origin)
            values ($1,$2,$3,$4,$5,$6,$7::jsonb) on conflict (id) do nothing`,
           [
             comment.id,
@@ -500,6 +515,7 @@ export function createPostgresAdapter(rawPool: PgLike, options: PostgresAdapterO
             comment.body,
             comment.createdAt,
             comment.origin ? JSON.stringify(comment.origin) : null,
+            ...(suggestion ? [JSON.stringify(suggestion)] : []),
           ],
         );
         void index;
@@ -567,9 +583,9 @@ function declaration(meta: ArtifactMeta): [string | null, string | null, string 
   ];
 }
 
-async function hydrateThread(pool: PgLike, q: PgNames['qualify'], row: Record<string, unknown>): Promise<ThreadState> {
+async function hydrateThread(pool: PgLike, q: PgNames['qualify'], row: Record<string, unknown>, keepsSuggestions = false): Promise<ThreadState> {
   const comments = await pool.query(
-    `select id, author_id, author_name, body, created_at, origin from ${q('comment')} where thread_id = $1 order by created_at asc, id asc`,
+    `select id, author_id, author_name, body, created_at, origin${keepsSuggestions ? ', suggestion' : ''} from ${q('comment')} where thread_id = $1 order by created_at asc, id asc`,
     [row.id as string],
   );
   return {
@@ -587,6 +603,7 @@ async function hydrateThread(pool: PgLike, q: PgNames['qualify'], row: Record<st
       authorName: c.author_name as string,
       body: c.body as string,
       origin: readOrigin(c.origin),
+      ...(keepsSuggestions && c.suggestion != null ? { suggestion: readSuggestion(c.suggestion) } : {}),
       createdAt: iso(c.created_at),
     })),
     createdAt: iso(row.created_at),
