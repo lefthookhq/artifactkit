@@ -1,5 +1,0 @@
----
-"@artifactkitdev/core": minor
----
-
-Suggested edits: somebody without publish rights can propose a small edit to an artifact, and an owner or editor accepts or rejects it (ADR 0016 section 4, ADR 0017 section 3). Off unless you set `Deps.suggestions`; a host that changes nothing sees no difference. On, it adds the `/api/artifacts/{id}/suggestions` routes, lets `artifact_update` with `edits` create a suggestion for a caller who may suggest and does not own the artifact, adds the `artifact_suggestion_status` tool, and gives `mountCommentViewer` a `suggestions` option for the before/after card and the "Suggest edit" form. Accepting is always a person's act, needs the version they looked at, and nobody accepts their own. **Before you turn it on:** an email grant of `editor` with no `editMode` then means `suggest`, so give editors who should keep publishing `editMode: 'direct'`. Postgres and Supabase hosts re-run the schema (one additive column, `comment.suggestion`), then create the adapter with `{ keepsSuggestions: true }`. The HTTP comment store refuses suggestions. See `docs/comments.md#suggested-edits`.

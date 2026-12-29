@@ -1,5 +1,17 @@
 # @artifactkitdev/core
 
+## 0.17.0
+
+### Minor Changes
+
+- 69c6cdc: Suggested edits: somebody without publish rights can propose a small edit to an artifact, and an owner or editor accepts or rejects it (ADR 0016 section 4, ADR 0017 section 3). Off unless you set `Deps.suggestions`; a host that changes nothing sees no difference. On, it adds the `/api/artifacts/{id}/suggestions` routes, lets `artifact_update` with `edits` create a suggestion for a caller who may suggest and does not own the artifact, adds the `artifact_suggestion_status` tool, and gives `mountCommentViewer` a `suggestions` option for the before/after card and the "Suggest edit" form. Accepting is always a person's act, needs the version they looked at, and nobody accepts their own. **Before you turn it on:** an email grant of `editor` with no `editMode` then means `suggest`, so give editors who should keep publishing `editMode: 'direct'`. Postgres and Supabase hosts re-run the schema (one additive column, `comment.suggestion`), then create the adapter with `{ keepsSuggestions: true }`. The HTTP comment store refuses suggestions. See `docs/comments.md#suggested-edits`.
+
+### Patch Changes
+
+- f0f5e62: `npm run demo` now serves a root page at `http://localhost:8788`. The README and the public quickstart both tell a stranger to open that URL, and the demo answered `GET /` with an empty `404 Not Found`, so the first click of the first run looked broken. The demo opts into the lost-and-found page the kit already ships (`home: {}`), branded `ArtifactKit demo`, with its Documentation link pointing at the host's own `/docs` reference. No API change: omitting `home` still leaves `GET /` as it was.
+- dd4ec18: The CLI now labels the link `publish` and `update` print. `GET /v/<id>` opens only with a view token the host mints (`mintViewToken`) and answers `403` without one, so printing it bare handed a stranger a dead page as the result of their first publish. The output now says `(staff view; needs a view token, 403 without one)` and names the command that mints a link a reader can open — `artifactkit share <id>` — or prints the existing share link when the artifact already has one. The API response shape is unchanged: `--json` still returns the same `url` and `shareUrl`.
+- c5d558c: `npm run demo` now prints a working review link: the demo mints a staff view token and prints `/v/<id>?t=<token>`. Before this, the printed `artifact` URL had no token, so a reader who pasted it got `403 This view link is not valid or has expired; reload the artifact page` — the demo's own headline link was dead on arrival, while the share link worked.
+
 ## 0.16.0
 
 ### Minor Changes
