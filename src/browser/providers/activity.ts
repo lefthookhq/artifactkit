@@ -6,7 +6,12 @@
  *
  * Events carry paths and versions, never values, so a viewer who cannot read a document learns only
  * that something changed somewhere; the re-read is what applies their access.
+ *
+ * A hidden page does not poll: every tick is several store reads, and nobody is looking. It catches up
+ * from its cursor the moment it is visible again, so nothing is missed, only delayed.
  */
+
+import { documentVisibility, type Visibility } from '../visibility.ts';
 
 export interface ActivityRecord {
   readonly seq: number;
@@ -41,7 +46,10 @@ export interface ActivityWatcherOptions {
   readonly fetchEvents: (after: number) => Promise<{ events: readonly ActivityRecord[]; cursor: number }>;
   /** Start here. The history before a page load is not news; seed with the latest seq you know. */
   readonly after?: number;
+  /** Time between polls while the page is visible. Default 2000 ms. */
   readonly intervalMs?: number;
+  /** Where "the page is hidden" comes from. Default `document`; without one the watcher never pauses. */
+  readonly visibility?: Visibility;
   /** A version newer than `loadedVersion` was published: reload to the winner. */
   readonly loadedVersion?: number;
   readonly onNewVersion?: (version: number) => void;
@@ -66,7 +74,9 @@ export function createActivityWatcher(options: ActivityWatcherOptions): Activity
   const listeners = new Set<(record: ActivityRecord) => void>();
   const errorListeners = new Set<(error: ActivityError) => void>();
   let cursor = options.after ?? 0;
+  const visibility = options.visibility ?? documentVisibility();
   let timer: ReturnType<typeof setInterval> | undefined;
+  let offVisibility: (() => void) | undefined;
   let busy = false;
   let announced = options.loadedVersion ?? 0;
   let failing: ActivityError | null = null;
@@ -83,6 +93,12 @@ export function createActivityWatcher(options: ActivityWatcherOptions): Activity
     failing = next;
     for (const listener of errorListeners) listener(next);
     if (changed) options.onError?.(next);
+  };
+
+  const poll = () => { timer ??= setInterval(() => void tick(), options.intervalMs ?? 2000); };
+  const pause = () => {
+    if (timer) clearInterval(timer);
+    timer = undefined;
   };
 
   const tick = async (): Promise<void> => {
@@ -132,11 +148,18 @@ export function createActivityWatcher(options: ActivityWatcherOptions): Activity
     state: () => (failing ? { status: 'error', error: failing } : { status: 'ok' }),
     tick,
     start() {
-      if (!timer) timer = setInterval(() => void tick(), options.intervalMs ?? 2000);
+      if (offVisibility) return;
+      offVisibility = visibility.onChange(() => {
+        if (visibility.hidden()) return pause();
+        poll();
+        void tick();
+      });
+      if (!visibility.hidden()) poll();
     },
     stop() {
-      if (timer) clearInterval(timer);
-      timer = undefined;
+      offVisibility?.();
+      offVisibility = undefined;
+      pause();
     },
   };
 }
