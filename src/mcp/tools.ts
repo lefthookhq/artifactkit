@@ -9,6 +9,7 @@
 import {
   deleteArtifact,
   getArtifact,
+  getArtifactMeta,
   listArtifacts,
   listVisibleArtifacts,
   publishArtifact,
@@ -1039,46 +1040,46 @@ export function createArtifactTools(input: Deps, options: ToolOptions): Artifact
       }
       case 'artifact_state_get': {
         if (!deps.state) throw new DomainError('unsupported', 'This deployment has no artifact state store');
-        const meta = await getArtifact(deps, str(args, 'id'));
-        if (!(await mayAccess(deps, { principal, action: 'read', meta: meta.meta, tool: name }))) throw new DomainError('forbidden', 'That artifact belongs to someone else');
+        const meta = await getArtifactMeta(deps, str(args, 'id'));
+        if (!(await mayAccess(deps, { principal, action: 'read', meta, tool: name }))) throw new DomainError('forbidden', 'That artifact belongs to someone else');
         const scope = args.shared === true ? ({ kind: 'shared' } as const) : ({ kind: 'personal', principal: principal.id } as const);
         const entry = await createStateService({ state: deps.state, clock: deps.runtime }).read({
-          artifactId: meta.meta.id,
+          artifactId: meta.id,
           scope,
           key: str(args, 'key'),
           principal: principal.id,
-          artifactShared: Boolean(meta.meta.shareToken),
+          artifactShared: Boolean(meta.shareToken),
         });
         return entry ?? { key: str(args, 'key'), value: null };
       }
       case 'artifact_state_set': {
         if (!deps.state) throw new DomainError('unsupported', 'This deployment has no artifact state store');
-        const meta = await getArtifact(deps, str(args, 'id'));
-        if (meta.meta.owner !== principal.id) throw new DomainError('forbidden', 'That artifact belongs to someone else');
+        const meta = await getArtifactMeta(deps, str(args, 'id'));
+        if (meta.owner !== principal.id) throw new DomainError('forbidden', 'That artifact belongs to someone else');
         const scope = args.shared === true ? ({ kind: 'shared' } as const) : ({ kind: 'personal', principal: principal.id } as const);
         const written = await createStateService({ state: deps.state, clock: deps.runtime, events: deps.runtime.events }).write({
-          artifactId: meta.meta.id,
+          artifactId: meta.id,
           scope,
           key: str(args, 'key'),
           value: str(args, 'value'),
           principal: principal.id,
-          artifactShared: Boolean(meta.meta.shareToken),
+          artifactShared: Boolean(meta.shareToken),
           ...('expectRev' in args ? { expectRev: args.expectRev === null ? null : Number(args.expectRev) } : {}),
         });
         return written;
       }
       case 'artifact_state_list': {
         if (!deps.state) throw new DomainError('unsupported', 'This deployment has no artifact state store');
-        const meta = await getArtifact(deps, str(args, 'id'));
-        if (!(await mayAccess(deps, { principal, action: 'read', meta: meta.meta, tool: name }))) throw new DomainError('forbidden', 'That artifact belongs to someone else');
+        const meta = await getArtifactMeta(deps, str(args, 'id'));
+        if (!(await mayAccess(deps, { principal, action: 'read', meta, tool: name }))) throw new DomainError('forbidden', 'That artifact belongs to someone else');
         const scope = args.shared === true ? ({ kind: 'shared' } as const) : ({ kind: 'personal', principal: principal.id } as const);
         return {
           keys: await createStateService({ state: deps.state, clock: deps.runtime }).list({
-            artifactId: meta.meta.id,
+            artifactId: meta.id,
             scope,
             prefix: typeof args.prefix === 'string' ? args.prefix : '',
             principal: principal.id,
-            artifactShared: Boolean(meta.meta.shareToken),
+            artifactShared: Boolean(meta.shareToken),
           }),
         };
       }

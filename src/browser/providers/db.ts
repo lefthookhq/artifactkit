@@ -13,7 +13,12 @@ import type { ActivityWatcher } from './activity.ts';
 
 export function createDbProvider(inner: CapabilityProvider, activity: ActivityWatcher): CapabilityProvider {
   return {
-    call: (op, args) => inner.call(op, args),
+    async call(op, args) {
+      const result = await inner.call(op, args);
+      // Watches re-read only when the cursor moves, so this page's own write should not wait for the next poll.
+      if (op !== 'get' && op !== 'query') void activity.tick();
+      return result;
+    },
 
     subscribe(op, args, sink) {
       if (op !== 'watchDoc' && op !== 'watchQuery') throw Object.assign(new Error(`db has no stream "${op}"`), { code: 'capability_removed' });

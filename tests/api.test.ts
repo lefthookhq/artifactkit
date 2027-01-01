@@ -217,6 +217,23 @@ test('artifact state: write, read, compare-and-set, list, delete', async () => {
   assert.equal((await call('GET', `/api/artifacts/${id}/state/zoom`)).status, 404);
 });
 
+test('state and comment routes check the owner without downloading the page', async (t) => {
+  const { call, deps } = await api();
+  const { id } = (await (await call('POST', '/api/artifacts', { title: 'Board', html: PAGE })).json()) as { id: string };
+  const download = t.mock.method(deps.bodies, 'get');
+
+  assert.equal((await call('PUT', `/api/artifacts/${id}/state/zoom`, { value: '1' })).status, 201);
+  assert.equal((await call('GET', `/api/artifacts/${id}/state/zoom`)).status, 200);
+  const opened = await call('POST', `/api/artifacts/${id}/comments`, { body: 'Nice' });
+  assert.equal(opened.status, 201);
+  const thread = (await opened.json()) as { id: string };
+  assert.equal((await call('GET', `/api/artifacts/${id}/comments`)).status, 200);
+  assert.equal((await call('POST', `/api/comments/${thread.id}/replies`, { body: 'Thanks' })).status, 201);
+  assert.equal((await call('POST', `/api/artifacts/${id}/comments`, { body: 'When?', version: 9 })).status, 404);
+
+  assert.equal(download.mock.callCount(), 0);
+});
+
 test('activity: publish shows up, the cursor advances, and waiting picks up a state change', async () => {
   const { call } = await api();
   const created = await call('POST', '/api/artifacts', { title: 'Graph', html: PAGE });

@@ -18,6 +18,7 @@
 
 import type { CapabilityProvider, SubscriptionSink } from '../host.ts';
 import { relayed } from './cap-failure.ts';
+import { documentVisibility, type Visibility } from '../visibility.ts';
 
 export type DictationState = 'idle' | 'starting' | 'listening' | 'finishing';
 export type DictationEndReason = 'stopped' | 'viewer_stopped' | 'hidden' | 'time_limit' | 'not_granted' | 'dismissed' | 'unavailable' | 'rate_limited' | 'upstream_error';
@@ -48,7 +49,7 @@ export interface DictationProviderOptions {
   readonly consent: () => Promise<boolean | 'dismissed'>;
   /** Show the chrome's own "Listening" control with a Stop button; called with false when listening ends. */
   readonly onListening?: (listening: boolean, stop: () => void) => void;
-  readonly visibility?: { hidden(): boolean; onChange(fn: () => void): () => void };
+  readonly visibility?: Visibility;
   /** One session's ceiling. Default 60 minutes. */
   readonly timeLimitMs?: number;
 }
@@ -57,15 +58,6 @@ export interface DictationProvider extends CapabilityProvider {
   /** The viewer pressed the chrome's Stop. */
   viewerStop(): void;
 }
-
-const defaultVisibility = () => ({
-  hidden: () => typeof document !== 'undefined' && document.hidden === true,
-  onChange: (fn: () => void) => {
-    if (typeof document === 'undefined') return () => undefined;
-    document.addEventListener('visibilitychange', fn);
-    return () => document.removeEventListener('visibilitychange', fn);
-  },
-});
 
 interface SpeechRecognitionLike {
   lang: string; continuous: boolean; interimResults: boolean;
@@ -115,7 +107,7 @@ export function webSpeechRecognizer(scope: object = globalThis): () => Recognize
 }
 
 export function createDictationProvider(options: DictationProviderOptions): DictationProvider {
-  const visibility = options.visibility ?? defaultVisibility();
+  const visibility = options.visibility ?? documentVisibility();
   const limit = options.timeLimitMs ?? 3_600_000;
   let sink: SubscriptionSink | undefined;
   let state: DictationState = 'idle';

@@ -51,7 +51,7 @@ export interface MountOptions {
   readonly loadedVersion?: number;
   /** Called when a newer version is published; typically `() => frame.contentWindow.location.reload()`. */
   readonly onNewVersion?: (version: number) => void;
-  /** Poll interval for the activity cursor. Default 2000 ms. */
+  /** Poll interval for the activity cursor while the page is visible; a hidden page does not poll. Default 2000 ms. */
   readonly pollMs?: number;
   /** The activity poll was refused or failed (once per failing streak). `auth` is true for 401/403: sign-in lapsed or access was removed. */
   readonly onActivityError?: (error: ActivityError) => void;

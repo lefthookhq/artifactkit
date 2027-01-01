@@ -49,7 +49,7 @@ import {
 } from '../application/suggestions.ts';
 import { createStateService } from '../application/state.ts';
 import { searchVersions, REGEX_UNSUPPORTED } from '../application/search.ts';
-import { asArtifactId } from '../domain/artifact/artifact.ts';
+import { asArtifactId, notFoundVersion } from '../domain/artifact/artifact.ts';
 import { DEFAULT_LIMITS } from '../domain/policy/contract.ts';
 import { DomainError } from '../domain/errors.ts';
 import type { AuthPolicy, AuthContext, Principal } from '../mcp/auth.ts';
@@ -424,13 +424,13 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
       if (stateRoute?.[1]) {
         const id = asArtifactId(stateRoute[1]);
         if (!deps.state) return fail(501, 'unsupported', 'This deployment has no artifact state store');
-        const meta = await getArtifact(deps, id);
-        if (meta.meta.owner !== principal.id) return fail(403, 'forbidden', 'That artifact belongs to someone else');
+        const meta = await getArtifactMeta(deps, id);
+        if (meta.owner !== principal.id) return fail(403, 'forbidden', 'That artifact belongs to someone else');
         const service = createStateService({ state: deps.state, clock: deps.runtime, events: deps.runtime.events });
         const scope = url.searchParams.get('scope') === 'shared'
           ? ({ kind: 'shared' } as const)
           : ({ kind: 'personal', principal: principal.id } as const);
-        const artifactShared = Boolean(meta.meta.shareToken);
+        const artifactShared = Boolean(meta.shareToken);
 
         if (!stateRoute[2]) {
           if (method !== 'GET') return fail(405, 'method_not_allowed', 'Use /state/{key} to write');
@@ -638,8 +638,8 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
         }
 
         if (sub === 'comments') {
-          const ownerArtifact = await getArtifact(deps, id);
-          if (ownerArtifact.meta.owner !== principal.id) return fail(403, 'forbidden', 'That artifact belongs to someone else');
+          const meta = await getArtifactMeta(deps, id);
+          if (meta.owner !== principal.id) return fail(403, 'forbidden', 'That artifact belongs to someone else');
           if (method === 'GET') {
             const anchors = url.searchParams.get('anchors');
             let refs: { id: string; kind: string; text: string }[] | null = null;
@@ -668,10 +668,9 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
                 (body.anchorText != null && (typeof body.anchorText !== 'string' || body.anchorText.length > 160))) {
               return fail(400, 'invalid', 'Comment anchor exceeds its limits');
             }
-            const meta = await getArtifact(deps, id);
-            const version = body.version ?? meta.meta.version;
+            const version = body.version ?? meta.version;
             if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1) return fail(400, 'invalid', 'A positive integer version is required');
-            await getArtifact(deps, id, version);
+            if (!meta.versions.some((entry) => entry.version === version)) throw notFoundVersion(meta.id, version);
             const thread = await openThread(deps, {
               artifactId: id,
               anchorId: typeof body.anchorId === 'string' ? body.anchorId : null,
@@ -719,8 +718,8 @@ export function createApiHandler(options: ApiOptions): ApiHandler {
       if (comment?.[1]) {
         const storedThread = await deps.comments.getThread(comment[1] as Parameters<typeof deps.comments.getThread>[0]);
         if (!storedThread) return fail(404, 'not_found', 'No such comment thread');
-        const ownerArtifact = await getArtifact(deps, storedThread.artifactId);
-        if (ownerArtifact.meta.owner !== principal.id) return fail(403, 'forbidden', 'That artifact belongs to someone else');
+        const meta = await getArtifactMeta(deps, storedThread.artifactId);
+        if (meta.owner !== principal.id) return fail(403, 'forbidden', 'That artifact belongs to someone else');
         if (comment[2] === '/replies' && method === 'POST') {
           const body = await readJson(request);
           const thread = await replyToThread(deps, {

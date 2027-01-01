@@ -19,28 +19,20 @@
 import { DEFAULT_GC_MS, MAX_GC_MS, MAX_STALE_MS, MIN_REFETCH_MS, stableStringify } from '../../domain/tools/tools.ts';
 import type { CapabilityProvider, SubscriptionSink } from '../host.ts';
 import { readFailure, relayed } from './cap-failure.ts';
+import { documentVisibility, type Visibility } from '../visibility.ts';
 
 export interface McpProviderOptions {
   readonly now?: () => number;
   /** Ask the viewer about one server before the first call on it. Omit when the host needs no such prompt. */
   readonly consent?: (server: string) => Promise<boolean>;
   /** Where "the page is hidden" comes from. Default `document`. */
-  readonly visibility?: { hidden(): boolean; onChange(fn: () => void): () => void };
+  readonly visibility?: Visibility;
   /** The poll floor for `refetchInterval`. The contract's 30 s; lowered only by tests. */
   readonly minRefetchMs?: number;
 }
 
 interface Policy { staleTime: number; gcTime: number; refresh: boolean }
 interface Entry { result: Record<string, unknown>; storedAt: number; gcTime: number }
-
-const defaultVisibility = () => ({
-  hidden: () => typeof document !== 'undefined' && document.hidden === true,
-  onChange: (fn: () => void) => {
-    if (typeof document === 'undefined') return () => undefined;
-    document.addEventListener('visibilitychange', fn);
-    return () => document.removeEventListener('visibilitychange', fn);
-  },
-});
 
 const badName = (what: string, value: unknown): string | null =>
   typeof value === 'string' && value.length > 0 && value.length <= 256 && !/[\u0000-\u001f]/.test(value) ? null : `${what} must be a plain string of 1 to 256 characters`;
@@ -49,7 +41,7 @@ const clamp = (n: unknown, max: number, fallback: number): number => (typeof n =
 
 export function createMcpProvider(inner: CapabilityProvider, options: McpProviderOptions = {}): CapabilityProvider {
   const now = options.now ?? (() => Date.now());
-  const visibility = options.visibility ?? defaultVisibility();
+  const visibility = options.visibility ?? documentVisibility();
   const cache = new Map<string, Entry>();
   const flights = new Map<string, Promise<Record<string, unknown>>>();
   const annotations = new Map<string, Promise<{ readOnlyHint?: boolean } | undefined>>();
